@@ -174,7 +174,9 @@ public sealed record ColumnDefinition(
     string? Calculated = null,
     /// <summary>A trailing <c>IDENTITY [(seed [, increment])]</c> attribute, or null when the column has none.
     /// The last one written wins when several are.</summary>
-    IdentitySpec? Identity = null);
+    IdentitySpec? Identity = null,
+    /// <summary>NOT NULL is written before the first DEFAULT, or with none, so its Required is stored first.</summary>
+    bool RequiredFirst = false);
 
 /// <summary>ACE's <c>IDENTITY [(seed [, increment])]</c> column attribute. It makes a Long column an AutoNumber
 /// counting from its seed by its increment — each 1 when omitted, replacing any the type declared — and is
@@ -382,11 +384,13 @@ public sealed record AddUniqueAction(UniqueConstraint Unique) : AlterTableAction
 /// <summary>ADD CONSTRAINT … CHECK (…) — add a check constraint.</summary>
 public sealed record AddCheckAction(CheckConstraint Check) : AlterTableAction;
 
-/// <summary>ALTER COLUMN field type[(size[,scale])] [NOT NULL|NULL] [DEFAULT expr] — change a column's data
+/// <summary>ALTER COLUMN field type[(size[,scale])] with NOT NULL, NULL and DEFAULT expr in any order but NULL after
+/// DEFAULT — change a column's data
 /// type, and optionally its nullability (<see cref="NotNull"/>: true = NOT NULL, false = NULL, null = leave
-/// as-is) and default.</summary>
+/// as-is) and default. <see cref="RequiredFirst"/>: NOT NULL is written before the first DEFAULT, or with none, which
+/// ACE applies in that order.</summary>
 public sealed record AlterColumnAction(string Field, string TypeName, int? Size, int? Scale, string? Default = null, bool? NotNull = null,
-    IdentitySpec? Identity = null) : AlterTableAction;
+    IdentitySpec? Identity = null, bool RequiredFirst = false) : AlterTableAction;
 
 /// <summary>ALTER COLUMN field SET DEFAULT expr — set (replace) a column's default, without retyping it.</summary>
 public sealed record AlterColumnSetDefaultAction(string Field, string Default) : AlterTableAction;

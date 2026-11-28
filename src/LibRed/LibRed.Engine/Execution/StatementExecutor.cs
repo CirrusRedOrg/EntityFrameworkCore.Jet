@@ -1042,10 +1042,12 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         if (alter.Default is not null)
             CheckDefault(spec.Type, alter.Field, alter.Default);
         _database.AlterColumn(table, alter.Field, spec);
-        // Apply DEFAULT before Required so the column's property map keeps ACE's order (DefaultValue, then Required).
+        // DEFAULT and NOT NULL / NULL each write the column's property map, in the order the statement gives them.
+        if (alter is { RequiredFirst: true, NotNull: bool first })
+            _database.SetColumnRequired(table, alter.Field, first);
         if (alter.Default is not null)   // ALTER COLUMN … DEFAULT: set the column's default after the type change
             _database.SetColumnDefault(table, alter.Field, alter.Default);
-        if (alter.NotNull is bool required)   // ALTER COLUMN … NOT NULL / NULL: set or clear the Required property
+        if (alter is { RequiredFirst: false, NotNull: bool required })   // ALTER COLUMN … NOT NULL / NULL
             _database.SetColumnRequired(table, alter.Field, required);
         return 0;
     }

@@ -153,7 +153,8 @@ table has been found. Verified: the four pointer values equal the objects'
 > sequence and an empty table has none at all.
 >
 > **A table with extended properties** (`DEFAULT`, `NOT NULL`, a calculated column) writes them **one property at
-> a time** after its `MSysObjects` row, in column order with `DefaultValue` before `Required`: each write stores
+> a time** after its `MSysObjects` row, in column order, a column's `DefaultValue` and `Required` in the order its
+> declaration gives them (system-catalog.md): each write stores
 > the whole blob so far — inline in the row while it fits in 64 bytes, on a packed LvProp page after — and frees
 > the version it replaces, so four `DEFAULT`s leave three zero-length tombstones ahead of the live blob. A key's
 > index root comes after the properties of every column declared before it (its own column included, for an

@@ -20,6 +20,7 @@ internal static class AccessTypeMapper
         ColumnSpec spec = WithIdentity(MapType(column), column.Identity) with
         {
             IsNullable = !column.NotNull,
+            RequiredFirst = column.RequiredFirst,
             // WITH COMPRESSION is only meaningful on the two types ACE accepts it for; Access rejects it
             // elsewhere rather than ignoring it, so refuse rather than silently dropping the request.
             SupportsCompressedUnicode = column.Compressed

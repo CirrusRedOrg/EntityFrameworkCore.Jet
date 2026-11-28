@@ -265,9 +265,13 @@
   > bytes; unmodelled `RawValue` payloads still round-trip verbatim.
   >
   > **`Required` (NOT NULL)** is a per-column **boolean** property (`dataType 0x01`, one `0x01` byte); a
-  > **nullable** column simply has **no** `Required` property. An AutoNumber column follows the same rule: one
+  > **nullable** column has **no** `Required` property when SQL DDL made it, and a `Required` of 0 when DAO did — on
+  > every field it creates, and for `Field.Required = False` (verified). An AutoNumber column follows the same rule: one
   > declared `NOT NULL` (`COUNTER NOT NULL`, `INT NOT NULL IDENTITY`) carries `Required`, and one declared
-  > without it has none (verified vs ACE). Within a column's map ACE orders `DefaultValue` **before** `Required`; the
+  > without it has none (verified vs ACE). Within a column's map CREATE TABLE, ADD COLUMN and ALTER COLUMN write
+  > `DefaultValue` and `Required` in the order the clauses give — `DEFAULT x NOT NULL` `DefaultValue` first, `NOT NULL
+  > DEFAULT x` `Required` first — and of two DEFAULTs keep the last's value in the first's place, so
+  > `DEFAULT a NOT NULL DEFAULT b` writes `DefaultValue` b first (verified, each statement); the
   > name-pool order follows first appearance across all properties — **not** alphabetical (verified): names
   > first appearing as `Required`, then `DefaultValue`, then `CheckConstraints` are pooled as
   > `["Required","DefaultValue","CheckConstraints"]`, not `["CheckConstraints","DefaultValue","Required"]`.
@@ -301,19 +305,31 @@
   > **Verified:** Access opens the file and **applies the default** on its own insert that omits the column.
   >
   > **`ALTER COLUMN … SET DEFAULT expr` / `DROP DEFAULT`** are LvProp edits only — no TDEF/type change. Both
-  > read the `LvProp` blob, mutate the target column's map, and rewrite it: SET replaces (or adds) that
-  > column's `DefaultValue`; DROP removes **only** the `DefaultValue` property, leaving `Required` (and the
+  > read the `LvProp` blob, mutate the target column's map, and rewrite it: SET replaces that column's
+  > `DefaultValue` where it stands — before a `Required`, it stays before it — or adds one (verified, and so does an
+  > `ALTER COLUMN … DEFAULT`); DROP removes **only** the `DefaultValue` property, leaving `Required` (and the
   > column's type) intact. ACE-verified: after a LibRed `DROP DEFAULT`, ACE no longer applies the default on
   > an omit-insert yet still rejects a null in a `NOT NULL` column; `SET DEFAULT` is applied on ACE's own
   > insert. (EF Core emits `ALTER COLUMN c DROP DEFAULT` in migrations.)
   >
-  > **`ALTER COLUMN … NOT NULL` / `NULL`** is likewise an LvProp edit: NOT NULL adds the boolean `Required`
-  > property (the write side of what CREATE does at §3.4), NULL removes it — LibRed keeps ACE's
-  > `DefaultValue`-before-`Required` order by applying a co-specified DEFAULT first. ACE-verified: after a
-  > LibRed `NOT NULL` ACE enforces it (rejects an omitted/NULL value) and reads the column back as
-  > non-nullable. **ACE quirk:** ACE's *own* OLE-DB `ALTER COLUMN … NULL` does **not** clear an existing
-  > `Required` (the column stays required); LibRed removes the property natively, so the column becomes
-  > genuinely nullable and ACE then reads/accepts it as such.
+  > **`ALTER COLUMN … NOT NULL` / `NULL`** is likewise an LvProp edit (verified): NOT NULL sets the boolean
+  > `Required` property (the write side of what CREATE does at §3.4) — appended to the column's block, or a
+  > `Required` already there (DAO writes `Required` 0) set to 1 where it stands, gaining the DDL flag if it lacked it.
+  > Where two blocks name the column, NOT NULL sets the first's `Required` and leaves the second's as it is (a first
+  > of 0 becomes 1; two of 1 stay). ACE's own `ALTER COLUMN … NULL`
+  > changes nothing — an existing `Required` stays, whether CREATE, ALTER or DAO wrote it, and no SQL statement
+  > clears it. DAO's `Field.Required = False` does: it sets the `Required` the column has to 0 where it stands —
+  > the first, where two blocks hold one — and the column takes NULL. LibRed's `ALTER COLUMN … NULL` writes what
+  > DAO's does. A DEFAULT in the same statement is applied in the order written — a new `NOT NULL DEFAULT x`
+  > leaves `Required` before `DefaultValue`, `DEFAULT x NOT NULL` after it.
+  >
+  > **A column's NULL / NOT NULL / DEFAULT placements** (verified, CREATE TABLE, ADD COLUMN and ALTER COLUMN each):
+  > refused as syntax errors are, in this precedence, a `NULL` after the DEFAULT — any, in CREATE TABLE (*"Syntax
+  > error in CREATE TABLE statement."*) and ALTER COLUMN (*"… in ALTER TABLE statement."*), and in ADD COLUMN only a
+  > `NULL` that another `NULL` or `NOT NULL` follows (*"… in ALTER TABLE statement."*), so ADD COLUMN takes
+  > `DEFAULT x NULL` and `DEFAULT x NOT NULL NULL`; `NULL` and `NOT NULL` side by side ahead of the DEFAULT, in any
+  > pairing, `NOT NULL NOT NULL` included (*"Syntax error in field definition."*); and `NOT NULL` twice otherwise
+  > (*"Syntax error in CONSTRAINT clause."*). `NULL DEFAULT x NOT NULL` is taken by all three.
   >
   > **`ALTER COLUMN c COUNTER(seed, increment)` reseed** (KB 884185 fix) — when `c` is already an AutoNumber
   > of the same type, this changes only the *next* id, so LibRed does an **in-place TDEF header edit** (`0x14`

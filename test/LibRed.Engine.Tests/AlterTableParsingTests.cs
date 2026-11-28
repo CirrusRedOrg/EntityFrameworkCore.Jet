@@ -60,6 +60,66 @@ public class AlterTableParsingTests
         Assert.Equal(10, a.Size);
     }
 
+    private const string FieldDefinition = "Syntax error in field definition.";
+    private const string ConstraintClause = "Syntax error in CONSTRAINT clause.";
+    private const string CreateTable = "Syntax error in CREATE TABLE statement.";
+    private const string AlterTable = "Syntax error in ALTER TABLE statement.";
+
+    // A column's NULL / NOT NULL / DEFAULT placements in CREATE TABLE, ADD COLUMN and ALTER COLUMN, each refused with
+    // ACE's message or taken (null) as ACE takes it (verified vs ACE, each statement).
+    [Theory]
+    [InlineData("DEFAULT 'x' NULL", CreateTable, null, AlterTable)]
+    [InlineData("NULL DEFAULT 'x' NULL", CreateTable, null, AlterTable)]
+    [InlineData("DEFAULT 'x' NOT NULL NULL", CreateTable, null, AlterTable)]
+    [InlineData("DEFAULT 'x' NULL NULL", CreateTable, AlterTable, AlterTable)]
+    [InlineData("DEFAULT 'x' NULL NOT NULL", CreateTable, AlterTable, AlterTable)]
+    [InlineData("NULL NOT NULL", FieldDefinition, FieldDefinition, FieldDefinition)]
+    [InlineData("NOT NULL NULL", FieldDefinition, FieldDefinition, FieldDefinition)]
+    [InlineData("NULL NULL", FieldDefinition, FieldDefinition, FieldDefinition)]
+    [InlineData("NOT NULL NOT NULL", FieldDefinition, FieldDefinition, FieldDefinition)]
+    [InlineData("NOT NULL DEFAULT 'x' NOT NULL", ConstraintClause, ConstraintClause, ConstraintClause)]
+    [InlineData("DEFAULT 'x' NOT NULL NOT NULL", ConstraintClause, ConstraintClause, ConstraintClause)]
+    [InlineData("NULL DEFAULT 'x' NOT NULL", null, null, null)]
+    public void Column_constraints_are_refused_where_ace_refuses_them(string constraints, string? create, string? add, string? alter)
+    {
+        var parser = new AntlrSqlParser();
+        foreach ((string sql, string? message) in new[]
+                 {
+                     ($"CREATE TABLE T (Id LONG, V TEXT(10) {constraints})", create),
+                     ($"ALTER TABLE T ADD COLUMN V TEXT(10) {constraints}", add),
+                     ($"ALTER TABLE T ALTER COLUMN V TEXT(10) {constraints}", alter),
+                 })
+        {
+            if (message is null) parser.ParseStatement(sql);
+            else Assert.Equal(message, Assert.Throws<SqlParseException>(() => parser.ParseStatement(sql)).Message);
+        }
+    }
+
+    // Of two DEFAULTs the last value is kept, in the first one's place; NOT NULL ahead of that place comes first
+    // (verified vs ACE).
+    [Fact]
+    public void Column_constraints_keep_the_last_default_and_the_written_order()
+    {
+        var add = Assert.IsType<AddColumnAction>(Parse("ALTER TABLE T ADD COLUMN V TEXT(10) NOT NULL DEFAULT 'x' DEFAULT 'y'").Action);
+        Assert.Equal("'y'", add.Column.Default);
+        Assert.True(add.Column.RequiredFirst);
+        var between = Assert.IsType<AddColumnAction>(Parse("ALTER TABLE T ADD COLUMN V TEXT(10) DEFAULT 'a' NOT NULL DEFAULT 'b'").Action);
+        Assert.Equal("'b'", between.Column.Default);
+        Assert.False(between.Column.RequiredFirst);
+        var alter = Assert.IsType<AlterColumnAction>(Parse("ALTER TABLE T ALTER COLUMN V TEXT(10) DEFAULT 'x' DEFAULT 'y' NOT NULL").Action);
+        Assert.Equal("'y'", alter.Default);
+        Assert.False(alter.RequiredFirst);
+    }
+
+    [Fact]
+    public void Alter_column_takes_null_only_before_a_default()
+    {
+        Assert.True(Assert.IsType<AlterColumnAction>(Parse("ALTER TABLE T ALTER COLUMN V TEXT(10) NULL DEFAULT 'x' NOT NULL").Action).NotNull);
+        Assert.Equal(false, Assert.IsType<AlterColumnAction>(Parse("ALTER TABLE T ALTER COLUMN V TEXT(10) NULL DEFAULT 'x'").Action).NotNull);
+        Assert.True(Assert.IsType<AlterColumnAction>(Parse("ALTER TABLE T ALTER COLUMN V TEXT(10) NOT NULL DEFAULT 'x'").Action).RequiredFirst);
+        Assert.False(Assert.IsType<AlterColumnAction>(Parse("ALTER TABLE T ALTER COLUMN V TEXT(10) DEFAULT 'x' NOT NULL").Action).RequiredFirst);
+    }
+
     [Fact]
     public void Drop_column_and_drop_constraint()
     {

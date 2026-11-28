@@ -28,7 +28,7 @@ public class AlterColumnRequiredTests : TempDatabaseTest
         AssertRequiredViolation(e, "INSERT INTO T (Id) VALUES (2)");
         e.ExecuteNonQuery("INSERT INTO T (Id, V) VALUES (3, 'c')");   // supplying a value still works
 
-        // Make nullable again: omitting V is accepted (LibRed clears Required, unlike ACE's DDL).
+        // Make nullable again: omitting V is accepted (Required is set to 0, as DAO's Field.Required = False sets it).
         e.ExecuteNonQuery("ALTER TABLE T ALTER COLUMN V text(255) NULL");
         e.ExecuteNonQuery("INSERT INTO T (Id) VALUES (4)");
         Assert.Null(e.ExecuteQuery("SELECT V FROM T WHERE Id = 4").Rows.Single()[0]);

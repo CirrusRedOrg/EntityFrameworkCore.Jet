@@ -166,7 +166,7 @@ internal static class AstBuilder
             throw new NotSupportedException("CREATE TEMPORARY TABLE is not supported.");
 
         string table = Identifier(ctx.table);
-        var columns = ctx.columnDefinition().Select(BuildColumnDefinition).ToList();
+        var columns = ctx.columnDefinition().Select(c => BuildColumnDefinition(c, ColumnStatement.CreateTable)).ToList();
 
         // Primary key, foreign keys and unique constraints come from both column-level (single-field)
         // and table-level (multi-field) constraints.
@@ -389,21 +389,60 @@ internal static class AstBuilder
             ? ctx.GetText()
             : ctx.Start.InputStream.GetText(Antlr4.Runtime.Misc.Interval.Of(ctx.Start.StartIndex, ctx.Stop.StopIndex));
 
+    private static AlterColumnAction BuildAlterColumn(AlterColumnActionContext a)
+    {
+        ColumnConstraintContext[] constraints = a.columnConstraint();
+        ColumnConstraints taken = ColumnConstraintsOf(constraints, ColumnStatement.AlterColumn);
+        return new AlterColumnAction(
+            Identifier(a.field), TypeName(a.dataType()), Size(a.dataType()), Scale(a.dataType()),
+            taken.Default, taken.NotNull, IdentityOf(constraints), taken.RequiredFirst);
+    }
+
+    private enum ColumnStatement { CreateTable, AddColumn, AlterColumn }
+
+    /// <summary>A column's DEFAULT (the last one written), its NULL / NOT NULL (true for NOT NULL, false for NULL,
+    /// null for neither), and whether NOT NULL is written before the DEFAULT.</summary>
+    private readonly record struct ColumnConstraints(string? Default, bool? NotNull, bool RequiredFirst);
+
+    /// <summary>A column's DEFAULT and nullability as ACE takes them in CREATE TABLE, ADD COLUMN and ALTER COLUMN
+    /// (verified, each): of two DEFAULTs the last value is kept, in the first one's place; NOT NULL before that place
+    /// writes Required first; and
+    /// three placements are syntax errors — NULL and NOT NULL side by side ahead of the DEFAULT, in any pairing;
+    /// a NULL after the DEFAULT, which ADD COLUMN takes unless another NULL or NOT NULL follows it; and NOT NULL
+    /// twice.</summary>
+    private static ColumnConstraints ColumnConstraintsOf(ColumnConstraintContext[] constraints, ColumnStatement statement)
+    {
+        static bool Nullability(ColumnConstraintContext c) => c is NotNullConstraintContext or NullableConstraintContext;
+        int firstDefault = Array.FindIndex(constraints, c => c is DefaultConstraintContext);
+        int lastDefault = Array.FindLastIndex(constraints, c => c is DefaultConstraintContext);
+        int notNull = Array.FindIndex(constraints, c => c is NotNullConstraintContext);
+        ColumnConstraintContext[] before = firstDefault < 0 ? constraints : constraints[..firstDefault];
+        ColumnConstraintContext[] after = firstDefault < 0 ? [] : constraints[(firstDefault + 1)..];
+
+        bool nullAfterDefault = statement == ColumnStatement.AddColumn
+            ? after.SkipLast(1).Where((c, i) => c is NullableConstraintContext && Nullability(after[i + 1])).Any()
+            : after.Any(c => c is NullableConstraintContext);
+        if (nullAfterDefault)
+            throw new SqlParseException(statement == ColumnStatement.CreateTable
+                ? "Syntax error in CREATE TABLE statement." : "Syntax error in ALTER TABLE statement.");
+        if (before.Skip(1).Where((c, i) => Nullability(c) && Nullability(before[i])).Any())
+            throw new SqlParseException("Syntax error in field definition.");
+        if (constraints.Count(c => c is NotNullConstraintContext) > 1)
+            throw new SqlParseException("Syntax error in CONSTRAINT clause.");
+
+        return new ColumnConstraints(
+            lastDefault >= 0 ? OriginalText(((DefaultConstraintContext)constraints[lastDefault]).defaultValue()) : null,
+            notNull >= 0 ? true : constraints.Any(c => c is NullableConstraintContext) ? false : null,
+            notNull >= 0 && (firstDefault < 0 || notNull < firstDefault));
+    }
+
     private static AlterTableStatement BuildAlterTable(AlterTableStatementContext ctx)
     {
         AlterTableAction action = ctx.alterTableAction() switch
         {
             AddColumnActionContext a => BuildAddColumn(a.columnDefinition()),
             AddConstraintActionContext a => BuildAddConstraint(a.tableConstraint(), Identifier(ctx.table)),
-            AlterColumnActionContext a => new AlterColumnAction(
-                Identifier(a.field), TypeName(a.dataType()), Size(a.dataType()), Scale(a.dataType()),
-                a.columnConstraint().OfType<DefaultConstraintContext>().FirstOrDefault() is { } d
-                    ? OriginalText(d.defaultValue())
-                    : null,
-                // NOT NULL → true, NULL → false, neither → null (leave the column's nullability unchanged).
-                a.columnConstraint().OfType<NotNullConstraintContext>().Any() ? true
-                    : a.columnConstraint().OfType<NullableConstraintContext>().Any() ? false : null,
-                IdentityOf(a.columnConstraint())),
+            AlterColumnActionContext a => BuildAlterColumn(a),
             AlterColumnSetDefaultActionContext a => new AlterColumnSetDefaultAction(
                 Identifier(a.field), OriginalText(a.defaultValue())),
             AlterColumnDropDefaultActionContext a => new AlterColumnDropDefaultAction(Identifier(a.field)),
@@ -423,7 +462,7 @@ internal static class AstBuilder
     {
         ColumnKeys keys = ColumnKeysOf(ctx);
         return new AddColumnAction(
-            BuildColumnDefinition(ctx),
+            BuildColumnDefinition(ctx, ColumnStatement.AddColumn),
             keys.References.FirstOrDefault().Constraint,
             keys.Uniques.FirstOrDefault().Constraint,
             keys.PrimaryKeys.FirstOrDefault()?.cname is { } name ? Identifier(name) : null);
@@ -524,7 +563,7 @@ internal static class AstBuilder
         _ => ReferentialAction.NoAction, // null, NO ACTION, RESTRICT
     };
 
-    private static ColumnDefinition BuildColumnDefinition(ColumnDefinitionContext ctx)
+    private static ColumnDefinition BuildColumnDefinition(ColumnDefinitionContext ctx, ColumnStatement statement)
     {
         DataTypeContext type = ctx.dataType();
         int? size = Size(type);
@@ -533,19 +572,16 @@ internal static class AstBuilder
         string typeName = TypeName(type);
 
         bool compressed = ctx.columnConstraint().OfType<CompressionConstraintContext>().Any();
-        bool notNull = ctx.columnConstraint().OfType<NotNullConstraintContext>().Any();
         bool primaryKey = ctx.columnConstraint().OfType<PrimaryKeyConstraintContext>().Any();
         // OriginalText, not GetText: the DEFAULT (a leading = included) and the calculated expression are stored
         // verbatim and re-read by whichever engine opens the file, so their spacing and quoting have to survive
         // the round trip through the parser. A default is re-parsed and evaluated when a column is omitted on insert.
-        string? defaultSql = ctx.columnConstraint().OfType<DefaultConstraintContext>().FirstOrDefault() is { } d
-            ? OriginalText(d.defaultValue())
-            : null;
+        ColumnConstraints taken = ColumnConstraintsOf(ctx.columnConstraint(), statement);
         string? calculated = ctx.calculatedClause() is { } calc ? OriginalText(calc.expression()) : null;
 
         return new ColumnDefinition(
-            Identifier(ctx.name), typeName, size, scale, notNull, primaryKey, defaultSql, compressed,
-            calculated, IdentityOf(ctx.columnConstraint()));
+            Identifier(ctx.name), typeName, size, scale, taken.NotNull == true, primaryKey, taken.Default, compressed,
+            calculated, IdentityOf(ctx.columnConstraint()), taken.RequiredFirst);
     }
 
     /// <summary>A column's IDENTITY attribute — the last one written, when there are several — or null. ACE takes

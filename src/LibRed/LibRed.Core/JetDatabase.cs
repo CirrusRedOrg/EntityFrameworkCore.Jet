@@ -558,8 +558,9 @@ public sealed class JetDatabase : IDisposable
     }
 
     /// <summary>Sets or clears a column's Required (NOT NULL) property — ALTER TABLE … ALTER COLUMN … NOT NULL /
-    /// NULL. Adds the <c>Required</c> LvProp property when <paramref name="required"/>, removes it otherwise;
-    /// the engine enforces it on insert and ACE reads it byte-faithfully (verified).</summary>
+    /// NULL. Sets the <c>Required</c> LvProp property to <paramref name="required"/> — adding it to make a column
+    /// required, setting a present one to 0 as DAO's <c>Field.Required = False</c> does to make it nullable; the
+    /// engine enforces it on insert and ACE reads it byte-faithfully (verified).</summary>
     public void SetColumnRequired(string table, string column, bool required)
     {
         new Catalog.SchemaEditor(_channel, Catalog, Collation).SetColumnRequired(table, column, required);

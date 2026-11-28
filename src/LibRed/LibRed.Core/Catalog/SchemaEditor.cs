@@ -384,7 +384,8 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
             new IndexTree(_channel, created).UpdateIndexRoot(created.Indexes.First(ix => ix.RealIndexOrdinal == dataOrdinal[i]), rootPage);
         }
 
-        // The extended properties are written ONE AT A TIME, in column order with DefaultValue before Required:
+        // The extended properties are written ONE AT A TIME, in column order, a column's DefaultValue and Required in
+        // the order its declaration gave them (DefaultAndRequired):
         // each write stores the whole blob so far — inline while it fits, on a packed LvProp page after — and frees
         // the version it replaces (verified vs ACE: four DEFAULTs leave three zero-length tombstones ahead of the
         // live blob on that page, and a column with both DEFAULT and NOT NULL is two writes). A DEFAULT is a memo
@@ -402,8 +403,8 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         for (int position = 0; position < columns.Count; position++)
         {
             ColumnSpec col = columns[position];
-            if (defaults.TryGetValue(col.Name, out PropertyBlob.Property def)) Write(def);
-            if (!col.IsNullable) Write(PropertyBlob.Bool(col.Name, PropertyBlob.RequiredProperty, true));
+            foreach (PropertyBlob.Property property in DefaultAndRequired(col, defaults.TryGetValue(col.Name, out var def) ? def : null))
+                Write(property);
             foreach (PropertyBlob.Property calculated in CalculatedProperties(col)) Write(calculated);
             foreach (int i in owners)
                 if (afterProperties[i] && indexPlans[i].Fk is null && columnsBefore[i] == position + 1) AllocateRoot(i);
@@ -450,6 +451,17 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         int rootPage = _allocator.Allocate();
         _channel.WritePage(rootPage, IndexTree.EmptyLeaf(format, owner: tdefPage));
         return rootPage;
+    }
+
+    /// <summary>A new column's <c>DefaultValue</c>, when it has one, and its <c>Required</c>, when it is NOT NULL, in
+    /// the order its declaration gave them: <c>Required</c> first when NOT NULL came before the DEFAULT, else
+    /// <c>DefaultValue</c> first (verified vs ACE, CREATE TABLE and ADD COLUMN alike).</summary>
+    private static IEnumerable<PropertyBlob.Property> DefaultAndRequired(ColumnSpec column, PropertyBlob.Property? defaultValue)
+    {
+        PropertyBlob.Property? required = column.IsNullable ? null : PropertyBlob.Bool(column.Name, PropertyBlob.RequiredProperty, true);
+        PropertyBlob.Property?[] ordered = column.RequiredFirst ? [required, defaultValue] : [defaultValue, required];
+        foreach (PropertyBlob.Property? property in ordered)
+            if (property is { } present) yield return present;
     }
 
     /// <summary>The property-blob entries that make a column calculated (§3.4a), or nothing for an ordinary
@@ -1652,9 +1664,8 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         }
         else
         {
-            PropertyBlob.Property property = PropertyBlob.Of("", NameMapProperty, map.WriteProperty(), JetDataType.Ole);
-            if (at >= 0) properties[at] = property with { Flags = properties[at].Flags, Block = properties[at].Block };
-            else properties.Add(property with { Flags = 0 });
+            Put(properties, at, PropertyBlob.Of("", NameMapProperty, map.WriteProperty(), JetDataType.Ole)
+                with { Flags = at >= 0 ? properties[at].Flags : (byte)0 });
         }
         WriteObjectProperties(objectId, PropertyBlob.Write(properties, blob));
     }
@@ -2018,12 +2029,11 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
 
         LongValueMapPlacement? lvMaps = isLongValue ? PlaceLongValueMaps(parts, columnId) : null;
 
-        // NOT NULL / DEFAULT go in the table's LvProp blob (DefaultValue before Required, matching ACE), the
-        // same properties CREATE TABLE writes — appended to the existing blob without disturbing other columns'.
+        // NOT NULL / DEFAULT go in the table's LvProp blob (in the order declared, DefaultAndRequired), the same
+        // properties CREATE TABLE writes — appended to the existing blob without disturbing other columns'.
         // Built before anything is written, since a default can be refused.
-        var props = new List<PropertyBlob.Property>();
-        if (defaultValue is not null) props.Add(PropertyBlob.DefaultValue(spec.Name, spec.Type, defaultValue));
-        if (!spec.IsNullable) props.Add(PropertyBlob.Bool(spec.Name, PropertyBlob.RequiredProperty, true));
+        var props = new List<PropertyBlob.Property>(DefaultAndRequired(spec,
+            defaultValue is null ? null : PropertyBlob.DefaultValue(spec.Name, spec.Type, defaultValue)));
         props.AddRange(CalculatedProperties(spec));
 
         RaiseFormatFor([spec]);
@@ -2207,14 +2217,13 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
 
 
     /// <summary>Sets (replaces) a column's <c>DefaultValue</c> in the table's <c>MSysObjects.LvProp</c> blob —
-    /// ALTER TABLE … ALTER COLUMN … DEFAULT. Reads all properties, drops any existing DefaultValue for the
-    /// column, adds the new one, and rewrites the blob (preserving every other property).</summary>
+    /// ALTER TABLE … ALTER COLUMN … DEFAULT / SET DEFAULT — where the existing one stands, else after the column's
+    /// other properties (verified vs ACE: a DefaultValue before Required is replaced in its place), every other
+    /// property preserved.</summary>
     public void SetColumnDefault(string tableName, string columnName, string defaultSql)
         => MutateLvPropForColumn(tableName, columnName, (props, column, owner) =>
-        {
-            props.RemoveAll(p => p.IsOwnedBy(column.Name) && p.Name == PropertyBlob.DefaultValueProperty);
-            props.Add(PropertyBlob.DefaultValue(owner, column.Type, defaultSql));
-        });
+            Put(props, props.FindIndex(p => p.IsOwnedBy(column.Name) && p.Name == PropertyBlob.DefaultValueProperty),
+                PropertyBlob.DefaultValue(owner, column.Type, defaultSql)));
 
     /// <summary>Removes a column's <c>DefaultValue</c> from the table's <c>MSysObjects.LvProp</c> blob —
     /// ALTER TABLE … ALTER COLUMN … DROP DEFAULT. Drops only that property, so the column's type and its
@@ -2224,20 +2233,31 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
             props.RemoveAll(p => p.IsOwnedBy(column.Name) && p.Name == PropertyBlob.DefaultValueProperty));
 
     /// <summary>Sets or clears a column's <c>Required</c> (NOT NULL) property in the table's
-    /// <c>MSysObjects.LvProp</c> blob — ALTER TABLE … ALTER COLUMN … NOT NULL / NULL. A required column carries
-    /// a boolean <c>Required</c> property; a nullable one simply has none, so this drops any existing one and
-    /// re-adds it only when <paramref name="required"/> (matching the CREATE-side write, and read back into
-    /// <see cref="ColumnDef.IsNullable"/>). ACE-verified: ACE writes the same property for
-    /// <c>ALTER COLUMN … NOT NULL</c> and enforces it.</summary>
+    /// <c>MSysObjects.LvProp</c> blob — ALTER TABLE … ALTER COLUMN … NOT NULL / NULL. A required column carries a boolean
+    /// <c>Required</c> property, read back into <see cref="ColumnDef.IsNullable"/>: setting it sets the one the
+    /// column has, else appends one; clearing it sets the one the column has to 0. ACE-verified: ACE writes the same
+    /// property for <c>ALTER COLUMN … NOT NULL</c> and enforces it.</summary>
     public void SetColumnRequired(string tableName, string columnName, bool required)
         => MutateLvPropForColumn(tableName, columnName, (props, column, owner) =>
         {
-            props.RemoveAll(p => p.IsOwnedBy(column.Name) && p.Name == PropertyBlob.RequiredProperty);
-            if (required) props.Add(PropertyBlob.Bool(owner, PropertyBlob.RequiredProperty, true));
+            // A Required the column already carries is set where it stands, with the DDL flag: to 1 as ACE's NOT NULL
+            // sets it (verified: a DAO column's Required 0 becomes 1 in its place, and one without the flag gains it),
+            // to 0 as DAO's Field.Required = False does (verified). A column with none is nullable already.
+            int at = props.FindIndex(p => p.IsOwnedBy(column.Name) && p.Name == PropertyBlob.RequiredProperty);
+            if (required || at >= 0) Put(props, at, PropertyBlob.Bool(owner, PropertyBlob.RequiredProperty, required));
         });
 
+    /// <summary>Puts <paramref name="property"/> where <c>properties[at]</c> stands, in that entry's block under its
+    /// owner, or appends it when <paramref name="at"/> is -1.</summary>
+    private static void Put(List<PropertyBlob.Property> properties, int at, PropertyBlob.Property property)
+    {
+        if (at >= 0) properties[at] = property with { Owner = properties[at].Owner, Block = properties[at].Block };
+        else properties.Add(property);
+    }
+
     /// <summary>Reads the table's <c>MSysObjects.LvProp</c> property blob, applies <paramref name="mutate"/>,
-    /// and rewrites it — the shared read-modify-write behind ALTER COLUMN … SET/DROP DEFAULT. The mutation is
+    /// and rewrites it unless no property was touched — the shared read-modify-write behind ALTER COLUMN … DEFAULT,
+    /// SET/DROP DEFAULT and NOT NULL / NULL. The mutation is
     /// handed the owner the column's block already carries, else the column's name: ACE writes a changed property
     /// into the block it found, under that block's owner (verified: an owner in another case keeps its case).</summary>
     private void MutateLvPropForColumn(string tableName, string columnName,
@@ -2247,9 +2267,13 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         int tdefPage = table.DefinitionPage;
 
         byte[] blob = ReadObjectProperties(tdefPage) ?? [];
-        var props = PropertyBlob.Read(blob).ToList();
+        IReadOnlyList<PropertyBlob.Property> read = PropertyBlob.Read(blob);
+        var props = read.ToList();
         string owner = props.Where(p => p.IsOwnedBy(column.Name)).Select(p => p.Owner).FirstOrDefault() ?? column.Name;
         mutate(props, column, owner);
+        // A mutation that touches no property writes nothing, as in ACE (verified: ALTER COLUMN … NULL on a column with
+        // no properties leaves the table without a blob).
+        if (props.SequenceEqual(read)) return;
         WriteObjectProperties(tdefPage, PropertyBlob.Write(props, blob));
     }
 

@@ -151,7 +151,7 @@ public class AceAlterColumnTests
                 using (var c = conn.CreateCommand()) { c.CommandText = "INSERT INTO T (K, V) VALUES (2, 'x')"; c.ExecuteNonQuery(); }
             }
 
-            // LibRed clears it again; ACE then accepts an omitted V (structurally nullable — no Required property).
+            // LibRed clears it again, to Required 0 as DAO's Field.Required = False does; ACE then accepts an omitted V.
             using (var db = JetDatabase.Open(path, readOnly: false))
                 db.SetColumnRequired("T", "V", false);
             using (var conn = OpenOleDb(path))

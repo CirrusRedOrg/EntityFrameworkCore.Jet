@@ -58,6 +58,6 @@ public sealed class CatalogSchemaProvider(JetCatalog catalog) : ISchemaProvider
     {
         public string Name { get; } = col.Name;
         public bool IsNullable { get; } = col.IsNullable;
-        public Type ClrType { get; } = JetClrTypeMap.ToClrType(col.Type);
+        public Type ClrType { get; } = JetClrTypeMap.ToClrType(col.ReportedType);
     }
 }

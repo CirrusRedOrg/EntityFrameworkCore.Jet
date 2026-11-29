@@ -2518,13 +2518,13 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
         return sorted.GetRange(skip, end - skip);
     }
 
-    /// <summary>A derived table's columns: under its alias, and named by its column list in order where it has one
-    /// (<c>AS t(a, b)</c>), which must name every column.</summary>
+    /// <summary>A derived table's or a view's columns: under its alias, and named by its column list in order where it
+    /// has one (<c>AS t(a, b)</c>, <c>CREATE VIEW v (a, b)</c>), which must name every column.</summary>
     internal static List<OutputColumn> DerivedColumns(IReadOnlyList<OutputColumn> inner, string? alias, IReadOnlyList<string>? names)
     {
+        // ACE's message for a view's column list of the wrong length (verified); ACE has no derived-table column list.
         if (names is not null && names.Count != inner.Count)
-            throw new InvalidOperationException(
-                $"The derived table '{alias}' has {inner.Count} column(s), but its column list names {names.Count}.");
+            throw new InvalidOperationException("The number of aliases specified shall be the same as the number of output columns.");
         return [.. inner.Select((c, i) => c with { Qualifier = alias, Name = names?[i] ?? c.Name })];
     }
 

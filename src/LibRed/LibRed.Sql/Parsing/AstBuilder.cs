@@ -184,6 +184,17 @@ internal static class AstBuilder
         var checkTokens = new List<int>();
         int primaryKeyToken = int.MaxValue;
 
+        // A table has one primary key, declared once: a second PRIMARY KEY — on another column, on the same one, or a
+        // table-level one beside a column-level one, in either order — is refused, not merged into a composite key
+        // (verified vs ACE). A composite key is the table-level form's column list.
+        int primaryKeys = 0;
+        void DeclarePrimaryKey(int token)
+        {
+            if (++primaryKeys > 1)
+                throw new SqlParseException("Primary key already exists.");
+            primaryKeyToken = token;
+        }
+
         // A table constraint may be written anywhere among the columns, but ACE resolves each one as it reaches it,
         // against the columns declared so far: one naming a column written after it — or not at all — is refused
         // with this message (verified).
@@ -199,11 +210,11 @@ internal static class AstBuilder
         foreach (ColumnDefinitionContext cd in ctx.columnDefinition())
         {
             columnStarts.TryAdd(Identifier(cd.name), cd.Start.TokenIndex);
-            ColumnKeys keys = ColumnKeysOf(cd);
+            ColumnKeys keys = ColumnKeysOf(Identifier(cd.name), cd.columnConstraint());
             foreach (PrimaryKeyConstraintContext p in keys.PrimaryKeys)
             {
                 if (p.cname is not null) primaryKeyName = Identifier(p.cname);
-                primaryKeyToken = Math.Min(primaryKeyToken, p.Start.TokenIndex);
+                DeclarePrimaryKey(p.Start.TokenIndex);
             }
             foreach ((UniqueConstraint unique, int token) in keys.Uniques)
             {
@@ -223,9 +234,9 @@ internal static class AstBuilder
             {
                 case PrimaryKeyTableConstraintContext pk:
                     RequireDeclaredBefore(pk._columns.Select(Identifier), pk.Start.TokenIndex);
+                    DeclarePrimaryKey(pk.Start.TokenIndex);
                     primaryKey.AddRange(pk._columns.Select(Identifier));
                     if (pk.name is not null) primaryKeyName = Identifier(pk.name);
-                    primaryKeyToken = Math.Min(primaryKeyToken, pk.Start.TokenIndex);
                     break;
                 case UniqueTableConstraintContext uq:
                     RequireDeclaredBefore(uq._columns.Select(Identifier), uq.Start.TokenIndex);
@@ -393,9 +404,14 @@ internal static class AstBuilder
     {
         ColumnConstraintContext[] constraints = a.columnConstraint();
         ColumnConstraints taken = ColumnConstraintsOf(constraints, ColumnStatement.AlterColumn);
+        // PRIMARY KEY, UNIQUE and REFERENCES apply to the column as ADD COLUMN applies them (verified vs ACE: each
+        // creates its index or relationship and is enforced).
+        string field = Identifier(a.field);
+        ColumnKeys keys = ColumnKeysOf(field, constraints);
         return new AlterColumnAction(
-            Identifier(a.field), TypeName(a.dataType()), Size(a.dataType()), Scale(a.dataType()),
-            taken.Default, taken.NotNull, IdentityOf(constraints), taken.RequiredFirst);
+            field, TypeName(a.dataType()), Size(a.dataType()), Scale(a.dataType()),
+            taken.Default, taken.NotNull, IdentityOf(constraints), taken.RequiredFirst,
+            keys.PrimaryKey, keys.PrimaryKeyName, keys.Unique, keys.Reference);
     }
 
     private enum ColumnStatement { CreateTable, AddColumn, AlterColumn }
@@ -460,34 +476,33 @@ internal static class AstBuilder
     /// TABLE.</summary>
     private static AddColumnAction BuildAddColumn(ColumnDefinitionContext ctx)
     {
-        ColumnKeys keys = ColumnKeysOf(ctx);
+        ColumnKeys keys = ColumnKeysOf(Identifier(ctx.name), ctx.columnConstraint());
         return new AddColumnAction(
-            BuildColumnDefinition(ctx, ColumnStatement.AddColumn),
-            keys.References.FirstOrDefault().Constraint,
-            keys.Uniques.FirstOrDefault().Constraint,
-            keys.PrimaryKeys.FirstOrDefault()?.cname is { } name ? Identifier(name) : null);
+            BuildColumnDefinition(ctx, ColumnStatement.AddColumn), keys.Reference, keys.Unique, keys.PrimaryKeyName);
     }
 
-    /// <summary>The keys a column's own constraints declare, for CREATE TABLE and ADD COLUMN alike: its PRIMARY KEY
-    /// constraints, a unique constraint per UNIQUE, and a foreign key per REFERENCES with where each sits in the
-    /// statement's text.</summary>
+    /// <summary>The keys a column's own constraints declare, for CREATE TABLE, ADD COLUMN and ALTER COLUMN alike: its
+    /// PRIMARY KEY constraints, a unique constraint per UNIQUE, and a foreign key per REFERENCES with where each sits
+    /// in the statement's text. ADD COLUMN and ALTER COLUMN apply the first of each.</summary>
     private readonly record struct ColumnKeys(
         List<PrimaryKeyConstraintContext> PrimaryKeys,
         List<(UniqueConstraint Constraint, int Token)> Uniques,
-        List<(ForeignKeyConstraint Constraint, int Token)> References);
-
-    private static ColumnKeys ColumnKeysOf(ColumnDefinitionContext column)
+        List<(ForeignKeyConstraint Constraint, int Token)> References)
     {
-        string name = Identifier(column.name);
-        ColumnConstraintContext[] constraints = column.columnConstraint();
-        return new ColumnKeys(
+        public bool PrimaryKey => PrimaryKeys.Count > 0;
+        public string? PrimaryKeyName => PrimaryKeys.FirstOrDefault()?.cname is { } name ? Identifier(name) : null;
+        public UniqueConstraint? Unique => Uniques.FirstOrDefault().Constraint;
+        public ForeignKeyConstraint? Reference => References.FirstOrDefault().Constraint;
+    }
+
+    private static ColumnKeys ColumnKeysOf(string name, ColumnConstraintContext[] constraints) =>
+        new(
             constraints.OfType<PrimaryKeyConstraintContext>().ToList(),
             constraints.OfType<UniqueColumnConstraintContext>()
                 .Select(u => (new UniqueConstraint(u.cname is null ? null : Identifier(u.cname), [name]),
                               u.Start.TokenIndex)).ToList(),
             constraints.OfType<ColumnReferencesConstraintContext>()
                 .Select(r => (BuildColumnReferences(r, name), r.Start.TokenIndex)).ToList());
-    }
 
     private static AlterTableAction BuildAddConstraint(TableConstraintContext tc, string table) => tc switch
     {
@@ -637,7 +652,8 @@ internal static class AstBuilder
 
         var columns = ctx._columns.Select(Identifier).ToList();
         ViewDefinition definition = BuildViewDefinition(ctx.query);
-        return new CreateViewStatement(Identifier(ctx.name), columns, definition, OriginalText(ctx.query));
+        return new CreateViewStatement(Identifier(ctx.name), columns, definition, OriginalText(ctx.query),
+            BuildQueryExpression(ctx.query));
     }
 
     private static SqlStatement BuildCreateProcedure(CreateProcedureStatementContext ctx)
@@ -972,7 +988,7 @@ internal static class AstBuilder
     private static ViewDefinition BuildViewDefinition(QueryExpressionContext ctx)
     {
         if (ctx.setOperator().Length > 0)
-            throw new NotSupportedException("A UNION query is not a valid (simple) view.");
+            throw new NotSupportedException("Unions not allowed in a subquery.");   // ACE's message (verified)
         // TABLE t is SELECT * FROM t, and ACE stores it so (verified).
         if (ctx.queryTerm(0) is TableTermContext table)
             return new ViewDefinition(Distinct: false, Columns: [], [new ViewSource(Identifier(table.table), null)], Joins: [],

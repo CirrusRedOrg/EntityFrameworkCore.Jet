@@ -305,12 +305,16 @@ public sealed record ViewDefinition(
 /// its IN list included, which ACE stores as one column row while the field alone is a GROUP BY row (verified).</summary>
 public sealed record ViewCrosstab(string Value, string? ValueAlias, string Pivot, string PivotColumn);
 
-/// <summary>CREATE VIEW view [(fields)] AS select — a stored query, decomposed for byte-faithful storage.</summary>
+/// <summary>CREATE VIEW view [(fields)] AS select — a stored query, decomposed for byte-faithful storage.
+/// <paramref name="Columns"/> name the view's output columns in order, replacing any alias the select list gives
+/// them, and <paramref name="Query"/> is the select itself, bound before the view is stored, as ACE resolves a view's
+/// sources when it creates it (verified).</summary>
 public sealed record CreateViewStatement(
     string Name,
     IReadOnlyList<string> Columns,
     ViewDefinition Definition,
-    string QuerySql) : SqlStatement;
+    string QuerySql,
+    SqlStatement Query) : SqlStatement;
 
 /// <summary>A CREATE PROCEDURE parameter: a name and its declared Access SQL type, with the
 /// <paramref name="Size"/> and <paramref name="Scale"/> it declares. The size also decides the type code —
@@ -388,9 +392,11 @@ public sealed record AddCheckAction(CheckConstraint Check) : AlterTableAction;
 /// DEFAULT — change a column's data
 /// type, and optionally its nullability (<see cref="NotNull"/>: true = NOT NULL, false = NULL, null = leave
 /// as-is) and default. <see cref="RequiredFirst"/>: NOT NULL is written before the first DEFAULT, or with none, which
-/// ACE applies in that order.</summary>
+/// ACE applies in that order. The column's PRIMARY KEY (named <see cref="PrimaryKeyName"/> when a CONSTRAINT name was
+/// given), <see cref="Unique"/> and <see cref="References"/> constraints apply to it as ADD COLUMN's do.</summary>
 public sealed record AlterColumnAction(string Field, string TypeName, int? Size, int? Scale, string? Default = null, bool? NotNull = null,
-    IdentitySpec? Identity = null, bool RequiredFirst = false) : AlterTableAction;
+    IdentitySpec? Identity = null, bool RequiredFirst = false, bool PrimaryKey = false, string? PrimaryKeyName = null,
+    UniqueConstraint? Unique = null, ForeignKeyConstraint? References = null) : AlterTableAction;
 
 /// <summary>ALTER COLUMN field SET DEFAULT expr — set (replace) a column's default, without retyping it.</summary>
 public sealed record AlterColumnSetDefaultAction(string Field, string Default) : AlterTableAction;

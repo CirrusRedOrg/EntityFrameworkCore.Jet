@@ -162,7 +162,6 @@ public sealed class QueryEngine
 
     private CommandResult ExecuteCore(SqlStatement parsed, IReadOnlyDictionary<string, object?>? parameters)
     {
-        if (parsed is ExecuteStatement exec) return ExecuteProcedure(exec, parameters);
         SqlStatement ast = ViewExpander.Expand(parsed, _database, _parser);
         BoundStatement bound = _binder.Bind(ast);
         return Route(bound.Statement, parameters);
@@ -180,12 +179,14 @@ public sealed class QueryEngine
         }
     }
 
-    /// <summary>Routes an already-bound statement to the right executor (system-variable select, IF…THEN,
+    /// <summary>Routes an already-bound statement to the right executor (system-variable select, IF…THEN, EXECUTE,
     /// query, or a DML/DDL non-query). Split out so IF…THEN can run its guarded body through the same path.</summary>
     private CommandResult Route(SqlStatement statement, IReadOnlyDictionary<string, object?>? parameters)
     {
         switch (statement)
         {
+            case ExecuteStatement exec:
+                return ExecuteProcedure(exec, parameters);
             case SystemVariableSelectStatement sysSelect:
                 return new CommandResult(
                     new QueryExecutor(_database, parameters, _session).ExecuteSystemVariableSelect(sysSelect), -1);

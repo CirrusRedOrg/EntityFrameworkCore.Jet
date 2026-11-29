@@ -35,6 +35,20 @@ public class ExecuteStatementTests : TempDatabaseTest
         Assert.Empty(Names(e.ExecuteQuery("EXECUTE pByMin 100")));
     }
 
+    // An EXECUTE guarded by IF … THEN runs as it does standing alone: an action query writes and counts its rows, a
+    // stored SELECT returns its rows, and a guard that does not hold skips it.
+    [Fact]
+    public void Execute_runs_as_the_body_of_an_if_then()
+    {
+        var e = Seeded();
+        e.ExecuteNonQuery("CREATE PROCEDURE pIns AS INSERT INTO T (Id, Nm, Amt) VALUES (4, 'd', 40)");
+        e.ExecuteNonQuery("CREATE PROCEDURE pAll AS SELECT Nm FROM T");
+
+        Assert.Equal(0, e.ExecuteNonQuery("IF NOT EXISTS (SELECT * FROM T) THEN EXECUTE pIns"));
+        Assert.Equal(1, e.ExecuteNonQuery("IF EXISTS (SELECT * FROM T) THEN EXECUTE pIns"));
+        Assert.Equal(["a", "b", "c", "d"], Names(e.Execute("IF EXISTS (SELECT * FROM T) THEN EXECUTE pAll").Rows).Order());
+    }
+
     [Fact]
     public void Exec_is_the_accepted_short_form()
     {

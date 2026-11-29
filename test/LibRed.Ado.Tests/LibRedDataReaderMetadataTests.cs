@@ -99,6 +99,38 @@ public class LibRedDataReaderMetadataTests
         }
     }
 
+    // A calculated column reports the type it was declared with — a Yes/No one a Boolean, as every value it returns is,
+    // and as ACE reports it (verified: its Columns rowset gives DATA_TYPE 11) — not the storage its descriptor holds.
+    [Fact]
+    public void A_calculated_column_reports_its_declared_type()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"libred-metadata-{Guid.NewGuid():N}.accdb");
+        File.Copy(Northwind, path);
+        try
+        {
+            using var connection = new LibRedConnection($"Data Source={path}");
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "CREATE TABLE T (Id LONG PRIMARY KEY, A TEXT(10), B YESNO AS ([A] Like \"h*\"), L LONG AS (Len([A])))";
+            command.ExecuteNonQuery();
+            command.CommandText = "INSERT INTO T (Id, A) VALUES (1, 'hello')";
+            command.ExecuteNonQuery();
+            command.CommandText = "SELECT B, L FROM T";
+
+            using var reader = command.ExecuteReader();
+            Assert.Equal(typeof(bool), reader.GetFieldType(0));
+            Assert.Equal(typeof(int), reader.GetFieldType(1));
+            Assert.True(reader.Read());
+            Assert.IsType<bool>(reader.GetValue(0));
+            Assert.True(reader.GetBoolean(0));
+            Assert.Equal(5, reader.GetInt32(1));
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
     [Fact]
     public void Empty_computed_projection_reports_known_expression_types()
     {

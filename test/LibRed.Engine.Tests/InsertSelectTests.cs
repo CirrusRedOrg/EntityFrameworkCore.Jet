@@ -10,8 +10,8 @@ namespace LibRed.Engine.Tests;
 // The single-record form is the VALUES one. Access has no multi-row VALUES syntax at all, so "many rows in
 // one INSERT" and "rows from a query" are the same feature there, not two.
 //
-// The IN externaldatabase clause both forms allow is not implemented: appending into another file belongs to
-// the linked-database subsystem LibRed does not have.
+// The IN externaldatabase clause both forms allow, appending into another file, is covered in
+// ExternalDatabaseTests.
 public class InsertSelectTests : TempDatabaseTest
 {
     private static QueryEngine Fresh()

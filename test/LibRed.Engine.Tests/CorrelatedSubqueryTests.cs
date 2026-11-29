@@ -25,6 +25,36 @@ public class CorrelatedSubqueryTests
             rows.Select(r => (string)r[0]!).OrderBy(s => s));
     }
 
+    // A subquery that stands for a value names one field: ACE refuses one with more before running anything, so a
+    // query none of whose rows reach it is refused too — in the SELECT list and in WHERE, for a scalar subquery, IN,
+    // NOT IN and = ANY, and for a * over a table of several columns (verified vs ACE, each statement here).
+    [Theory]
+    [InlineData("SELECT (SELECT ProductID, ProductName FROM Products WHERE ProductID = 1) AS X FROM Customers WHERE CustomerID = 'ALFKI'")]
+    [InlineData("SELECT (SELECT ProductID, ProductName FROM Products) AS X FROM Customers WHERE 1=0")]
+    [InlineData("SELECT (SELECT * FROM Shippers WHERE ShipperID = 1) AS X FROM Customers WHERE CustomerID='ALFKI'")]
+    [InlineData("SELECT CustomerID FROM Customers WHERE CustomerID = (SELECT CustomerID, CompanyName FROM Customers WHERE CustomerID='ALFKI')")]
+    [InlineData("SELECT CustomerID FROM Customers WHERE CustomerID IN (SELECT CustomerID, CompanyName FROM Customers)")]
+    [InlineData("SELECT CustomerID FROM Customers WHERE CustomerID IN (SELECT * FROM Customers)")]
+    [InlineData("SELECT CustomerID FROM Customers WHERE 1=0 AND CustomerID IN (SELECT CustomerID, CompanyName FROM Customers)")]
+    [InlineData("SELECT CustomerID FROM Customers WHERE CustomerID NOT IN (SELECT CustomerID, CompanyName FROM Customers)")]
+    [InlineData("SELECT CustomerID FROM Customers WHERE CustomerID = ANY (SELECT CustomerID, CompanyName FROM Customers)")]
+    public void A_value_subquery_of_more_than_one_field_is_refused(string sql)
+    {
+        var ex = Assert.Throws<LibRed.Sql.Binding.SqlBindException>(() => Query(sql, out _));
+        Assert.Equal(
+            "You have written a subquery that can return more than one field without using the EXISTS reserved word in "
+            + "the main query's FROM clause. Revise the SELECT statement of the subquery to request only one field.",
+            ex.Message);
+    }
+
+    // EXISTS may name any number of fields (verified vs ACE).
+    [Fact]
+    public void An_exists_subquery_may_name_several_fields()
+    {
+        var rows = Query("SELECT TOP 1 CustomerID FROM Customers WHERE EXISTS (SELECT CustomerID, CompanyName FROM Customers) ORDER BY CustomerID", out _);
+        Assert.Equal("ALFKI", Assert.Single(rows)[0]);
+    }
+
     [Fact]
     public void Correlated_scalar_subquery_in_select_list()
     {

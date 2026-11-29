@@ -12,6 +12,38 @@ public class CreateTableDefaultTests
         return path;
     }
 
+    // A DEFAULT its column cannot hold fails the statement in ACE's words: past the type's range "Overflow", a written
+    // whole number past a Long's range and text that is no number "Type mismatch" (verified vs ACE, each statement).
+    [Theory]
+    [InlineData("CREATE TABLE D (C BYTE DEFAULT 300)", "Overflow")]
+    [InlineData("CREATE TABLE D (C BYTE DEFAULT -1)", "Overflow")]
+    [InlineData("CREATE TABLE D (C BYTE DEFAULT True)", "Overflow")]
+    [InlineData("CREATE TABLE D (C BYTE DEFAULT CCur(300))", "Overflow")]
+    [InlineData("CREATE TABLE D (C BYTE DEFAULT #1/1/2000#)", "Overflow")]
+    [InlineData("CREATE TABLE D (C SHORT DEFAULT 70000)", "Overflow")]
+    [InlineData("CREATE TABLE D (C YESNO DEFAULT 32768)", "Overflow")]
+    [InlineData("CREATE TABLE D (C LONG DEFAULT CDbl(3000000000))", "Overflow")]
+    [InlineData("CREATE TABLE D (C BYTE DEFAULT 3000000000)", "Type mismatch")]
+    [InlineData("CREATE TABLE D (C SHORT DEFAULT 3000000000)", "Type mismatch")]
+    [InlineData("CREATE TABLE D (C LONG DEFAULT 3000000000)", "Type mismatch")]
+    [InlineData("CREATE TABLE D (C BYTE DEFAULT 'abc')", "Type mismatch")]
+    [InlineData("CREATE TABLE D (C LONG DEFAULT 'abc')", "Type mismatch")]
+    [InlineData("ALTER TABLE D7 ADD COLUMN B BYTE DEFAULT 300", "Overflow")]
+    [InlineData("ALTER TABLE D7 ALTER COLUMN C BYTE DEFAULT 300", "Overflow")]
+    public void A_default_its_column_cannot_hold_is_refused_in_aces_words(string sql, string message)
+    {
+        string path = Fresh();
+        try
+        {
+            using var db = JetDatabase.Open(path, readOnly: false);
+            var e = new QueryEngine(db);
+            e.ExecuteNonQuery("CREATE TABLE D7 (C LONG)");
+            var ex = Assert.Throws<InvalidOperationException>(() => e.ExecuteNonQuery(sql));
+            Assert.Equal(message, ex.Message);
+        }
+        finally { TemporaryDatabase.Delete(path); }
+    }
+
     // EF Core emits column DEFAULT values (which the ACE CREATE TABLE grammar accepts as a field
     // attribute). We parse every common form so the statement no longer fails; the table is created and
     // usable (defaults are captured but not yet persisted — EF supplies values on its own inserts).

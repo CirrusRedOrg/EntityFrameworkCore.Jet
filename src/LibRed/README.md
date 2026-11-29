@@ -360,9 +360,6 @@ Format-level detail on each on-disk gap lives in `docs/format/`.
   ACE OLE DB provider rejects the DDL (needs a UI/DAO-created sample to probe).
 - **`ValidationRule`/`ValidationText` are not enforced** — UI-authored validation, distinct from a SQL `CHECK`:
   a row violating an Access-authored rule is accepted where ACE would refuse it.
-- **A column-level `CHECK`** (`Col LONG CHECK (Col > 0)`) is parsed and silently dropped — neither stored nor
-  enforced. Its ACE storage differs from the table-level form and is unprobed; a table-level `CHECK` over the
-  same column is the working route.
 - **Jet 3** format; strict **DAO Compact & Repair** compatibility (checklist captured — only relevant if
   targeting DAO C&R rather than "ACE opens + queries").
 - **`CREATE TEMPORARY TABLE`** — parsed only to throw `NotSupportedException`.

@@ -141,6 +141,66 @@ public class ReferencesAndIdentityTests
         Assert.Contains(message, error.Message);
     }
 
+    // CREATE TABLE declares one primary key: a second declaration is refused, not merged into a composite key
+    // (verified vs ACE, each statement here).
+    [Theory]
+    [InlineData("CREATE TABLE T (A LONG PRIMARY KEY, B LONG PRIMARY KEY)")]
+    [InlineData("CREATE TABLE T (A LONG PRIMARY KEY, B LONG, CONSTRAINT pk PRIMARY KEY (B))")]
+    [InlineData("CREATE TABLE T (A LONG PRIMARY KEY, B LONG, CONSTRAINT pk2 PRIMARY KEY (A, B))")]
+    [InlineData("CREATE TABLE T (A LONG, B LONG, CONSTRAINT p1 PRIMARY KEY (A), CONSTRAINT p2 PRIMARY KEY (B))")]
+    [InlineData("CREATE TABLE T (A LONG, CONSTRAINT p3 PRIMARY KEY (A), B LONG PRIMARY KEY)")]
+    [InlineData("CREATE TABLE T (A LONG CONSTRAINT p4 PRIMARY KEY PRIMARY KEY)")]
+    [InlineData("CREATE TABLE T (A LONG PRIMARY KEY, B LONG CONSTRAINT x UNIQUE, CONSTRAINT p PRIMARY KEY (B))")]
+    public void Create_table_refuses_a_second_primary_key_declaration(string sql)
+    {
+        var error = Assert.Throws<SqlParseException>(() => Run(sql));
+        Assert.Equal("Primary key already exists.", error.Message);
+    }
+
+    // ---- ALTER COLUMN constraints ----
+
+    // ALTER COLUMN's PRIMARY KEY, UNIQUE and REFERENCES apply to the column as ADD COLUMN's do: each creates its index or
+    // relationship, which is then enforced (verified vs ACE: a duplicate key and a missing parent are refused after).
+    [Fact]
+    public void Alter_column_creates_its_primary_key_unique_index_and_relationship()
+    {
+        JetDatabase db = Run("CREATE TABLE T2 (Id LONG PRIMARY KEY)", "CREATE TABLE T7 (Id LONG, N LONG, U LONG, R LONG)",
+            "ALTER TABLE T7 ALTER COLUMN N LONG PRIMARY KEY",
+            "ALTER TABLE T7 ALTER COLUMN U LONG CONSTRAINT uq7 UNIQUE",
+            "ALTER TABLE T7 ALTER COLUMN R LONG REFERENCES T2 (Id)");
+        TableDefinition t = db.Catalog.FindTable("T7")!;
+        Assert.Equal("N", Assert.Single(Assert.Single(t.Indexes, i => i.IsPrimaryKey).Columns).Column.Name);
+        IndexDef uq = Assert.Single(t.Indexes, i => i.Name == "uq7");
+        Assert.True(uq.IsUnique);
+        Assert.False(uq.IsPrimaryKey);
+        Assert.Equal("U", Assert.Single(uq.Columns).Column.Name);
+        ForeignKey fk = Assert.Single(db.Catalog.ForeignKeysOf("T7"));
+        Assert.Equal("T2", fk.ReferencedTable);
+        Assert.Equal([("R", "Id")], fk.Columns);
+
+        var engine = new QueryEngine(db);
+        var orphan = Assert.Throws<InvalidOperationException>(() => engine.ExecuteNonQuery("INSERT INTO T7 VALUES (1, 1, 1, 999)"));
+        Assert.Contains("T2", orphan.Message);
+        engine.ExecuteNonQuery("INSERT INTO T2 VALUES (999)");
+        engine.ExecuteNonQuery("INSERT INTO T7 VALUES (1, 1, 1, 999)");
+        Assert.ThrowsAny<InvalidOperationException>(() => engine.ExecuteNonQuery("INSERT INTO T7 VALUES (2, 1, 2, 999)"));
+        Assert.ThrowsAny<InvalidOperationException>(() => engine.ExecuteNonQuery("INSERT INTO T7 VALUES (3, 3, 1, 999)"));
+    }
+
+    // Each is checked against the rows already there, and a second primary key is refused (verified vs ACE).
+    [Theory]
+    [InlineData("CREATE TABLE T (N LONG, U LONG);INSERT INTO T VALUES (1, 1);INSERT INTO T VALUES (1, 1);ALTER TABLE T ALTER COLUMN N LONG PRIMARY KEY")]
+    [InlineData("CREATE TABLE T (N LONG, U LONG);INSERT INTO T VALUES (1, 1);INSERT INTO T VALUES (1, 1);ALTER TABLE T ALTER COLUMN U LONG UNIQUE")]
+    [InlineData("CREATE TABLE T2 (Id LONG PRIMARY KEY);CREATE TABLE T (N LONG, R LONG);INSERT INTO T VALUES (1, 999);ALTER TABLE T ALTER COLUMN R LONG REFERENCES T2 (Id)")]
+    [InlineData("CREATE TABLE T (N LONG PRIMARY KEY, U LONG);ALTER TABLE T ALTER COLUMN U LONG PRIMARY KEY")]
+    public void Alter_column_refuses_a_key_the_existing_rows_or_keys_break(string statements)
+    {
+        string[] all = statements.Split(';');
+        JetDatabase db = Run(all[..^1]);
+        Assert.ThrowsAny<InvalidOperationException>(() => new QueryEngine(db).ExecuteNonQuery(all[^1]));
+        Assert.DoesNotContain(db.Catalog.FindTable("T")!.Indexes, i => i.IsPrimaryKey && i.Columns.Any(c => c.Column.Name != "N"));
+    }
+
     [Theory]
     [InlineData("COUNTER", "1,2,3,4")]
     [InlineData("COUNTER(1, 1)", "1,2,3,4")]

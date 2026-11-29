@@ -25,12 +25,15 @@ public static class JetClrTypeMap
         _ => typeof(object),
     };
 
-    /// <summary>What a stored <paramref name="column"/>'s values are taken to be: its CLR type, whether it is a
-    /// Currency, and a Decimal column's scale and precision (null for any other column).</summary>
+    /// <summary>What a stored <paramref name="column"/>'s values are taken to be: the CLR type of the type it reports
+    /// (<see cref="ColumnDef.ReportedType"/> — a calculated column's declared result, which its values are decoded as,
+    /// not the storage promotion its descriptor holds), whether it is a Currency, and a Decimal column's scale and
+    /// precision (null for any other column).</summary>
     internal static (Type ClrType, bool Currency, int? Scale, int? Precision) ValueType(ColumnDef column)
     {
-        bool numeric = column.Type == JetDataType.FixedPoint;
-        return (ToClrType(column.Type), column.Type == JetDataType.Currency,
+        JetDataType type = column.ReportedType;
+        bool numeric = type == JetDataType.FixedPoint;
+        return (ToClrType(type), type == JetDataType.Currency,
             numeric ? column.Scale : null, numeric ? column.Precision : null);
     }
 }

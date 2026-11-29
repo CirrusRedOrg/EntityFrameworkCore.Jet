@@ -214,13 +214,14 @@ internal static class CalculatedExpression
         return result.ToString();
 
         bool Matches(string candidate) => string.Equals(candidate, oldName, StringComparison.OrdinalIgnoreCase);
-
-        // A bare reference can only stay bare if the new name is still a plain identifier.
-        static string Bracketed(string name) =>
-            name.Length > 0 && (char.IsLetter(name[0]) || name[0] == '_')
-            && name.All(ch => char.IsLetterOrDigit(ch) || ch == '_')
-                ? name : $"[{name}]";
     }
+
+    /// <summary><paramref name="name"/> as a reference writes it: bare while it is a plain identifier, bracketed
+    /// otherwise.</summary>
+    internal static string Bracketed(string name) =>
+        name.Length > 0 && (char.IsLetter(name[0]) || name[0] == '_')
+        && name.All(ch => char.IsLetterOrDigit(ch) || ch == '_')
+            ? name : $"[{name}]";
 
     public static IReadOnlySet<string> ReferencedColumns(CalcNode node)
     {

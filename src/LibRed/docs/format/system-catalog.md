@@ -606,6 +606,15 @@
   > one made by `CREATE PROCEDURE` write identical MSysQueries rows and MSysObjects flags, and both are listed as
   > views.
   >
+  > **A `CREATE VIEW v (A, B, …)` column list is stored as the column rows' aliases** (verified): each `0x06` row's
+  > `Name1` is the list's name in turn, in place of any `AS` alias the select list gives (`CustomerID AS X` under
+  > `(A, B)` stores `CustomerID` / `A`), and nothing else records the list. A `*` under a list is written out as
+  > one `0x06` row per column it stands for, each `Expression` qualified by its table (`Shippers.ShipperID` / `A`,
+  > `Shippers.CompanyName` / `B`, …), with no output-all-fields option row. A list of the wrong length is refused
+  > with *"The number of aliases specified shall be the same as the number of output columns."*, a `*` counting as
+  > its columns, and a view whose sources cannot be found — in its FROM, a join, a subquery, or through a view it
+  > reads — is refused with ACE's missing-input message before anything is stored.
+  >
   > **A UNION query is two segments, however many SELECTs it combines** (verified, through `CREATE PROCEDURE` and
   > DAO alike). It is split at its **last** set operator: the first `0x05` row holds the text before that operator,
   > verbatim and with the whitespace before it, and the second the term after it, so `A UNION B UNION ALL C` is

@@ -241,10 +241,25 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         catch (Exception e) when (e is not InvalidCastException) { return; }
 #pragma warning restore CA1031
         JetDataType checkAs = type == JetDataType.Boolean ? JetDataType.Int16 : type;
-        // Whether it is a Currency is decided as the insert that applies it decides it (InsertNewRow).
+        // Whether it is a Currency is decided as the insert that applies it decides it (InsertNewRow). A default the type
+        // cannot hold is refused in ACE's words (verified vs ACE, in CREATE TABLE, ADD COLUMN and ALTER COLUMN alike):
+        // one past its range is "Overflow" — 300, -1, True, CCur(300), #1/1/2000# and 1E+300 on a BYTE, 70000 on a
+        // SHORT, CDbl(3000000000) on a LONG — but a written whole number past a Long's range is "Type mismatch", on a
+        // BYTE, a SHORT, a LONG and a Yes/No alike, as is text that is no number ('abc' on a BYTE, a LONG or a DATETIME).
         if (value is not null)
-            _ = SchemaEditor.ConvertValue(LibRed.Storage.Types.JetTypeCodec.NumberFromText(checkAs, value), checkAs, column,
-                currency: ExpressionEvaluator.IsCurrency(expression, [], _database.Catalog.Names));
+        {
+            try
+            {
+                _ = SchemaEditor.ConvertValue(LibRed.Storage.Types.JetTypeCodec.NumberFromText(checkAs, value), checkAs, column,
+                    currency: ExpressionEvaluator.IsCurrency(expression, [], _database.Catalog.Names));
+            }
+            catch (Exception e) when (e is InvalidCastException
+                || e is InvalidOperationException { InnerException: OverflowException or FormatException or InvalidCastException })
+            {
+                throw new InvalidOperationException(
+                    e.InnerException is OverflowException && value is not long ? "Overflow" : "Type mismatch", e);
+            }
+        }
     }
 
     /// <summary>Rejects an insert that leaves a NOT NULL (Required) column null after defaults are applied —
@@ -826,8 +841,40 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
     private int ExecuteCreateView(CreateViewStatement statement)
     {
         // CREATE VIEW drops a leading space from the name, where every other route refuses one (verified vs ACE).
-        _database.CreateView(statement.Name.TrimStart(' '), BuildViewSpec(statement.Definition));
+        _database.CreateView(statement.Name.TrimStart(' '), BuildViewSpec(NamedColumns(statement)));
         return 0;
+    }
+
+    /// <summary>
+    /// The view's definition with its column list applied, as ACE stores one (verified): each output column row takes
+    /// its name in turn as its alias, in place of any the select list gives it, and a <c>*</c> is written out as the
+    /// columns it stands for, each qualified by its source (<c>Shippers.ShipperID AS A</c>). A list naming more or
+    /// fewer columns than the query returns is refused, a <c>*</c> counted as its columns.
+    /// </summary>
+    private ViewDefinition NamedColumns(CreateViewStatement statement)
+    {
+        ViewDefinition definition = statement.Definition;
+        if (statement.Columns.Count == 0)
+            return definition;
+
+        IReadOnlyList<OutputColumn> outputs = new QueryExecutor(_database, null, _session, describing: true)
+            .DescribeQuery(QueryPlanner.PlanStatement(statement.Query, _database));
+        List<OutputColumn> named = QueryExecutor.DerivedColumns(outputs, statement.Name, statement.Columns);
+
+        bool star = definition.AllFields || definition.Columns.Any(c => c.Expression.EndsWith(".*", StringComparison.Ordinal));
+        if (!star)
+            return definition with { Columns = [.. definition.Columns.Select((c, i) => c with { Alias = named[i].Name })] };
+        if (definition.Columns.Any(c => !c.Expression.EndsWith(".*", StringComparison.Ordinal)))
+            throw new NotSupportedException("A view's column list cannot yet name the columns of a * beside other select-list items.");
+        return definition with
+        {
+            AllFields = false,
+            Columns = [.. outputs.Select((c, i) => new ViewColumn(
+                c.Qualifier is { } qualifier
+                    ? $"{LibRed.Storage.Calculated.CalculatedExpression.Bracketed(qualifier)}.{LibRed.Storage.Calculated.CalculatedExpression.Bracketed(c.Name)}"
+                    : LibRed.Storage.Calculated.CalculatedExpression.Bracketed(c.Name),
+                named[i].Name))],
+        };
     }
 
     private int ExecuteCreateProcedure(CreateProcedureStatement statement)
@@ -963,16 +1010,25 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
             CheckDefault(spec.Type, spec.Name, column.Default);
         if (!_database.AddColumn(table, spec, column.Default))
             throw new InvalidOperationException($"ALTER TABLE '{table}' ADD COLUMN '{column.Name}': the column already exists.");
-        // The column's constraints apply to it as in CREATE TABLE — a primary key, a unique index, a relationship —
-        // in that order, as ACE's ADD COLUMN does. Each fails the whole statement when ACE's would: a second
-        // primary key, or a primary key over a column the existing rows leave NULL.
-        if (column.PrimaryKey)
-            AddPrimaryKey(table, new AddPrimaryKeyAction(add.PrimaryKeyName, [column.Name]));
-        if (add.Unique is { } unique)
-            AddUnique(table, new AddUniqueAction(unique));
-        if (add.References is { } references)
-            AddForeignKey(table, references);
+        AddColumnKeys(table, column.Name, column.PrimaryKey, add.PrimaryKeyName, add.Unique, add.References);
         return 0;
+    }
+
+    /// <summary>
+    /// A column's own constraints, as ADD COLUMN and ALTER COLUMN apply them — a primary key, a unique index, a
+    /// relationship — in that order, as ACE does. Each fails the whole statement when ACE's would: a second primary
+    /// key, a primary key over a column the existing rows leave NULL or repeat, or a relationship the existing rows
+    /// break.
+    /// </summary>
+    private void AddColumnKeys(string table, string column, bool primaryKey, string? primaryKeyName,
+        UniqueConstraint? unique, ForeignKeyConstraint? references)
+    {
+        if (primaryKey)
+            AddPrimaryKey(table, new AddPrimaryKeyAction(primaryKeyName, [column]));
+        if (unique is not null)
+            AddUnique(table, new AddUniqueAction(unique));
+        if (references is not null)
+            AddForeignKey(table, references);
     }
 
     private int DropColumn(string table, string column)
@@ -1049,6 +1105,7 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
             _database.SetColumnDefault(table, alter.Field, alter.Default);
         if (alter is { RequiredFirst: false, NotNull: bool required })   // ALTER COLUMN … NOT NULL / NULL
             _database.SetColumnRequired(table, alter.Field, required);
+        AddColumnKeys(table, alter.Field, alter.PrimaryKey, alter.PrimaryKeyName, alter.Unique, alter.References);
         return 0;
     }
 
@@ -2181,7 +2238,8 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
             throw new InvalidOperationException("Could not delete from specified tables.");
         if (qualifier is null)
             return tables.Count == 1 ? 0
-                : throw new InvalidOperationException("DELETE target must be table-qualified when the statement joins several tables.");
+                // ACE's message, for DELETE and DELETE * alike (verified).
+                : throw new InvalidOperationException("Specify the table containing the records you want to delete.");
         return named.Count > 0
             ? named[0]
             : throw new InvalidOperationException($"DELETE target '{qualifier}' is not one of the statement's tables.");

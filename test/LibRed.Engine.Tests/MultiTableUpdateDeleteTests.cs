@@ -400,4 +400,23 @@ public class MultiTableUpdateDeleteTests
         }
         finally { TemporaryDatabase.Delete(path); }
     }
+
+    // The refusal is in ACE's words, with and without the bare * (verified vs ACE, these statements).
+    [Theory]
+    [InlineData("DELETE FROM TA INNER JOIN TB ON TA.Id = TB.Id")]
+    [InlineData("DELETE * FROM TA INNER JOIN TB ON TA.Id = TB.Id")]
+    public void A_join_delete_without_a_target_is_refused_in_aces_words(string sql)
+    {
+        string path = Fresh();
+        try
+        {
+            using var db = JetDatabase.Open(path, readOnly: false);
+            var e = new QueryEngine(db);
+            e.ExecuteNonQuery("CREATE TABLE TA (Id LONG)");
+            e.ExecuteNonQuery("CREATE TABLE TB (Id LONG)");
+            var ex = Assert.Throws<InvalidOperationException>(() => e.ExecuteNonQuery(sql));
+            Assert.Equal("Specify the table containing the records you want to delete.", ex.Message);
+        }
+        finally { TemporaryDatabase.Delete(path); }
+    }
 }

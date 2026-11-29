@@ -305,6 +305,12 @@ operation.
 `( query )` as a value, in the select list or a condition. It may return at most one row; more is an error,
 "At most one record can be returned by this subquery." No row gives Null.
 
+A subquery that stands for a value, here or after `IN` or a comparison with `ANY`, `SOME` or `ALL`, must name one
+field. One that names more is refused before anything runs, even when no row would reach it: "You have written a
+subquery that can return more than one field without using the EXISTS reserved word in the main query's FROM
+clause. Revise the SELECT statement of the subquery to request only one field." An `EXISTS` subquery may name any
+number of fields.
+
 #### *expression* [ `NOT` ] `IN` ( *query* )
 
 True when *expression* equals a value in the subquery's one column. `IN` also takes a list of values:

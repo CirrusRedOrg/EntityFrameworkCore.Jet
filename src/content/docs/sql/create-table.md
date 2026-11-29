@@ -86,6 +86,10 @@ accepted and ignored. `IDENTITY` may also stand as the type itself: `Id IDENTITY
 Makes the column, or with the table form the listed columns, the table's primary key. A primary key is unique
 and every key column must have a value.
 
+A table has one primary key, declared once. A second `PRIMARY KEY`, on another column, on the same column, or a
+table-level one beside a column-level one, fails with "Primary key already exists." For a key over several
+columns, use the table form: `PRIMARY KEY (OrderID, ProductID)`.
+
 #### `UNIQUE`
 
 Creates a unique index on the column or columns. As with [`CREATE UNIQUE INDEX`](../create-index/), a key that

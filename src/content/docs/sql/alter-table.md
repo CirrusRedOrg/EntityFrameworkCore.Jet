@@ -66,8 +66,10 @@ Changes a column's type or size. Every row is rewritten and its value converted 
 fails, and changes nothing, if a value cannot be converted: a Text value `'abc'` cannot become a `LONG`.
 
 After the type, the column may take `NULL` or `NOT NULL`, a `DEFAULT` and an `IDENTITY`, which set the column's
-nullability, default and AutoNumber as they would in `CREATE TABLE`. `PRIMARY KEY`, `UNIQUE` and `REFERENCES` are
-accepted but have no effect here; add those with `ADD CONSTRAINT`.
+nullability, default and AutoNumber as they would in `CREATE TABLE`. It may also take `PRIMARY KEY`, `UNIQUE` and
+`REFERENCES`, which create the key, index or relationship as `ADD COLUMN` does. Each checks the rows already in the
+table: a primary key fails if the table already has one or a row has a Null or a repeated value in the column, and a
+relationship fails if a row has no matching row in the referenced table.
 
 The statement fails for a column that is part of a relationship, on either side, or that a `CHECK` constraint
 reads. Drop the relationship or constraint first.

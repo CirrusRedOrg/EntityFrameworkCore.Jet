@@ -33,14 +33,10 @@ exists.
 #### *statement*
 
 The one statement to run: `CREATE TABLE`, `CREATE INDEX`, `CREATE VIEW`, `CREATE PROCEDURE`, `ALTER TABLE`,
-`DROP`, `INSERT`, `UPDATE`, `DELETE` or a `SELECT`. A `SELECT` returns its rows when it runs.
+`DROP`, `INSERT`, `UPDATE`, `DELETE`, [`EXECUTE`](../execute/) or a `SELECT`. A `SELECT`, or a procedure that
+selects, returns its rows when it runs.
 
 A transaction statement or another `IF` is not accepted here.
-
-:::caution[Known limitation]
-The grammar also accepts `EXECUTE` after `THEN`, but such a statement fails when it runs, with "ExecuteStatement
-cannot be executed as a non-query". Put the procedure's statement after `THEN` instead.
-:::
 
 ## Remarks
 

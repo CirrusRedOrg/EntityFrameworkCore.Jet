@@ -210,6 +210,36 @@ decides that is not known, and LibRed writes what Microsoft 365 writes.
 `Time` and `TimeValue` sit on the Jet epoch 1899-12-30. `Now` and `Time` read the clock in whole seconds, the
 fraction dropped, as ACE does; elsewhere LibRed keeps milliseconds where ACE rounds to the second.
 
+#### Date literals
+
+A `#…#` literal is read the same way in a query, a CHECK and a calculated column (`AccessDateLiteral`, one source
+file compiled into LibRed.Sql and LibRed.Core). The rule is ACE's, measured over OLE DB on an en-AU machine
+(`d/MM/yyyy`) under four thread locales — en-AU, en-US, de-DE, ja-JP — none of which changed a single reading
+(`DateLiteralAccessTests`). It is OLE Automation's string-to-date conversion fixed to US English:
+
+- **Three numbers** are tried as month/day/year, then year/month/day, then day/month/year, and the first that is a
+  real date wins: `#12/1/2020#` is 1 December, `#13/1/2020#` 13 January 2020, `#20/1/13#` 2020-01-13, `#13/1/20#`
+  2013-01-20; `#13/13/2020#`, `#2/29/2021#` and `#2020/13/1#` are refused.
+- **Two numbers** are tried as month/day of the current year, then day/month, then month/year, then year/month:
+  `#13/1#` is 13 January this year, `#1/99#` and `#99/1#` January 1999, `#1/2020#` January 2020; `#13/2020#` is
+  refused, as is a single number (`#2020#`).
+- **A year below 100** takes the window 1950–2049 however many digits it is written with — `#1/1/0009#` is 2009,
+  `#1/1/0050#` 1950 — while 100 and up are as written (`#1/1/0100#` is year 100). The window measured is Windows'
+  current default; whether ACE follows the user's two-digit-year setting was not measured (the setting was left
+  alone). LibRed's window is fixed.
+- **A month name** is the English name or any prefix of it of three letters or more, in any case (`Sept`, `Janu`,
+  `sEpTeMbEr`; not `Ja` or `Janux`), anywhere among the parts. Two numbers beside it are day then year, else year then
+  day (`#20 Jan 13#` is 2013-01-20, `#2020 Jan 13#` 2020-01-13); one is the day of the current year, else the year
+  (`#Jan 13#`, `#Jan 32#` is 2032-01-01).
+- **Separators** are `/`, `-` and spaces, mixed freely; leading zeros and runs of spaces are fine. A full stop, a
+  comma, a day name, a sign, an empty part, a fourth number or a second month name is refused.
+- **A time** is `h:m` or `h:m:s` (hours 0–23, minutes and seconds 0–59, no fraction), or an hour with AM/PM
+  (`#1 PM#`), before or after the date. `AM`, `PM`, `A` and `P` count in any case: PM adds twelve below 12
+  (`#0:30 PM#` is 12:30), AM makes 12 midnight, and either is ignored from hour 13 (`#13:00 AM#` is 13:00). A bare
+  hour (`#1/13/2020 13#`), AM/PM with no time, two times and `p.m.` are refused. A time alone is on 1899-12-30.
+
+A refused literal is ACE's *"Syntax error in date in query expression"*, in LibRed a `SqlParseException`.
+
 ### Formatting
 
 `Format` `FormatCurrency` `FormatNumber` `FormatPercent` `FormatDateTime` `Partition`

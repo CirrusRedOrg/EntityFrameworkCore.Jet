@@ -116,7 +116,7 @@ Variable section (`varOffsetTable`+`numVar`) omitted only when the table has nev
 | `0x07` | 2 | Variable-table index — on a **fixed** column the running count of preceding variable columns, dropped ones included (so the `0x2B` high-water for an added column), **NOT `0`**; on a variable column its own slot index, which follows the `0x2B` high-water ([page-02b §3.4](page-02b-columns.md)) |
 | `0x09` | 2 | Ordinal position (DAO `Field.OrdinalPosition`), ties allowed; the engine presents columns in descriptor order, which DAO keeps in step by moving the descriptor when it sets this. A second copy of the id `0x05` at creation on a **user** table, but **`0`** on the tables the engine writes for itself and the position from **`1`** on a `SELECT … INTO` make-table; unchanged by `DROP COLUMN` and by an `ALTER COLUMN` that burns a new id at `0x05`, ranked by `ADD COLUMN` ([page-02b §3.4](page-02b-columns.md)) |
 | `0x0B` | 1 | Precision (Decimal) — else collation LANGID low byte (`0x09` en-US). On a Complex column `0x0B`–`0x0E` are the Int32 ComplexID |
-| `0x0C` | 1 | Scale (Decimal) — else collation LANGID high byte (`0x04` en-US) |
+| `0x0C` | 1 | Scale (Decimal); fractional precision (Date/Time Extended — Access writes 7, ACE's SQL DDL 0) — else collation LANGID high byte (`0x04` en-US) |
 | `0x0D` | 1 | Collation sort id — the LCID's high word (`0x01` = an alternate sort order, e.g. Hungarian Technical) |
 | `0x0E` | 1 | Sort-order version (`0` legacy table, `1` Access-2010) |
 | `0x0F` | 1 | Flags: `0x01` fixed, `0x02` updatable, `0x04` auto-number, `0x10` system-catalog column, `0x20` security-identifier column, `0x40` auto-number GUID, `0x80` hyperlink |
@@ -249,7 +249,7 @@ creates it) — set bit = freed, not reusable until close.
 | `0x06` | Single | | `0x11` | BigBinary (raw bytes, inline, up to 4000) |
 | `0x07` | Double | | `0x12` | Complex (multi-value/attachment) |
 | `0x08` | DateTime (double, 1899-12-30) | | `0x13` | Int64 / BIGINT (ACE 16 / 2016, variable) |
-| `0x09` | Binary | | `0x14` | DateTimeExtended / DATETIME2 (ACE 17 / 2019+, 42-byte ASCII) |
+| `0x09` | Binary | | `0x14` | DateTimeExtended / DATETIME2 (ACE 17 / 2019+, 42-byte ASCII, or an OLE DB `DBTIMESTAMP`) |
 
 ---
 

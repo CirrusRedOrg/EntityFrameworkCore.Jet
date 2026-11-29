@@ -97,8 +97,9 @@ public static class JetTypeCodec
     /// <summary>
     /// Decodes an ACE 17 DATETIME2 value: a fixed 42-byte ASCII string
     /// "&lt;day&gt;:&lt;time&gt;:&lt;precision&gt;" where <c>day</c> is the .NET day number and
-    /// <c>time</c> is the count of 100-ns ticks within the day. Both are zero-padded to 19
-    /// digits so that byte order equals chronological order.
+    /// <c>time</c> counts units of 10^-<c>precision</c> seconds within the day — 100-ns ticks at precision 7, whole
+    /// seconds at 0. Both are zero-padded to 19 digits (verified vs ACE: <c>…0737790:0000000000000011045:0</c> is
+    /// 03:04:05 to its <c>Hour</c>, <c>Minute</c> and <c>Second</c>).
     /// </summary>
     /// <remarks>The 42-byte width is checked by the caller; the CONTENT is checked here. Every field comes off
     /// the row, so a damaged value must report as corruption like every other type, not escape as whatever
@@ -106,6 +107,9 @@ public static class JetTypeCodec
     /// and a plausible day number overflowed the tick multiply or the DateTime constructor.</remarks>
     private static DateTime DecodeExtendedDateTime(ReadOnlySpan<byte> value)
     {
+        if (value[TimestampSize..].IndexOfAnyExcept((byte)0) < 0)
+            return DecodeOleDbTimestamp(value);
+
         Span<char> chars = stackalloc char[value.Length];
         int n = Encoding.ASCII.GetChars(value, chars);
         ReadOnlySpan<char> s = chars[..n];
@@ -117,16 +121,54 @@ public static class JetTypeCodec
                 $"A Date/Time Extended value must be \"<day>:<time>:<precision>\"; found \"{s}\".");
 
         if (!long.TryParse(s[..c1], out long day) ||
-            !long.TryParse(s.Slice(c1 + 1, c2 - c1 - 1), out long time))
+            !long.TryParse(s.Slice(c1 + 1, c2 - c1 - 1), out long time) ||
+            !int.TryParse(s[(c2 + 1)..].TrimEnd('\0'), out int precision))
             throw new InvalidDataException($"A Date/Time Extended value has non-numeric fields: \"{s}\".");
 
-        if (day < 0 || day > DateTime.MaxValue.Ticks / TimeSpan.TicksPerDay ||
-            time < 0 || time >= TimeSpan.TicksPerDay)
-            throw new InvalidDataException(
-                $"A Date/Time Extended value is out of range (day {day}, time {time}).");
+        // Ticks per unit of the time field: 1 at precision 7, 10^7 at 0.
+        if (precision is < 0 or > ExtendedDateTimePrecision)
+            throw new InvalidDataException($"A Date/Time Extended value has precision {precision}; at most 7 is stored.");
+        long scale = 1;
+        for (int i = precision; i < ExtendedDateTimePrecision; i++) scale *= 10;
 
-        return new DateTime(day * TimeSpan.TicksPerDay + time);
+        if (day < 0 || day > DateTime.MaxValue.Ticks / TimeSpan.TicksPerDay ||
+            time < 0 || time >= TimeSpan.TicksPerDay / scale)
+            throw new InvalidDataException(
+                $"A Date/Time Extended value is out of range (day {day}, time {time}, precision {precision}).");
+
+        return new DateTime(day * TimeSpan.TicksPerDay + time * scale);
     }
+
+    /// <summary>The most fractional digits a DATETIME2's time field carries: 100-ns ticks.</summary>
+    internal const byte ExtendedDateTimePrecision = 7;
+
+    /// <summary>
+    /// The other form a DATETIME2 holds: OLE DB's 16-byte <c>DBTIMESTAMP</c> — year, month, day, hour, minute and second
+    /// as little-endian uint16, then the fraction in nanoseconds as a uint32 — zero-padded to the 42 bytes. ACE's OLE DB
+    /// provider stores it on an ADO Recordset's AddNew or Update instead of the text form (verified: 2021-03-04 05:06:07
+    /// stores <c>E5070300 04000500 06000700 00000000</c> and 26 zeros). ACE itself evaluates nothing over such a value;
+    /// LibRed reads the date it holds.
+    /// The text form always has a colon at offset 19, which these zeros rule out.
+    /// </summary>
+    private static DateTime DecodeOleDbTimestamp(ReadOnlySpan<byte> value)
+    {
+        Span<int> part = stackalloc int[6]; // year, month, day, hour, minute, second
+        for (int i = 0; i < part.Length; i++) part[i] = BinaryPrimitives.ReadUInt16LittleEndian(value[(i * 2)..]);
+        uint fraction = BinaryPrimitives.ReadUInt32LittleEndian(value[12..]);
+        try
+        {
+            if (fraction >= 1_000_000_000) throw new ArgumentOutOfRangeException(nameof(value));
+            return new DateTime(part[0], part[1], part[2], part[3], part[4], part[5]).AddTicks(fraction / 100);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            throw new InvalidDataException(
+                $"A Date/Time Extended value in the OLE DB timestamp form is not a date: {Convert.ToHexString(value[..TimestampSize])}.");
+        }
+    }
+
+    /// <summary>The width of an OLE DB <c>DBTIMESTAMP</c>.</summary>
+    private const int TimestampSize = 16;
 
     /// <summary>
     /// Encodes an ACE 17 DATETIME2 value — the inverse of <see cref="DecodeExtendedDateTime"/>. The 42 bytes are
@@ -152,7 +194,7 @@ public static class JetTypeCodec
 
         string text = string.Create(
             System.Globalization.CultureInfo.InvariantCulture,
-            $"{day:D19}:{time:D19}:7");
+            $"{day:D19}:{time:D19}:{ExtendedDateTimePrecision}");
 
         byte[] bytes = new byte[ExtendedDateTimeLength];
         Encoding.ASCII.GetBytes(text, bytes);   // the 42nd byte stays 0x00

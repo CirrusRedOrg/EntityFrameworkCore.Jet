@@ -108,4 +108,39 @@ public class DateTime2CreatedDatabaseAccessTests : TempDatabaseTest
         }
         finally { TemporaryDatabase.Delete(path); }
     }
+
+    // ACE's UPDATE stores a Date/Time Extended value in the column's own fractional precision, descriptor 0x0C
+    // (verified: 0 stores whole seconds, 3 three places, 7 all seven; INSERT stores seven whatever it holds). A column
+    // LibRed creates carries Access's 7, so ACE's own UPDATE keeps every place — where one made by ACE's SQL DDL,
+    // which writes 0, would lose them.
+    [Fact]
+    public void Ace_keeps_the_fraction_when_it_updates_a_datetime2_column_libred_created()
+    {
+        RequireDateTime2();
+        var updated = new DateTime(2021, 3, 4, 5, 6, 7).AddTicks(7654321);
+
+        string path = TemporaryDatabase.CreatePath("libred-dt2-update-");
+        File.Delete(path);
+        try
+        {
+            LibRedConnection.CreateDatabase($"Data Source={path}", version: JetVersion.Version17_2019);
+            using (var db = JetDatabase.Open(path, readOnly: false))
+            {
+                var engine = new QueryEngine(db);
+                engine.ExecuteNonQuery("CREATE TABLE `E` (`Id` INTEGER PRIMARY KEY, `V` DATETIME2 NULL)");
+                engine.ExecuteNonQuery("INSERT INTO `E` (`Id`, `V`) VALUES (1, #2020-01-01#)");
+            }
+
+            using (var connection = AceTestDatabase.Open(path))
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "UPDATE E SET V = '2021-03-04 05:06:07.7654321' WHERE Id = 1";
+                Assert.Equal(1, command.ExecuteNonQuery());
+            }
+
+            using var reopened = JetDatabase.Open(path);
+            Assert.Equal(updated, new QueryEngine(reopened).ExecuteQuery("SELECT V FROM E WHERE Id = 1").Rows.Single()[0]);
+        }
+        finally { TemporaryDatabase.Delete(path); }
+    }
 }

@@ -83,6 +83,11 @@ The JES surface. Every function in the VBA library is accounted for: it is here,
   2.0000 and `CCur(0.03125)` is 0.0312.
 - `CVDate` is `CDate`: a Date, not a Variant (`VarType` 7).
 - `CVar` makes a **Variant** — see below.
+- **In a query, a Null argument gives Null**, deliberately unlike ACE, which raises *"Invalid use of Null"* from
+  every one of these but `CVar`. The plain conversions return a Variant, which can hold Null, so LibRed lets them
+  propagate it as any SQL expression does; the `$` forms, which return a String, raise as ACE does
+  ([Name variants](#name-variants---b--w)). A **calculated column** keeps the VBA rule: `CDbl` over a Null raises
+  there, where ACE caches error 94 that its own reader then refuses, so LibRed refuses the write.
 
 (Verified against ACE in `LibRed.Core.Tests.AceVbaConversionProbeTest`.)
 

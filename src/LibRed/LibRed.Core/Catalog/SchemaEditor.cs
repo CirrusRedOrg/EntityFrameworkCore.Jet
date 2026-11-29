@@ -1992,8 +1992,8 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
             IsFixedLength = spec.IsFixedLength,
             IsAutoNumber = spec.IsAutoNumber,
             // As CREATE TABLE stamps it: a declared 0 is ACE's 18, because a 0 on disk leaves a column ACE cannot read.
-            Precision = TableDefinition.EffectivePrecision(spec),
-            Scale = spec.Scale,
+            Precision = TableDefinition.EffectiveDimensions(spec).Precision,
+            Scale = TableDefinition.EffectiveDimensions(spec).Scale,
             IsNullable = spec.IsNullable,
             // WITH COMPRESSION: the capable flag ACE sets for a column declared so, on the SQL route as on CREATE TABLE.
             SupportsCompressedUnicode = spec.SupportsCompressedUnicode,

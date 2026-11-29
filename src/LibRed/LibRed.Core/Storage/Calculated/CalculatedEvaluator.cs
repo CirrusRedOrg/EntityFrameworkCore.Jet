@@ -318,6 +318,12 @@ internal static class CalculatedEvaluator
     public static object? Coerce(object? value, JetDataType type)
     {
         if (value is null) return null;
+
+        // A Decimal or text as storing it in a Currency or Decimal takes it, exactly; null for anything else.
+        object? Exact() => value is decimal || value is string s && Types.VbaText.TryTextAsNumber(s) is not null
+            ? Types.JetTypeCodec.NumberFromText(type, value)
+            : null;
+
         try
         {
             return type switch
@@ -329,12 +335,13 @@ internal static class CalculatedEvaluator
                 JetDataType.Int64 => checked((long)Math.Round(Operators.Dbl(Operators.ConversionNumber(value)), MidpointRounding.ToEven)),
                 JetDataType.Single => (float)Operators.Dbl(Operators.ConversionNumber(value)),
                 JetDataType.Double => Operators.Dbl(Operators.ConversionNumber(value)),
-                // A Decimal or text as storing it takes it, exactly (verified vs ACE: [N] over a Decimal or text 1.00005 is
-                // 1.0000, where the Double 1.00005 is 1.0001).
-                JetDataType.Currency => Operators.ToCurrency(
-                    value is decimal || value is string s && Types.VbaText.TryTextAsNumber(s) is not null
-                        ? Types.JetTypeCodec.NumberFromText(type, value)
-                        : Operators.Dbl(Operators.ConversionNumber(value))),
+                // A Decimal or text exactly (verified vs ACE: [N] over a Decimal or text 1.00005 is 1.0000, where the
+                // Double 1.00005 is 1.0001).
+                JetDataType.Currency => Operators.ToCurrency(Exact() ?? Operators.Dbl(Operators.ConversionNumber(value))),
+                // A Decimal or text exactly; anything else as the conversions read it, a Double the OLE Automation way
+                // (verified vs ACE: [Qty]/7 over 3 caches 0.428571428571429, scale 15).
+                JetDataType.FixedPoint => EntityFrameworkCore.Jet.Data.JetDecimalConverter.ToDecimal(
+                    Exact() ?? Operators.ConversionNumber(value), System.Globalization.CultureInfo.InvariantCulture),
                 JetDataType.DateTime => Operators.ToDate(value),
                 // As a String argument takes it: a VBA Boolean as "-1" or "0" (verified vs ACE).
                 JetDataType.Text or JetDataType.Memo => Operators.StringArgument(value),

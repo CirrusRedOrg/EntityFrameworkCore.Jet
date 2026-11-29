@@ -620,11 +620,13 @@ public sealed class TableDefinition : Page
                 throw new InvalidDataException($"TDEF contains duplicate column id {columnId}.");
 
             // Bytes 0x0B/0x0C are precision/scale for a Decimal/Numeric column, the MSysComplexColumns key for a
-            // Complex one (page-02b §3.4), and the text-collation LANGID for everything else; 0x0D is the
-            // collation's sort id and 0x0E its sort-order version. Read whichever applies — a complex column has
-            // no collation to read.
+            // Complex one (page-02b §3.4), the LANGID's low byte and the fractional precision (as the scale) for a
+            // Date/Time Extended one, and the text-collation LANGID for everything else; 0x0D is the collation's
+            // sort id and 0x0E its sort-order version. Read whichever applies — a complex column has no collation
+            // to read.
             bool numeric = type == JetDataType.FixedPoint;
             bool complex = type == JetDataType.Complex;
+            bool extended = type == JetDataType.DateTimeExtended;
             // The variable-table index is **stored** in the descriptor (0x07), not derived. Reading it
             // (rather than ranking column ids) is what lets a table with a **dropped column** decode:
             // ACE's DROP COLUMN removes a descriptor but does NOT renumber the survivors or rewrite
@@ -640,10 +642,12 @@ public sealed class TableDefinition : Page
                 buffer.ReadUInt16(entry + format.ColumnFixedOffsetOffset),
                 buffer.ReadUInt16(entry + format.ColumnLengthOffset),
                 numeric ? buffer.ReadByte(entry + format.ColumnPrecisionOffset) : (byte)0,
-                numeric ? buffer.ReadByte(entry + format.ColumnScaleOffset) : (byte)0,
+                numeric || extended ? buffer.ReadByte(entry + format.ColumnScaleOffset) : (byte)0,
                 buffer.ReadUInt16(entry + format.ColumnVariableIndexOffset),
                 numeric || complex ? Collation.GeneralLegacy
-                    : new Collation((CollatingOrder)buffer.ReadUInt16(entry + format.ColumnLocaleOffset),
+                    : new Collation((CollatingOrder)(extended
+                            ? buffer.ReadByte(entry + format.ColumnLocaleOffset)
+                            : buffer.ReadUInt16(entry + format.ColumnLocaleOffset)),
                         buffer.ReadByte(entry + format.ColumnCollationVersionOffset),
                         buffer.ReadByte(entry + format.ColumnCollationSortIdOffset)));
         }
@@ -898,14 +902,18 @@ public sealed class TableDefinition : Page
         return new Result(page, columns);
     }
 
-    /// <summary>The precision written to the descriptor. A declared 0 resolves to <b>18</b> — ACE's default for
-    /// a bare <c>DECIMAL</c>, and <c>AccessTypeMapper</c>'s — because a 0 on disk leaves the value with no
-    /// declared shape and ACE cannot materialise such a column (<c>AceCoreApiShapeProbeTests</c>,
-    /// <c>decimal-precision-zero</c>). FixedPoint only: elsewhere those bytes are the LANGID.</summary>
-    internal static byte EffectivePrecision(ColumnSpec spec) =>
-        spec.Type == JetDataType.FixedPoint && spec.Precision == 0
-            ? DefaultNumericPrecision
-            : spec.Precision;
+    /// <summary>The precision and scale written to the descriptor. A Decimal's declared precision 0 resolves to
+    /// <b>18</b> — ACE's default for a bare <c>DECIMAL</c>, and <c>AccessTypeMapper</c>'s — because a 0 on disk leaves
+    /// the value with no declared shape and ACE cannot materialise such a column (<c>AceCoreApiShapeProbeTests</c>,
+    /// <c>decimal-precision-zero</c>). A Date/Time Extended column's scale is its fractional precision, which DDL
+    /// cannot declare: it is <b>7</b>, as Access's table designer writes it (verified: ACE's SQL DDL writes 0, and
+    /// ACE's UPDATE then stores whole seconds — page-02b §3.4). Elsewhere those bytes are the LANGID.</summary>
+    internal static (byte Precision, byte Scale) EffectiveDimensions(ColumnSpec spec) => spec.Type switch
+    {
+        JetDataType.FixedPoint when spec.Precision == 0 => (DefaultNumericPrecision, spec.Scale),
+        JetDataType.DateTimeExtended => (spec.Precision, Storage.Types.JetTypeCodec.ExtendedDateTimePrecision),
+        _ => (spec.Precision, spec.Scale),
+    };
 
     /// <summary>What ACE declares for a bare <c>DECIMAL</c> or <c>NUMERIC</c> — measured, not assumed
     /// (<c>AceDecimalDeclarationProbeTest</c>), and the SQL front end's default too. ACE never writes precision
@@ -914,7 +922,7 @@ public sealed class TableDefinition : Page
 
     /// <summary>A NUMERIC/DECIMAL column's declared precision and scale, which nothing else checked — the width
     /// check covers only the fixed 17 bytes. <c>AccessTypeMapper</c> enforces this on the SQL path; a direct
-    /// Core caller bypasses it. Precision 0 means "unspecified" (see <see cref="EffectivePrecision"/>), not zero
+    /// Core caller bypasses it. Precision 0 means "unspecified" (see <see cref="EffectiveDimensions"/>), not zero
     /// digits, so only a positively wrong declaration is refused.</summary>
     internal static void ValidateNumericPrecision(ColumnSpec spec)
     {
@@ -1237,8 +1245,8 @@ public sealed class TableDefinition : Page
                 SystemFlags = s.SystemFlags,
                 Ordinal = s.SystemFlags != 0 ? 0 : s.Ordinal,
                 ExtendedFlags = s.ExtendedFlags,
-                Precision = EffectivePrecision(s),
-                Scale = s.Scale,
+                Precision = EffectiveDimensions(s).Precision,
+                Scale = EffectiveDimensions(s).Scale,
                 // Numeric columns carry no collation (their 0x0B/0x0C bytes are precision/scale); every
                 // other column inherits the database's collating order unless the spec gives its own — or, for
                 // one that is not text, gives it a precision and scale, which then fill those bytes as two words,
@@ -1357,14 +1365,12 @@ public sealed class TableDefinition : Page
         }
         else if (type == JetDataType.DateTimeExtended)
         {
-            // Date/Time Extended is 42 bytes of ASCII with nothing to collate, and ACE writes only the LOW
-            // byte of the LANGID here, clearing the sublanguage half — the primary language id on its own,
-            // with sort id and version zero. Measured across five collating orders: 0x0409 and 0x0809 both
-            // give 0x0009, 0x0407 gives 0x0007, 0x040E 0x000E, 0x041D 0x001D, while a Text column in the
-            // same table carries the full LANGID each time. (On an en-US database this looks like a
-            // constant 0x0009, which is how it was first mis-read.)
-            BinaryPrimitives.WriteUInt16LittleEndian(
-                d.Slice(format.ColumnLocaleOffset, 2), (ushort)((ushort)collation.Order & 0x00FF));
+            // Date/Time Extended is 42 bytes of ASCII with nothing to collate: 0x0B is only the LOW byte of the
+            // LANGID — the primary language id, with sort id and version zero (measured across five collating
+            // orders: 0x0409 and 0x0809 both give 0x09, 0x0407 0x07, 0x040E 0x0E, 0x041D 0x1D) — and 0x0C is the
+            // fractional precision, the scale (Access writes 7; see EffectiveDimensions).
+            d[format.ColumnLocaleOffset] = (byte)collation.Order;
+            d[format.ColumnScaleOffset] = scale;
             d[format.ColumnCollationSortIdOffset] = 0;
             d[format.ColumnCollationVersionOffset] = 0;
         }
@@ -1805,7 +1811,8 @@ public sealed class TableDefinition : Page
         // 0x0B–0x0E is a union keyed by type, so the WHOLE union is rewritten, not just the decimal arm.
         // Writing precision/scale on the way in but nothing on the way out left a former DECIMAL(12,3) with
         // 0x0C 0x03 in its LANGID bytes, which reads back as collating order 0x030C on a text column.
-        WriteLocaleUnion(d, newSpec.Type, EffectivePrecision(newSpec), newSpec.Scale, collation, format);
+        (byte precision, byte scale) = EffectiveDimensions(newSpec);
+        WriteLocaleUnion(d, newSpec.Type, precision, scale, collation, format);
         return columnId;
     }
 

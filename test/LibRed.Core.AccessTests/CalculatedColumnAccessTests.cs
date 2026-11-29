@@ -20,7 +20,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
 {
     private const int UseJet = 2;
     private const int DbBoolean = 1, DbByte = 2, DbInteger = 3, DbLong = 4, DbCurrency = 5,
-                      DbSingle = 6, DbDouble = 7, DbDate = 8, DbText = 10, DbMemo = 12, DbBigInt = 16;
+                      DbSingle = 6, DbDouble = 7, DbDate = 8, DbText = 10, DbMemo = 12, DbBigInt = 16, DbDecimal = 20;
 
     /// <summary>(column, DAO type, text size, expression) — one per type DAO will accept.</summary>
     private static readonly (string Name, int Type, int Size, string Expression)[] Calculated =
@@ -200,6 +200,50 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
             while (reader.Read()) read.Add(reader.IsDBNull(0) ? null : reader.GetValue(0));
             Assert.Equal(2, read.Count);
             Assert.Equal(Describe(read[0]), Describe(read[1]));
+        }
+        finally { TemporaryDatabase.Delete(path); }
+    }
+
+    // A Decimal result is cached as OLE Automation's 16-byte DECIMAL, VT_DECIMAL-tagged, in the value's own scale --
+    // not the 17 bytes a Decimal column stores (page-02e). ACE's OLE DB provider cannot hand the column back at all (its
+    // declared precision is 0), so ACE's reading of LibRed's row is taken through CStr.
+    [Theory]
+    [InlineData("[Qty]*1.5", -7, "-10.5")]   // a Decimal literal: scale 1, negative
+    [InlineData("[Qty]/7", 3, "0.428571428571429")] // a Double, converted the OLE Automation way: scale 15
+    public void Reads_and_writes_a_calculated_decimal_as_ace_does(string expression, int qty, string expected)
+    {
+        object? engine = CreateDbEngine();
+        Assert.SkipWhen(engine is null, "DAO is unavailable in this process; it authors the fixture.");
+
+        string path = TemporaryDatabase.CreatePath("calculated-decimal-");
+        try
+        {
+            CreateTable(engine!, path, "CDec", DbDecimal, 0, expression);
+            using (var connection = AceTestDatabase.Open(path))
+            {
+                using var insert = connection.CreateCommand();
+                insert.CommandText = $"INSERT INTO T_CDec (Id, Qty) VALUES (1, {qty})";
+                insert.ExecuteNonQuery();
+            }
+
+            using (var db = JetDatabase.Open(path, readOnly: false))
+            {
+                Table t = db.OpenTable("T_CDec");
+                Assert.Equal(decimal.Parse(expected, System.Globalization.CultureInfo.InvariantCulture),
+                    (decimal)t.Rows().Single()[t.Definition.FindColumn("CDec")!.Index]!);
+
+                var values = new object?[t.Definition.Columns.Count];
+                values[t.Definition.FindColumn("Id")!.Index] = 2;
+                values[t.Definition.FindColumn("Qty")!.Index] = qty;
+                t.Insert(values);
+            }
+
+            (byte[] fromAce, byte[] fromLibRed) = StoredEnvelopes(path, "T_CDec", "CDec");
+            output.WriteLine($"ACE    {Convert.ToHexString(fromAce)}");
+            output.WriteLine($"LibRed {Convert.ToHexString(fromLibRed)}");
+            Assert.Equal(fromAce, fromLibRed);
+
+            Assert.Equal(expected, AceScalar(path, "SELECT CStr([CDec]) FROM T_CDec WHERE Id = 2"));
         }
         finally { TemporaryDatabase.Delete(path); }
     }

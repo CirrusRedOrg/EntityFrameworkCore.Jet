@@ -16,7 +16,11 @@ namespace LibRed.Engine.Tests;
 //   table in every fixture carries the id, and so does everything that creates one: ACE's SQL DDL, DAO's
 //   object model, and DAO-executed SQL. Compaction preserves whatever is there, so it is set at creation.
 //
-//   0x0C for DATETIME2 only, where ACE writes LANGID 0x0009 rather than the database's own collation.
+//   0x0B for DATETIME2 only, where ACE writes the LANGID's low byte rather than the database's own collation.
+//
+// One byte is compared against Access rather than ACE's SQL DDL: a DATETIME2's 0x0C is its fractional precision,
+// which Access's table designer writes as 7 and ACE's DDL as 0 (verified on an Access-made file). ACE's UPDATE stores
+// in that precision, so a 0 there makes ACE drop every fraction it updates; LibRed writes Access's 7.
 //
 // A descriptor is small and rigid, so compare it whole rather than field by field: anything that shifts
 // shows up here rather than in a file Access silently dislikes.
@@ -56,9 +60,13 @@ public class ColumnDescriptorByteParityAccessTests(ITestOutputHelper output) : T
         });
         Assert.NotNull(libred);
 
+        if (declaration == "DATETIME2") ace![AccessDateTime2Precision] = 7;
         output.WriteLine($"{declaration}: {Convert.ToHexString(ace!)}");
         Assert.Equal(Convert.ToHexString(ace!), Convert.ToHexString(libred!));
     }
+
+    /// <summary>A DATETIME2 descriptor's fractional precision, where Access writes 7 and ACE's SQL DDL 0.</summary>
+    internal const int AccessDateTime2Precision = 0x0C;
 
     private static string Copy(string prefix) => TemporaryDatabase.CopyPath(
         Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), prefix);

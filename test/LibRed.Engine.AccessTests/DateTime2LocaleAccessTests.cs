@@ -5,7 +5,7 @@ using Xunit;
 namespace LibRed.Engine.Tests;
 
 // A DATETIME2 column's locale field carries only the LOW byte of the database's LANGID - the primary
-// language id, with the sublanguage half cleared - where every other type carries the whole thing.
+// language id - at 0x0B, where every other type carries the whole thing; 0x0C is its fractional precision.
 //
 // This exists because an en-US-only comparison could not see it. On a 0x0409 database ACE writes 0x0009 for
 // Date/Time Extended, which reads as a constant, and it was first implemented as one. It is not: 0x0407
@@ -79,6 +79,8 @@ public class DateTime2LocaleAccessTests(ITestOutputHelper output) : TempDatabase
 
             Dictionary<string, byte[]> expected = Descriptors(ace, "DT");
             Dictionary<string, byte[]> actual = Descriptors(libred, "DT");
+            // Bar the fractional precision, which LibRed takes from Access (ColumnDescriptorByteParityAccessTests).
+            expected["V"][ColumnDescriptorByteParityAccessTests.AccessDateTime2Precision] = 7;
             foreach ((string name, byte[] bytes) in expected)
                 Assert.Equal(Convert.ToHexString(bytes), Convert.ToHexString(actual[name]));
         }

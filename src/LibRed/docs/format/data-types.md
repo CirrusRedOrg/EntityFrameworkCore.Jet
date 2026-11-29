@@ -23,7 +23,7 @@
 | `0x11` | BigBinary — **BIGBINARY(n)** | raw bytes, inline, up to 4000 (see below) |
 | `0x12` | Complex (multi-value / attachment) | 4 bytes: the row's Int32 complex id. The values are rows of the column's flat table ([system-catalog](system-catalog.md), *Complex columns*) |
 | `0x13` | Int64 — **BIGINT** (ACE 16 / Access 2016) | 8-byte little-endian signed integer. Stored as a *variable*-length column (see below) |
-| `0x14` | DateTimeExtended — **DATETIME2** (ACE 17 / Access 2019+) | fixed 42-byte ASCII `<day>:<time>:<precision>` (see below) |
+| `0x14` | DateTimeExtended — **DATETIME2** (ACE 17 / Access 2019+) | fixed 42-byte ASCII `<day>:<time>:<precision>`, or an OLE DB `DBTIMESTAMP` (see below) |
 
 > **`0x0D` and `0x0E` are not types ACE has** (verified). ACE treats a column carrying either as present but
 > unusable, not as a damaged table: the database and the table open, the other columns read and take inserts —
@@ -162,20 +162,49 @@ wrong. **`BIGINT` (Large Number)** requires the **ACE 16 / Access 2016** format 
 Microsoft 365). LibRed holds each to its own threshold (`JetDataTypeVersions.Required`) and, as ACE does,
 raises an older `.accdb` to it when DDL introduces the type (`SchemaEditor.RaiseFormatFor`). Both thresholds
 are verified — see [page-00 §2](page-00-database.md), which owns the version byte. `DATETIME2` is a fixed 42-byte ASCII string
-of three colon-separated fields: the .NET **day number**, the count of **100-ns ticks within the
-day**, and the fractional **precision** (e.g. `7`). The first two are zero-padded to 19 digits so
-that byte order equals chronological order (an order-preserving inline encoding). The value is
-`new DateTime(day * TicksPerDay + time)`; e.g. `…693593:…0:7` is the 1899-12-30 epoch and
-`…737590:…495300000000:7` is 2020-06-15 13:45:30. Sub-second precision (to 100 ns) is preserved.
+of three colon-separated fields: the .NET **day number**, the **time within the day** in units of
+10^-*precision* seconds, and that fractional **precision**, one digit from `0` to `7`. The first two are
+zero-padded to 19 digits. The value is `new DateTime(day * TicksPerDay + time * 10^(7 - precision))`: at
+precision 7 the time is in 100-ns ticks — `…693593:…0:7` is the 1899-12-30 epoch and `…737590:…495300000000:7`
+is 2020-06-15 13:45:30 — and at precision 0 in whole seconds, so `…737790:0000000000000011045:0` is 2021-01-01
+03:04:05 (verified: ACE's `Hour`, `Minute` and `Second` read 3, 4 and 5 from it).
 
 Those three fields occupy **41** characters (19 + 1 + 19 + 1 + 1); the 42nd byte is a **NUL (`0x00`), not a
 space** (verified vs ACE: `… 3A 37 00`). The distinction is not cosmetic: the whole
 42 bytes go into the index key verbatim, so a space there would put every key out of step with ACE's and make
 its seeks miss those rows.
 
+**The precision a value is stored in depends on the statement and on the column** (verified):
+
+- **`INSERT`** stores precision `7`, whatever the column — a literal, text, a parameter and `INSERT … SELECT` alike
+  (an `INSERT … SELECT` of a value stored at another precision copies its bytes unchanged).
+- **`UPDATE`** stores the column's own fractional precision, descriptor byte `0x0C`
+  ([page-02b §3.4](page-02b-columns.md)), truncating: with `0x0C` = 0 an update to `05:06:07.9` stores
+  `…18367:0`, with 3 `…18367765:3` from `.7654321`, with 7 every place. `SET V = V` rewrites the value in that
+  precision too.
+- **DAO's `AddNew` and `Edit`** store the column's precision as well: on a column with `0x0C` = 7 both keep
+  `.1234567`, on one with 0 both store whole seconds.
+- **Access's table designer writes `0x0C` = 7; ACE's SQL DDL writes 0**, and DAO's `CreateField` (type 26)
+  writes 0 as well. So a column created through SQL loses every fraction an `UPDATE` writes to it. LibRed creates
+  every Date/Time Extended column with Access's 7, and reads and keeps whatever a column carries.
+
+**ACE compares the stored bytes, not the instant.** An indexed `=` and `ORDER BY` both go by the 42 bytes, so the
+same instant stored at precision 0 and at 7 is two different values to ACE: an `=` seek finds only the one its
+literal encodes to (precision 7), and `ORDER BY` puts a precision-0 value before every precision-7 value of the
+same day. Without an index, `=` and a range over the column fail with *"Internal error"*. LibRed decodes before it
+compares, so it orders and matches by the instant.
+
+**A second stored form: OLE DB's `DBTIMESTAMP`.** Through an ADO Recordset's `AddNew` or `Update`, ACE's OLE DB
+provider stores the 16-byte `DBTIMESTAMP` it converts the value to — year, month, day, hour, minute and second as
+little-endian uint16, the fraction in nanoseconds as a uint32 — followed by 26 zero bytes, in place of the text:
+2021-03-04 05:06:07 is `E5070300 04000500 06000700 00000000` (verified; the month is right on this path, and a
+fraction is rounded to the second). ACE evaluates nothing over such a value — `Year`, `Hour` and the rest fail —
+though the row's other columns read. The text form always has a colon at offset 19 where this one has zeros;
+LibRed reads it as the date it holds and never writes it.
+
 **Indexing.** ACE does permit an index on the type, and keys the 42 bytes verbatim through its `Binary`
-chunking rather than folding the value to a number — which it can do precisely because the stored form
-above is already order-preserving. The encoding itself is
+chunking rather than folding the value to a number — which it can do because the stored form is
+order-preserving within one precision. The encoding itself is
 [§10.4](page-03-04-index-btree.md).
 
 The bytes on disk are correct, but **ACE's own OLE DB provider cannot read this type back** — see the

@@ -60,7 +60,8 @@ declared length `39` for a value type and `0` when the result is a Memo.
 
 `ResultType` is the authority on how to read the payload, and it is the Jet type code of the type the
 column was **declared** with: `01` Boolean, `02` Byte, `03` Int16, `04` Int32, `05` Currency, `06` Single,
-`07` Double, `08` DateTime, `0A` Text, `0C` Memo.
+`07` Double, `08` DateTime, `0A` Text, `0C` Memo, `10` Decimal. A Decimal result's payload is the 16-byte
+`VT_DECIMAL` in the value's own scale, not a Decimal column's 17 bytes ([page-02b §3.4a](page-02b-columns.md)).
 
 The descriptor's type is something else again — the promoted static type of **the expression**, which need
 not agree with the declared type at all. A `CDbl(...)` expression on a column declared `dbLong` gets

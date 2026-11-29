@@ -120,6 +120,16 @@ public class JetSqlTranslatingExpressionVisitor(
             }
         }
 
+        // EF Core drops C#'s widening of a byte operand (TryRemoveImplicitConvert), typing byte + byte as the byte Jet does not
+        // return; it is read as C# types it, its operands keeping the byte mapping.
+        if (visitedExpression is SqlBinaryExpression narrow && narrow.Type == typeof(byte)
+            && binaryExpression.Type.UnwrapNullableType() is var clrType && clrType != typeof(byte)
+            && (narrow.TypeMapping ?? Dependencies.TypeMappingSource.FindMapping(typeof(byte))) is { } byteMapping)
+        {
+            visitedExpression = new SqlBinaryExpression(narrow.OperatorType, _sqlExpressionFactory.ApplyTypeMapping(narrow.Left, byteMapping)!,
+                _sqlExpressionFactory.ApplyTypeMapping(narrow.Right, byteMapping)!, clrType, Dependencies.TypeMappingSource.FindMapping(clrType));
+        }
+
         if (visitedExpression is SqlBinaryExpression sqlBinaryExpression
             && ArithmeticOperatorTypes.Contains(sqlBinaryExpression.OperatorType))
         {

@@ -186,7 +186,7 @@ internal static class IndexSelection
             ProjectNode p => Into(p.Input, predicate) is { } input ? p with { Input = input } : null,
             SortNode { Limit: null, Ties: null } s => Into(s.Input, predicate) is { } input ? s with { Input = input } : null,
             DistinctRowNode d => Into(d.Input, predicate) is { } input ? d with { Input = input } : null,
-            // Only a grouping column of the derived table reaches here as a column (DerivedColumn), and a row its
+            // Only a grouping column of the derived table reaches here as a column (DerivedItem), and a row its
             // group would be dropped for can be dropped before the grouping (verified vs ACE, which answers a WHERE
             // on the grouping column of a derived table from the table's index).
             AggregateNode { Windows: null or [], Ties: null } a => Into(a.Input, predicate) is { } input ? a with { Input = input } : null,
@@ -207,7 +207,7 @@ internal static class IndexSelection
                 switch (e)
                 {
                     case ColumnReference c when c.Table is null || database.Catalog.Names.Equals(c.Table, derived.Alias):
-                        if (DerivedColumn(derived, c.Column, database) is { } column)
+                        if (DerivedItem(derived, c.Column, database) is ColumnReference column)
                             return column;
                         break;
                     case LiteralExpression or ParameterExpression or SystemVariableExpression:
@@ -221,12 +221,12 @@ internal static class IndexSelection
         }
     }
 
-    /// <summary>The column, in its own FROM's scope, that <paramref name="derived"/> outputs as <paramref name="name"/>:
-    /// the one item of its projection with that name, where it is a column — or by position where a column list
-    /// renames them — or, where no item has the name, the column a <c>*</c> takes from the one table it reads. Null
-    /// for anything else: an expression, a name projected twice (which ACE names apart), a <c>*</c> over more than
-    /// one table, or a derived table that is not a projection of its FROM.</summary>
-    private static ColumnReference? DerivedColumn(DerivedTableNode derived, string name, JetDatabase database)
+    /// <summary>What <paramref name="derived"/> outputs as <paramref name="name"/>, in its own FROM's scope: the one item
+    /// of its projection with that name — or by position where a column list renames them — or, where no item has the
+    /// name, the column a <c>*</c> takes from the one table it reads. Null for anything else: a name projected twice
+    /// (which ACE names apart), a <c>*</c> over more than one table, or a derived table that is not a projection of its
+    /// FROM; and of a grouped one, for an item where a grouping key is not a column.</summary>
+    private static Expression? DerivedItem(DerivedTableNode derived, string name, JetDatabase database)
     {
         PlanNode top = derived.Input;
         while (top is LimitNode or DistinctNode)
@@ -248,20 +248,20 @@ internal static class IndexSelection
         if (derived.Columns is { } columns)
         {
             int position = columns.ToList().FindIndex(n => names.Equals(n, name));
-            return position >= 0 && position < projection.Count && !star ? projection[position].Value as ColumnReference : null;
+            return position >= 0 && position < projection.Count && !star ? projection[position].Value : null;
         }
 
         var items = projection.Where(i => i.Value is not (StarExpression or QualifiedStarExpression)
             && names.Equals(i.Alias ?? (i.Value as ColumnReference)?.Column, name)).ToList();
         if (items.Count > 0 || !star)
-            return items is [{ Value: ColumnReference column }] ? column : null;
+            return items is [{ Value: var value }] ? value : null;
 
         // The one source the * takes its columns from.
         return (BaseTables(top).ToList(), DerivedTables(top).ToList()) switch
         {
             ([var (alias, table, external)], []) when ExternalDatabases.Open(database, external).Catalog.FindTable(table)?.FindColumn(name) is not null
                 => new ColumnReference(alias, name),
-            ([], [var source]) when DerivedColumn(source, name, database) is not null => new ColumnReference(source.Alias, name),
+            ([], [var source]) when DerivedItem(source, name, database) is ColumnReference => new ColumnReference(source.Alias, name),
             _ => null,
         };
     }
@@ -312,33 +312,17 @@ internal static class IndexSelection
                 ? Indexed(conjunct) ? Branches(conjunct) : conjunct
                 : restrictions[i] is { } sought && Classify(sought.Column.Type) is not (null or TypeKind.Text)
                     && !TestedAsWritten(sought.Column, sought.Joined, reading) && FromIndex(def, restrictions, i, lookup)
-                    ? AsIndexed(conjunct, sought.Column, sought.ColumnLeft, lookup && sought.Joined)
+                    // Looked up through the Yes/No column's own index — the one ACE reads outside a lookup — a value the
+                    // statement computes is taken by its truth as well (verified vs ACE: with an index on Y,
+                    // EXISTS (… WHERE S.Y = T.V * 1) finds the True row for T.V 1 and -2; beside S.ID > 0, or without
+                    // the index, only what T.V * 1 equals as a number).
+                    ? AsIndexed(conjunct, sought.Column, sought.ColumnLeft,
+                        lookup && sought.Joined && !FromIndex(def, restrictions, i, lookup: false))
                 : conjunct;
             if (!ReferenceEquals(by, conjunct))
                 (written[i], changed) = (by, true);
         }
         return changed ? QueryPlanner.CombineAnd(written) : predicate;
-
-        // NOT (a <> b) is a = b — but for a written Null b, beside which a <> b is a Is Not Null (ExpressionEvaluator).
-        // And a column that is not true — a <> True, NOT (a = True), NOT a — is a = False, which an index seeks as it
-        // seeks a = False (verified vs ACE on an indexed binary column, where all four find only the row holding the
-        // bytes 0x0000; on an indexed number, date, text or Yes/No column the four select the same rows, which
-        // YesNoComparisonAccessTests asks).
-        static Expression Plain(Expression e) => e switch
-        {
-            UnaryExpression
-            {
-                Operator: UnaryOperator.Not,
-                Operand: BinaryExpression { Operator: BinaryOperator.NotEqual, Right: not LiteralExpression { Value: null } } unequal,
-            } => unequal with { Operator = BinaryOperator.Equal },
-            BinaryExpression { Operator: BinaryOperator.NotEqual, Right: LiteralExpression { Value: true } } notTrue =>
-                notTrue with { Operator = BinaryOperator.Equal, Right = new LiteralExpression(false) },
-            UnaryExpression { Operator: UnaryOperator.Not, Operand: BinaryExpression { Operator: BinaryOperator.Equal, Right: LiteralExpression { Value: true } } isTrue } =>
-                isTrue with { Right = new LiteralExpression(false) },
-            UnaryExpression { Operator: UnaryOperator.Not, Operand: ColumnReference column } =>
-                new BinaryExpression(BinaryOperator.Equal, column, new LiteralExpression(false)),
-            _ => e,
-        };
 
         bool Indexed(Expression e) => e is BinaryExpression { Operator: BinaryOperator.And or BinaryOperator.Or } b
             ? Indexed(b.Left) && Indexed(b.Right)
@@ -386,30 +370,31 @@ internal static class IndexSelection
             },
             _ => comparison,
         };
+    }
 
-        // What is written in place of `unchanged` once `value` is taken by its truth. A written Null, Boolean,
-        // Decimal or text stays as written. A column's value — an enclosing query's — is not known to be a Decimal or
-        // text until a row gives it, so its type decides then (ComparedAsWritten, which asks
-        // ExpressionEvaluator.ComparedByTruth): a value that is not compared by its truth keeps what was written — a
-        // text column beside a Yes/No column is still the type mismatch it was. Where the outer row of a positive
-        // EXISTS is looked up (looked), a value the statement computes is compared as written (verified vs ACE:
-        // S.Y = DT.D * 1, S.Y = DT.C * 1, S.Y = DT.ID * 1 and S.Y = CLng(DT.ID) find only what they equal as numbers).
-        static Expression ByTruth(Expression unchanged, Expression value, Func<Expression, Expression> withValue, bool looked)
+    /// <summary>What is written in place of <paramref name="unchanged"/> once <paramref name="value"/> is taken by its
+    /// truth. A written Null, Boolean, Decimal or text stays as written. A column's value — an enclosing query's, or the
+    /// other side's of a join — is not known to be a Decimal or text until a row gives it, so its type decides then
+    /// (ComparedAsWritten, which asks ExpressionEvaluator.ComparedByTruth): a value that is not compared by its truth
+    /// keeps what was written — a text column beside a Yes/No column is still the type mismatch it was. Where the outer
+    /// row of a positive EXISTS is looked up (<paramref name="looked"/>), a value the statement computes is compared as
+    /// written (verified vs ACE: S.Y = DT.D * 1, S.Y = DT.C * 1, S.Y = DT.ID * 1 and S.Y = CLng(DT.ID) find only what they
+    /// equal as numbers), and so is a column that computes it (ComparedAsWritten.Looked, OutputColumn.Projected).</summary>
+    private static Expression ByTruth(Expression unchanged, Expression value, Func<Expression, Expression> withValue, bool looked)
+    {
+        Expression AsWrittenWhen(Expression test) => new FunctionCall("IIf",
+        [
+            test,
+            unchanged,
+            withValue(new FunctionCall("CBool", [value])),
+        ]);
+        return value switch
         {
-            Expression AsWrittenWhen(Expression test) => new FunctionCall("IIf",
-            [
-                test,
-                unchanged,
-                withValue(new FunctionCall("CBool", [value])),
-            ]);
-            return value switch
-            {
-                LiteralExpression { Value: null or bool or decimal or string } => unchanged,
-                ColumnReference => AsWrittenWhen(new ComparedAsWritten(value)),
-                _ when looked => unchanged,
-                _ => withValue(new FunctionCall("CBool", [value])),
-            };
-        }
+            LiteralExpression { Value: null or bool or decimal or string } => unchanged,
+            ColumnReference => AsWrittenWhen(new ComparedAsWritten(value, looked)),
+            _ when looked => unchanged,
+            _ => withValue(new FunctionCall("CBool", [value])),
+        };
     }
 
     /// <summary>Whether an index of <paramref name="def"/> answers the comparison <paramref name="restrictions"/> holds
@@ -444,6 +429,45 @@ internal static class IndexSelection
             }
             return true;
         });
+    }
+
+    // NOT (a <> b) is a = b — but for a written Null b, beside which a <> b is a Is Not Null (ExpressionEvaluator).
+    // And a column that is not true — a <> True, NOT (a = True), NOT a — is a = False, which an index seeks as it
+    // seeks a = False (verified vs ACE on an indexed binary column, where all four find only the row holding the
+    // bytes 0x0000; on an indexed number, date, text or Yes/No column the four select the same rows, which
+    // YesNoComparisonAccessTests asks).
+    private static Expression Plain(Expression e) => e switch
+    {
+        UnaryExpression
+        {
+            Operator: UnaryOperator.Not,
+            Operand: BinaryExpression { Operator: BinaryOperator.NotEqual, Right: not LiteralExpression { Value: null } } unequal,
+        } => unequal with { Operator = BinaryOperator.Equal },
+        BinaryExpression { Operator: BinaryOperator.NotEqual, Right: LiteralExpression { Value: true } } notTrue =>
+            notTrue with { Operator = BinaryOperator.Equal, Right = new LiteralExpression(false) },
+        UnaryExpression { Operator: UnaryOperator.Not, Operand: BinaryExpression { Operator: BinaryOperator.Equal, Right: LiteralExpression { Value: true } } isTrue } =>
+            isTrue with { Right = new LiteralExpression(false) },
+        UnaryExpression { Operator: UnaryOperator.Not, Operand: ColumnReference column } =>
+            new BinaryExpression(BinaryOperator.Equal, column, new LiteralExpression(false)),
+        _ => e,
+    };
+
+    /// <summary>Whether ACE looks a value an IN compares with the Yes/No column <paramref name="column"/> of
+    /// <paramref name="plan"/> up through that column's index: a written one wherever an index leads with the column, and
+    /// one of the outer row's (<paramref name="joined"/>) where <see cref="FromIndex"/> reads that index beside
+    /// <paramref name="where"/>'s conditions (verified vs ACE: with an index on Y, <c>1</c>, <c>CLng(1)</c> and
+    /// <c>1 + 0</c> are IN (SELECT Y …) holding True beside any condition, a correlated one included, and <c>T.V * 1</c>
+    /// for T.V 1 and -2 only beside none an index of another column answers).</summary>
+    internal static bool LooksUpByIndex(PlanNode plan, ColumnReference column, Expression? where, bool joined, JetDatabase database)
+    {
+        if (ResolveColumn(column, plan, database) is not { Column.Type: JetDataType.Boolean } resolved || resolved.Alias is not { } alias)
+            return false;
+        if (!joined)
+            return LeadsIndex(resolved.Table, resolved.Column);
+        List<ColumnRestriction?> restrictions =
+            [.. Conjuncts(where).Select(c => Restriction(Plain(c), alias, resolved.Table, NoOuter, database.Catalog.Names))];
+        restrictions.Add(new ColumnRestriction(resolved.Column, [], Equal: true, Joined: true, ColumnLeft: true));
+        return FromIndex(resolved.Table, restrictions, restrictions.Count - 1, lookup: false);
     }
 
     /// <summary>Whether ACE tests a comparison of <paramref name="column"/> on the fetched row as written rather than
@@ -751,8 +775,13 @@ internal static class IndexSelection
         // An outer join's sides are read as they were: nothing of its WHERE is placed on its optional side.
         bool inner = j.Kind is JoinKind.Inner or JoinKind.Cross;
         PlanNode left = Apply(j.Left, database, outer, inner && innerLeft == true ? Reading.JoinInner : Reading.Alone, below);
-        if (j.On is { } joinOn && innerLeft is { } looked)
-            j = j with { On = InInnerType(joinOn, pairs, looked) };
+        // Where no two columns are held equal, ACE still looks rows up in one of an inner join's two: the larger.
+        if (j.On is { } joinOn)
+            j = j with
+            {
+                On = InInnerType(joinOn, pairs, innerLeft ?? (inner && Estimated(j.Left, database, outer) is { } l && Estimated(j.Right, database, outer) is { } r
+                    ? Larger(l.Rows, r.Rows) : null), j, database),
+            };
 
         // A LEFT join preserves the probing left row: ExecuteJoin's seek loop emits its null-padded result
         // when no candidate passes ON. RIGHT/FULL must also preserve unmatched inner rows, so still hash/scan.
@@ -825,9 +854,20 @@ internal static class IndexSelection
     /// <remarks>Which side is the inner table is <see cref="InnerIsLeft"/>'s (<paramref name="innerLeft"/>), and
     /// <paramref name="pairs"/> are the ON's equalities of a column of each side (<see cref="EqualColumn"/>). A
     /// comparison ACE makes row by row narrows to single precision, as LibRed's does, and a seek of a real index
-    /// converts to that index's type, as LibRed's does.</remarks>
-    private static Expression InInnerType(Expression on, List<ColumnPair> pairs, bool innerLeft)
+    /// converts to that index's type, as LibRed's does.
+    /// <para>A Yes/No column of one side equal to any other value of the other — not a pair of columns — is taken by the
+    /// value's truth where ACE looks the Yes/No column's rows up: in an inner join, through an index that leads with the
+    /// column, else where its side is the inner table (<paramref name="innerLeft"/>, the larger by
+    /// <see cref="Estimated"/> where no two columns decide it); in an outer join, on the side it makes optional
+    /// (verified vs ACE: with an index on SI.Y, <c>T, SI WHERE SI.Y = T.V * 1</c> joins T.V 1 and -2 to the True row
+    /// beside any other condition, <c>NOT (SI.Y &lt;&gt; T.V)</c> and a derived table's columns — DISTINCT, TOP and UNION
+    /// ones too — alike; without one, SB of 12 rows beside T of 5 does, S of 2 beside it compares as numbers;
+    /// <c>T LEFT JOIN S ON S.Y = T.V * 1</c> does without an index, <c>SI LEFT JOIN T</c> on the same compares as
+    /// numbers).</para></remarks>
+    private static Expression InInnerType(Expression on, List<ColumnPair> pairs, bool? innerLeft, JoinNode join, JetDatabase database)
     {
+        IEqualityComparer<string> names = database.Catalog.Names;
+        HashSet<string> leftAliases = QueryPlanner.SubtreeAliases(join.Left, names), rightAliases = QueryPlanner.SubtreeAliases(join.Right, names);
         bool widened = false;
         List<Expression> conjuncts = [.. Conjuncts(on).Select(InnerType)];
         return widened ? QueryPlanner.CombineAnd(conjuncts) : on;
@@ -836,6 +876,8 @@ internal static class IndexSelection
         {
             int at = pairs.FindIndex(p => ReferenceEquals(p.Eq, conjunct));
             if (at < 0)
+                return LookedUp(conjunct);
+            if (innerLeft is not { } inner)
                 return conjunct;
             var (eq, l, r, lc, rc) = pairs[at];
 
@@ -854,14 +896,14 @@ internal static class IndexSelection
                 return conjunct;
             if (yesNo)
             {
-                if (innerLeft != yesNoLeft)
+                if (inner != yesNoLeft)
                     return conjunct;
                 widened = true;
                 ColumnReference number = yesNoLeft ? r : l;
                 Expression truth = new FunctionCall("CBool", [number]);
                 return ReferenceEquals(eq.Left, number) ? eq with { Left = truth } : eq with { Right = truth };
             }
-            if (innerLeft == singleLeft)
+            if (inner == singleLeft)
                 return conjunct;
 
             widened = true;
@@ -869,6 +911,49 @@ internal static class IndexSelection
             Expression wide = new FunctionCall("CDbl", [single]);
             return ReferenceEquals(eq.Left, single) ? eq with { Left = wide } : eq with { Right = wide };
         }
+
+        Expression LookedUp(Expression conjunct)
+        {
+            // NOT (a <> b) is a = b (Plain).
+            (BinaryExpression? eq, Func<Expression, Expression> back) = conjunct switch
+            {
+                BinaryExpression { Operator: BinaryOperator.Equal } equal => (equal, x => x),
+                UnaryExpression { Operator: UnaryOperator.Not, Operand: BinaryExpression { Operator: BinaryOperator.NotEqual } unequal } not =>
+                    (unequal, x => not with { Operand = x }),
+                _ => ((BinaryExpression?)null, (Func<Expression, Expression>)(x => x)),
+            };
+            if (eq is null)
+                return conjunct;
+            foreach ((Expression column, Expression value, Func<Expression, Expression> withValue) in
+                (List<(Expression, Expression, Func<Expression, Expression>)>)
+                [(eq.Left, eq.Right, v => eq with { Right = v }), (eq.Right, eq.Left, v => eq with { Left = v })])
+            {
+                if (column is not ColumnReference reference)
+                    continue;
+                bool onLeft = ResolveColumn(reference, join.Left, database) is not null;
+                if (ResolveColumn(reference, onLeft ? join.Left : join.Right, database) is not { Column.Type: JetDataType.Boolean } yesNo
+                    || !ReferencesOnly(value, onLeft ? rightAliases : leftAliases))
+                    continue;
+                // An outer join looks up its optional side; an inner one the side whose index the Yes/No column leads,
+                // else its inner table (innerLeft) — but for a value written into the statement, which is no row's.
+                bool written = IsWritten(Behind(value, onLeft ? join.Right : join.Left));
+                bool lookedUp = join.Kind is JoinKind.Inner or JoinKind.Cross ? LeadsIndex(yesNo.Table, yesNo.Column) || !written && innerLeft == onLeft
+                    : onLeft ? join.Kind is JoinKind.Right or JoinKind.Full : join.Kind is JoinKind.Left or JoinKind.Full;
+                if (!lookedUp)
+                    continue;
+                widened = true;
+                return back(ByTruth(eq, value, withValue, looked: false));
+            }
+            return conjunct;
+        }
+
+        // A value of a derived table's column is what the derived table projects for it, followed through nesting.
+        Expression Behind(Expression value, PlanNode side) =>
+            value is ColumnReference { Table: { } table } column
+            && DerivedTables(side).FirstOrDefault(d => names.Equals(d.Alias, table)) is { } derived
+            && DerivedItem(derived, column.Column, database) is { } item
+                ? Behind(item, derived.Input)
+                : value;
     }
 
     /// <summary><paramref name="conjunct"/> where it is an equality of a column of <paramref name="left"/> with a column
@@ -902,10 +987,12 @@ internal static class IndexSelection
     /// one side is, it is the inner. Where both are and exactly one, R, has a restriction an index answers, R is the
     /// inner unless the other side O has more rows than <see cref="DriveRowsA"/> + <see cref="DriveRowsB"/>·e_R — twice
     /// that where a column of O is read (in <paramref name="reads"/>, the aliases read besides the join's equalities, or
-    /// by a condition on O), <see cref="DriveRowsAlpha"/>·e_R where nothing is; where neither is lookup-able, R drives.
-    /// Where both are restricted, one by an equality on its primary key and the other by an equality on a Yes/No column,
-    /// with the key's table read above the join, the key's table drives. Otherwise the side with more rows is the inner,
-    /// on a tie the first.
+    /// by a condition on O), <see cref="DriveRowsAlpha"/>·e_R where nothing is, e_R being R's <see cref="Estimated"/>
+    /// rows. Where both are restricted, one by an equality on its primary key and the other by an equality on a Yes/No
+    /// column, with the key's table read above the join, the key's table drives. Otherwise the side with more rows is
+    /// the inner, on a tie the first. Where neither is lookup-able, the inner is the side ACE expects more rows of
+    /// (<see cref="Estimated"/>, <see cref="Larger"/>; verified vs ACE over tables of 1 to 160 rows, restricted on
+    /// either, both or neither, and over grouped, DISTINCT, TOP and UNION derived tables).
     /// </summary>
     private static bool? InnerIsLeft(
         List<ColumnPair> pairs, JoinKind kind, PlanNode left, PlanNode right, JetDatabase database, HashSet<string> outer, HashSet<string> reads)
@@ -920,15 +1007,17 @@ internal static class IndexSelection
         bool rightLooked = pairs.Any(p => LeadsIndex(p.Rc.Table, p.Rc.Column));
         if (leftLooked != rightLooked)
             return leftLooked;
-        var leftRestricted = Restricted(left, database, outer);
-        var rightRestricted = Restricted(right, database, outer);
+        Estimate? leftEstimate = Estimated(left, database, outer), rightEstimate = Estimated(right, database, outer);
         var (lc, rc) = (pairs[0].Lc, pairs[0].Rc);
+        int leftRows = Rows(lc.Database, lc.Table), rightRows = Rows(rc.Database, rc.Table);
+        if (!leftLooked)
+            return leftEstimate is { } le0 && rightEstimate is { } re0 ? Larger(le0.Rows, re0.Rows) : Larger(leftRows, rightRows);
+        var leftRestricted = leftEstimate is { Indexed: true } le ? le : (Estimate?)null;
+        var rightRestricted = rightEstimate is { Indexed: true } re ? re : (Estimate?)null;
         if (leftRestricted.HasValue != rightRestricted.HasValue)
         {
             bool restrictedLeft = leftRestricted.HasValue;
-            if (!leftLooked)
-                return !restrictedLeft;
-            double e = (leftRestricted ?? rightRestricted)!.Value.E;
+            double e = (leftRestricted ?? rightRestricted)!.Value.Rows;
             var o = restrictedLeft ? rc : lc;
             bool oRead = o.Alias is { } oAlias && reads.Contains(oAlias) || Unsorted(restrictedLeft ? right : left) is FilterNode;
             double rows = Rows(o.Database, o.Table);
@@ -940,39 +1029,117 @@ internal static class IndexSelection
         if (leftLooked && leftRestricted is { } l && rightRestricted is { } r && l.KeyEqual != r.KeyEqual
             && (l.KeyEqual ? r : l).YesNoEqual && (l.KeyEqual ? lc : rc).Alias is { } keyAlias && reads.Contains(keyAlias))
             return !l.KeyEqual;
-        int leftRows = Rows(lc.Database, lc.Table), rightRows = Rows(rc.Database, rc.Table);
-        return leftRows != rightRows ? leftRows > rightRows : true;
+        return Larger(leftRows, rightRows);
     }
 
-    /// <summary>Of <paramref name="side"/>, a filtered base table, the restrictions an index answers
-    /// (<see cref="FromIndex"/>): the rows they are expected to leave — 1 for an equality on a unique index, half the
-    /// table for an equality on a Yes/No column's index (ACE counts 2 values), 0 where unmeasured — whether one is an
-    /// equality on the single-column primary key, and whether one is an equality on a Yes/No column; null when it has
-    /// none.</summary>
-    private static (double E, bool KeyEqual, bool YesNoEqual)? Restricted(PlanNode side, JetDatabase database, HashSet<string> outer)
+    /// <summary>Whether ACE makes the left of two inputs the inner one by their <paramref name="left"/> and
+    /// <paramref name="right"/> rows: the one with more, on a tie the first.</summary>
+    private static bool Larger(double left, double right) => left != right ? left > right : true;
+
+    /// <summary>The rows ACE expects <paramref name="Rows"/> a join's input to yield, and of a filtered base table whether an
+    /// index answers a restriction of it (<paramref name="Indexed"/>), whether one is an equality on the single-column
+    /// primary key (<paramref name="KeyEqual"/>), and whether one is an equality on a Yes/No column
+    /// (<paramref name="YesNoEqual"/>).</summary>
+    private readonly record struct Estimate(double Rows, bool Indexed, bool KeyEqual, bool YesNoEqual);
+
+    /// <summary>What ACE expects <paramref name="side"/>, a join's input, to yield (<see cref="Estimate"/>); null for an
+    /// input whose estimate is not measured (a join's, a seek's).</summary>
+    /// <remarks>Measured against ACE by which table it makes a join's inner one (<see cref="InnerIsLeft"/>): a base table
+    /// yields its rows, R. Of a filtered one, each restriction an index answers (<see cref="FromIndex"/>) is a term
+    /// expected to leave R·k rows, rounded down, at least 2, where k is what it keeps — an equality one in the index's
+    /// distinct keys (its unique-entry count: one row on a unique index, half the table on a Yes/No column's, where ACE
+    /// counts two values), an IN that many equalities, a lower and an upper bound of one column together (BETWEEN
+    /// alike) 1/128, any other bound 1/4; an OR of two terms a and b leaves a + b − a·b/R, rounded up. The terms
+    /// together leave their product over R for each but the first, rounded down, at least 2 (a one-row table restricted
+    /// twice: 4). Where no index answers one, a single bound (<c>&lt;</c>, <c>&gt;</c>, <c>&lt;=</c>, <c>&gt;=</c>)
+    /// keeps 1/4 and any other condition 1/32, as one term. GROUP BY yields an eighth of its input, rounded down, at
+    /// least 1; a set operation the sum of its two; DISTINCT, TOP and a projection what they read, and so does a
+    /// condition over what a derived table computes.</remarks>
+    private static Estimate? Estimated(PlanNode side, JetDatabase database, HashSet<string> outer)
     {
-        if (Unsorted(side) is not FilterNode { Input: ScanNode scan } filter)
-            return null;
-        JetDatabase source = ExternalDatabases.Open(database, scan.Database);
-        if (source.Catalog.FindTable(scan.Table) is not { } def)
-            return null;
-        string alias = scan.Alias ?? scan.Table;
-        var restrictions = Conjuncts(filter.Predicate).Select(c => Restriction(c, alias, def, outer, database.Catalog.Names)).ToList();
-        (double E, bool KeyEqual, bool YesNoEqual)? found = null;
-        for (int i = 0; i < restrictions.Count; i++)
+        switch (Unsorted(side))
         {
-            if (restrictions[i] is not { Joined: false } r || !FromIndex(def, restrictions, i, lookup: false))
-                continue;
-            var alone = def.Indexes.Where(x => x.Columns.Count == 1 && Position(x, r.Column) == 0).ToList();
-            double e = !r.Equal ? 0
-                : alone.Any(x => x.IsUnique) ? 1
-                : r.Column.Type == JetDataType.Boolean ? Rows(source, def) / 2.0
-                : 0;
-            bool key = r.Equal && alone.Any(x => x.IsPrimaryKey);
-            bool yesNo = r.Equal && r.Column.Type == JetDataType.Boolean;
-            found = found is { } f ? (Math.Min(f.E, e), f.KeyEqual || key, f.YesNoEqual || yesNo) : (e, key, yesNo);
+            case ScanNode scan when ExternalDatabases.Open(database, scan.Database) is var source
+                && source.Catalog.FindTable(scan.Table) is { } def:
+                return new Estimate(Rows(source, def), false, false, false);
+            case FilterNode { Input: ScanNode scan } filter when ExternalDatabases.Open(database, scan.Database) is var source
+                && source.Catalog.FindTable(scan.Table) is { } def:
+                return Filtered(filter.Predicate, scan.Alias ?? scan.Table, def, Rows(source, def));
+            case FilterNode filter:
+                return Estimated(filter.Input, database, outer);
+            case DerivedTableNode or ProjectNode or DistinctNode or DistinctRowNode or LimitNode or SortNode or WindowNode:
+                return Estimated(Unsorted(side).Children[0], database, outer) is { } read ? read with { Indexed = false, KeyEqual = false, YesNoEqual = false } : null;
+            case AggregateNode aggregate:
+                return aggregate.GroupBy.Count == 0 ? new Estimate(1, false, false, false)
+                    : Estimated(aggregate.Input, database, outer) is { } input ? new Estimate(Math.Max(1, Math.Floor(input.Rows / 8)), false, false, false) : null;
+            case SetOperationNode set:
+                return Estimated(set.Left, database, outer) is { } l && Estimated(set.Right, database, outer) is { } r
+                    ? new Estimate(l.Rows + r.Rows, false, false, false) : null;
+            default:
+                return null;
         }
-        return found;
+
+        Estimate Filtered(Expression predicate, string alias, TableDefinition def, double rows)
+        {
+            IEqualityComparer<string> names = database.Catalog.Names;
+            List<Expression> conjuncts = [.. Conjuncts(predicate)];
+            var restrictions = conjuncts.Select(c => Restriction(c, alias, def, outer, names)).ToList();
+            var terms = new List<double>();
+            // A column's one bound so far, and the term it is: the opposite bound makes the two one term.
+            var bounds = new Dictionary<int, (int Term, bool Low)>();
+            bool key = false, yesNo = false;
+            for (int i = 0; i < conjuncts.Count; i++)
+            {
+                if (Term(conjuncts[i], restrictions, i) is not { } term)
+                    continue;
+                if (restrictions[i] is { } r)
+                {
+                    key |= r.Equal && def.Indexes.Any(x => x.IsPrimaryKey && x.Columns.Count == 1 && Position(x, r.Column) == 0);
+                    yesNo |= r.Equal && r.Column.Type == JetDataType.Boolean;
+                    if (Bound(conjuncts[i], r.Column.Name, alias, def, names) is { } b)
+                    {
+                        bool low = b.Op is BinaryOperator.GreaterThan or BinaryOperator.GreaterThanOrEqual;
+                        if (bounds.Remove(r.Column.ColumnId, out var other) && other.Low != low)
+                        {
+                            terms[other.Term] = Kept(1.0 / 128);
+                            continue;
+                        }
+                        bounds[r.Column.ColumnId] = (terms.Count, low);
+                    }
+                }
+                terms.Add(term);
+            }
+            double estimate = terms.Count == 0
+                ? Kept(conjuncts is [BinaryExpression { Operator: BinaryOperator.LessThan or BinaryOperator.LessThanOrEqual
+                    or BinaryOperator.GreaterThan or BinaryOperator.GreaterThanOrEqual }] ? 0.25 : 1.0 / 32)
+                : Math.Max(2, Math.Floor(terms.Aggregate((a, b) => a * b / rows)));
+            return new Estimate(estimate, terms.Count > 0, key, yesNo);
+
+            // The rows a term keeping the share kept of the table is expected to leave.
+            double Kept(double kept) => Math.Max(2, Math.Floor(rows * kept));
+
+            // The rows an index-answered condition is expected to leave; null for one no index answers.
+            double? Term(Expression conjunct, List<ColumnRestriction?> all, int at)
+            {
+                if (conjunct is BinaryExpression { Operator: BinaryOperator.Or } or)
+                {
+                    List<ColumnRestriction?> l = [Restriction(or.Left, alias, def, outer, names)], r = [Restriction(or.Right, alias, def, outer, names)];
+                    return Term(or.Left, l, 0) is { } a && Term(or.Right, r, 0) is { } b ? Math.Ceiling(a + b - a * b / rows) : null;
+                }
+                if (all[at] is not { Joined: false } restriction || !FromIndex(def, all, at, lookup: false))
+                    return null;
+                if (conjunct is BetweenExpression)
+                    return Kept(1.0 / 128);
+                if (!restriction.Equal && conjunct is not InListExpression)
+                    return Kept(0.25);
+                IndexDef? index = def.Indexes.Where(x => Position(x, restriction.Column) == 0).OrderBy(x => x.Columns.Count).FirstOrDefault();
+                double one = index is { IsUnique: true, Columns.Count: 1 } ? 1 / rows
+                    : restriction.Column.Type == JetDataType.Boolean ? 0.5
+                    : index is { UniqueEntryCount: > 0 } ? 1.0 / index.UniqueEntryCount
+                    : 1;
+                return Kept(Math.Min(1, one * restriction.Values.Length));
+            }
+        }
     }
 
     /// <summary><paramref name="side"/> below the sorts the planner put on it for an ORDER BY of its columns, which leave
@@ -1109,7 +1276,7 @@ internal static class IndexSelection
         {
             if (col.Table is { } t && !names.Equals(t, d.Alias))
                 continue;
-            if (DerivedColumn(d, col.Column, database) is { } inner)
+            if (DerivedItem(d, col.Column, database) is ColumnReference inner)
             {
                 ResolvedColumn? resolved = ResolveColumn(inner, d.Input, database) is { } r ? r with { Alias = d.Alias } : null;
                 if (col.Table is not null)
@@ -1163,6 +1330,13 @@ internal static class IndexSelection
         if (c.Table is { } t && !names.Equals(t, alias)) return null;
         return def.FindColumn(c.Column) is not null ? c : null;
     }
+
+    /// <summary>Whether <paramref name="e"/> is a value written into the statement, which ACE looks up as it looks up a
+    /// constant: one reading no column, aggregate or parameter (a literal, <c>CLng(1)</c>, <c>1 + 0</c>, a date).</summary>
+    internal static bool IsWritten(Expression e) => !HasColumnRef(e) && !Holds(e, x => x is ParameterExpression
+        || x is FunctionCall call && QueryPlanner.IsAggregate(call.Name));
+
+    private static bool Holds(Expression e, Func<Expression, bool> test) => test(e) || (e.Operands()?.Any(o => Holds(o, test)) ?? false);
 
     private static bool HasColumnRef(Expression e) => e switch
     {

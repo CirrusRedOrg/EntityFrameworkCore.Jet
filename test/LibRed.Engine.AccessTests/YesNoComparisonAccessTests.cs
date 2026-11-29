@@ -153,6 +153,175 @@ public class YesNoComparisonAccessTests(ITestOutputHelper output) : TempDatabase
         ]);
     }
 
+    // A derived table's column is the expression it projects, and a value the statement computes or writes is taken by
+    // its truth where ACE reads the Yes/No column's index for it: in EXISTS, beside a primary-key condition or not, NOT
+    // EXISTS, IN and NOT IN, beside a condition of the subquery's or not, a correlated count and a join, over S (no index
+    // on Y) and SI (one). An ON holding a written number alone is left out: ACE refuses it, LibRed takes it.
+    [Fact]
+    public void A_value_compared_with_a_YesNo_column_is_taken_as_ACE_takes_the_expression_behind_it()
+    {
+        const string Derived = "(SELECT T.ID, T.V, T.V * 1 AS X, 1 AS L FROM T) AS D";
+        Matches([.. YesNoTables, .. Table("LONG", indexed: false)],
+        [
+            .. ((string[])["S", "SI"]).SelectMany(s => ((string[])["T.V", "T.V * 1", "1", "D.V", "D.X", "D.L"]).SelectMany(v =>
+            {
+                (string from, string id) = v.StartsWith("D.", StringComparison.Ordinal) ? (Derived, "D.ID") : ("T", "T.ID");
+                return (string[])
+                [
+                    $"SELECT {id} FROM {from} WHERE EXISTS (SELECT 1 FROM {s} WHERE {s}.Y = {v}) ORDER BY {id}",
+                    $"SELECT {id} FROM {from} WHERE EXISTS (SELECT 1 FROM {s} WHERE {s}.Y = {v} AND {s}.ID > 0) ORDER BY {id}",
+                    $"SELECT {id} FROM {from} WHERE NOT EXISTS (SELECT 1 FROM {s} WHERE {s}.Y = {v}) ORDER BY {id}",
+                    $"SELECT {id} FROM {from} WHERE {v} IN (SELECT Y FROM {s}) ORDER BY {id}",
+                    $"SELECT {id} FROM {from} WHERE {v} NOT IN (SELECT Y FROM {s}) ORDER BY {id}",
+                    $"SELECT {id} FROM {from} WHERE {v} IN (SELECT Y FROM {s} WHERE ID > 0) ORDER BY {id}",
+                    $"SELECT {id} FROM {from} WHERE {v} IN (SELECT Y FROM {s} WHERE ID = 1) ORDER BY {id}",
+                    $"SELECT {id}, (SELECT COUNT(*) FROM {s} WHERE {s}.Y = {v}) FROM {from} ORDER BY {id}",
+                    $"SELECT {id}, {s}.ID FROM {from}, {s} WHERE {s}.Y = {v} ORDER BY {id}, {s}.ID",
+                    .. v == "1" ? [] : (string[])[$"SELECT {id}, {s}.ID FROM {from} INNER JOIN {s} ON {s}.Y = {v} ORDER BY {id}, {s}.ID"],
+                ];
+            })),
+            // Each kind of derived table: merged as ACE merges it — filtered, TOP, grouped and nested ones, the nested one's
+            // expressions composed — and not where DISTINCT stands it apart.
+            .. ((string[])
+            [
+                "(SELECT T.ID, 1 AS L, T.V * 1 AS X FROM T WHERE T.ID > 0) AS D",
+                "(SELECT DISTINCT T.ID, 1 AS L, T.V * 1 AS X FROM T) AS D",
+                "(SELECT TOP 5 T.ID, 1 AS L, T.V * 1 AS X FROM T ORDER BY T.ID) AS D",
+                "(SELECT T.ID, 1 AS L, Max(T.V) * 1 AS X FROM T GROUP BY T.ID) AS D",
+                "(SELECT T.ID, #12/31/1899# AS L, -T.V AS X FROM T) AS D",
+                "(SELECT T.ID, CLng(1) AS L, (T.V) AS X FROM T) AS D",
+            ]).SelectMany(d => ((string[])["S", "SI"]).SelectMany(s => ((string[])["D.L", "D.X"]).SelectMany(v => (string[])
+            [
+                $"SELECT D.ID FROM {d} WHERE EXISTS (SELECT 1 FROM {s} WHERE {s}.Y = {v}) ORDER BY D.ID",
+                $"SELECT D.ID FROM {d} WHERE EXISTS (SELECT 1 FROM {s} WHERE {s}.Y = {v} AND {s}.ID > 0) ORDER BY D.ID",
+                $"SELECT D.ID FROM {d} WHERE NOT EXISTS (SELECT 1 FROM {s} WHERE {s}.Y = {v}) ORDER BY D.ID",
+                $"SELECT D.ID FROM {d} WHERE {v} IN (SELECT Y FROM {s}) ORDER BY D.ID",
+                $"SELECT D.ID FROM {d} WHERE {v} IN (SELECT Y FROM {s} WHERE ID > 0) ORDER BY D.ID",
+                $"SELECT D.ID FROM {d} WHERE EXISTS (SELECT 1 FROM {s} WHERE {s}.Y = {v.Replace("D.", "", StringComparison.Ordinal)}) ORDER BY D.ID",
+                // (ACE refuses a HAVING over a date or CLng derived table's computed column.)
+                .. d.Contains('#', StringComparison.Ordinal) || d.Contains("CLng", StringComparison.Ordinal) ? []
+                    : (string[])[$"SELECT D.ID FROM {d} WHERE EXISTS (SELECT {s}.Y FROM {s} GROUP BY {s}.Y HAVING {s}.Y = {v}) ORDER BY D.ID"],
+                .. s == "SI" || !d.Contains("GROUP BY", StringComparison.Ordinal)
+                    ? (string[])[$"SELECT D.ID, {s}.ID FROM {d}, {s} WHERE {s}.Y = {v} ORDER BY D.ID, {s}.ID"] : [],
+            ]))),
+            // A nested derived table's columns compose: E.L + 0 over 1 AS L is the written 1 + 0. (ACE refuses a nested one's
+            // computed column here, and NOT EXISTS over one that passes a column through crashes it, 0xC0000005.)
+            .. ((string[])
+            [
+                "SELECT D.ID FROM (SELECT E.ID, E.L + 0 AS L FROM (SELECT T.ID, 1 AS L FROM T) AS E) AS D WHERE EXISTS (SELECT 1 FROM SI WHERE SI.Y = D.L AND SI.ID > 0) ORDER BY D.ID",
+                "SELECT D.ID FROM (SELECT E.ID, E.L + 0 AS L FROM (SELECT T.ID, 1 AS L FROM T) AS E) AS D WHERE D.L IN (SELECT Y FROM SI WHERE ID > 0) ORDER BY D.ID",
+                "SELECT D.ID FROM (SELECT E.ID, E.L + 0 AS L FROM (SELECT T.ID, 1 AS L FROM T) AS E) AS D WHERE EXISTS (SELECT 1 FROM S WHERE S.Y = D.L) ORDER BY D.ID",
+                "SELECT D.ID FROM (SELECT E.ID, E.L + 0 AS L FROM (SELECT T.ID, 1 AS L FROM T) AS E) AS D WHERE D.L IN (SELECT Y FROM S) ORDER BY D.ID",
+            ]),
+            // IN: a value written, computed or a column's, and the body ACE looks it up in.
+            .. ((string[])["S", "SI"]).SelectMany(s => ((string[])["1", "2", "#12/31/1899#", "1.0", "CLng(1)", "1 + 0", "T.V", "T.V * 1", "-T.V"])
+                .SelectMany(v => (string[])
+                [
+                    $"SELECT T.ID FROM T WHERE {v} IN (SELECT Y FROM {s}) ORDER BY T.ID",
+                    $"SELECT T.ID FROM T WHERE {v} IN (SELECT Y FROM {s} WHERE ID > 0) ORDER BY T.ID",
+                    $"SELECT T.ID FROM T WHERE {v} IN (SELECT Y FROM {s} WHERE {s}.ID = T.ID) ORDER BY T.ID",
+                    $"SELECT T.ID FROM T WHERE {v} IN (SELECT DISTINCT Y FROM {s}) ORDER BY T.ID",
+                    $"SELECT T.ID FROM T WHERE {v} IN (SELECT TOP 2 Y FROM {s} ORDER BY ID) ORDER BY T.ID",
+                    $"SELECT T.ID FROM T WHERE {v} IN (SELECT Y FROM {s} GROUP BY Y) ORDER BY T.ID",
+                    $"SELECT T.ID FROM T WHERE {v} IN (SELECT {s}.Y FROM {s} INNER JOIN T AS T2 ON T2.ID = {s}.ID) ORDER BY T.ID",
+                    $"SELECT T.ID FROM T WHERE {v} IN (SELECT Q.Y FROM (SELECT Y FROM {s}) AS Q) ORDER BY T.ID",
+                ])),
+            // A join looks the Yes/No column up through its index whatever else it holds, and on an outer join's optional
+            // side without one.
+            .. ((string[])["S", "SI"]).SelectMany(s => ((string[])["T.V", "T.V * 1"]).SelectMany(v => (string[])
+            [
+                $"SELECT T.ID, {s}.ID FROM T LEFT JOIN {s} ON {s}.Y = {v} ORDER BY T.ID, {s}.ID",
+                $"SELECT T.ID, {s}.ID FROM {s} LEFT JOIN T ON {s}.Y = {v} ORDER BY T.ID, {s}.ID",
+                $"SELECT T.ID, {s}.ID FROM T, {s} WHERE NOT ({s}.Y <> {v}) ORDER BY T.ID, {s}.ID",
+                $"SELECT T.ID, {s}.ID FROM T, {s} WHERE {s}.Y IN ({v}) ORDER BY T.ID, {s}.ID",
+                $"SELECT T.ID, {s}.ID FROM T, {s} WHERE {s}.Y >= {v} ORDER BY T.ID, {s}.ID",
+                .. s == "SI" ? (string[])
+                [
+                    $"SELECT T.ID, {s}.ID FROM T, {s} WHERE {s}.Y = {v} AND {s}.ID > 0 ORDER BY T.ID, {s}.ID",
+                    $"SELECT T.ID, {s}.ID FROM T, {s} WHERE {s}.Y = {v} AND {s}.Y = True ORDER BY T.ID, {s}.ID",
+                    $"SELECT T.ID, {s}.ID FROM {s} INNER JOIN T ON {s}.Y = {v} ORDER BY T.ID, {s}.ID",
+                ] : [],
+            ])),
+            "SELECT T.ID FROM T WHERE EXISTS (SELECT S.Y FROM S GROUP BY S.Y HAVING S.Y = T.V) ORDER BY T.ID",
+            "SELECT T.ID FROM T WHERE EXISTS (SELECT SI.Y FROM SI GROUP BY SI.Y HAVING SI.Y = T.V) ORDER BY T.ID",
+            "SELECT T.ID FROM T WHERE EXISTS (SELECT S.ID FROM S GROUP BY S.ID, S.Y HAVING S.Y = T.V) ORDER BY T.ID",
+            "SELECT T.ID FROM T WHERE EXISTS (SELECT S.Y FROM S GROUP BY S.Y HAVING S.Y = T.V * 1) ORDER BY T.ID",
+            "SELECT T.ID FROM T WHERE EXISTS (SELECT S.Y FROM S WHERE S.Y = T.V GROUP BY S.Y) ORDER BY T.ID",
+            // A union's column is neither arm's written number.
+            .. ((string[])["S", "SI"]).SelectMany(s => ((string[])[$"{s}.Y", $"{s}.ID"]).SelectMany(c => (string[])
+            [
+                $"SELECT D.L FROM (SELECT 1 AS L FROM T WHERE ID = 1 UNION ALL SELECT 7 FROM T WHERE ID = 1) AS D WHERE EXISTS (SELECT 1 FROM {s} WHERE {c} = D.L) ORDER BY D.L",
+                $"SELECT D.L FROM (SELECT 7 AS L FROM T WHERE ID = 1 UNION ALL SELECT 1 FROM T WHERE ID = 1) AS D WHERE EXISTS (SELECT 1 FROM {s} WHERE {c} = D.L) ORDER BY D.L",
+                $"SELECT D.L, (SELECT MAX({s}.ID) FROM {s} WHERE {c} = D.L) FROM (SELECT 1 AS L FROM T WHERE ID = 1 UNION ALL SELECT 2 FROM T WHERE ID = 1) AS D ORDER BY D.L",
+            ])),
+        ]);
+    }
+
+    // A join compares a Yes/No column with the other side's value by its truth where ACE looks the Yes/No table's rows up:
+    // through an index leading with the column, else where it is the inner table — the side ACE expects more rows of, on
+    // a tie the first. Each case sits at the edge of an estimate, in both orders: Yn holds n True rows, Tm m rows of V 1,
+    // so a row back is truth.
+    [Fact]
+    public void A_join_takes_a_value_beside_a_YesNo_column_by_its_truth_where_ACE_makes_the_YesNo_table_inner()
+    {
+        int[] ys = [1, 2, 3, 4, 5, 6, 7, 8];
+        int[] ts = [1, 2, 5, 8, 12, 16, 20, 30, 80];
+        string[] setup =
+        [
+            .. ys.SelectMany(n => (string[])[$"CREATE TABLE Y{n} (ID LONG PRIMARY KEY, Y YESNO)",
+                .. Enumerable.Range(1, n).Select(i => $"INSERT INTO Y{n} VALUES ({i}, True)")]),
+            "CREATE TABLE YI (ID LONG PRIMARY KEY, Y YESNO)", "CREATE INDEX IX_YI ON YI (Y)", "INSERT INTO YI VALUES (1, True)",
+            .. ts.SelectMany(m => (string[])[$"CREATE TABLE T{m} (ID LONG PRIMARY KEY, V LONG, K LONG, U LONG, W LONG)",
+                $"CREATE INDEX IX_T{m}_K ON T{m} (K)", $"CREATE UNIQUE INDEX IX_T{m}_U ON T{m} (U)", $"CREATE INDEX IX_T{m}_W ON T{m} (W)",
+                .. Enumerable.Range(1, m).Select(i => $"INSERT INTO T{m} VALUES ({i}, 1, {i % 3}, {i}, {i % 10})")]),
+        ];
+        // (X, the restriction, the Yes/No tables either side of X's estimate.)
+        (string X, string Where, int[] Y)[] cases =
+        [
+            ("T5 AS X", "", [4, 5, 6]),
+            ("T1 AS X", " AND X.ID > 0", [1, 2, 3]),
+            ("T12 AS X", " AND X.ID > 0", [2, 3, 4]),
+            ("T30 AS X", " AND X.ID > 0", [6, 7, 8]),
+            ("T12 AS X", " AND X.V > 0", [2, 3, 4]),
+            ("T80 AS X", " AND X.V = 1", [1, 2, 3]),
+            ("T20 AS X", " AND X.K = 1", [5, 6, 7]),
+            ("T30 AS X", " AND X.U = 1", [1, 2, 3]),
+            ("T30 AS X", " AND X.W IN (1, 2)", [5, 6, 7]),
+            ("T30 AS X", " AND X.ID BETWEEN 1 AND 1000", [1, 2, 3]),
+            ("T30 AS X", " AND X.ID > 0 AND X.ID < 1000", [1, 2, 3]),
+            ("T1 AS X", " AND X.K > 0 AND X.ID > 0", [3, 4, 5]),
+            ("T80 AS X", " AND X.K > 0 AND X.ID > 0", [4, 5, 6]),
+            ("T5 AS X", " AND (X.ID > 0 OR X.ID < 0)", [3, 4, 5]),
+            ("T12 AS X", " AND (X.ID > 0 OR X.ID < 0)", [5, 6, 7]),
+            ("T2 AS X", " AND Y.ID > 0", [8]),
+            ("T5 AS X", " AND X.ID > 0 AND Y.ID > 0", [8]),
+            ("T12 AS X", " AND X.ID > 0 AND Y.ID > 0", [8]),
+            ("(SELECT T.ID, Max(T.V) AS V FROM T16 AS T GROUP BY T.ID) AS X", "", [1, 2, 3]),
+            ("(SELECT T.ID, Max(T.V) AS V FROM T8 AS T GROUP BY T.ID) AS X", "", [1, 2]),
+            ("(SELECT G.ID, Max(G.V) AS V FROM (SELECT T.ID, Max(T.V) AS V FROM T80 AS T GROUP BY T.ID) AS G GROUP BY G.ID) AS X", "", [1, 2]),
+            ("(SELECT DISTINCT T.ID, T.V FROM T5 AS T) AS X", "", [4, 5, 6]),
+            ("(SELECT TOP 3 T.ID, T.V FROM T8 AS T ORDER BY T.ID) AS X", "", [7, 8]),
+            ("(SELECT T.ID, T.V * 1 AS V FROM T5 AS T) AS X", "", [4, 5, 6]),
+            ("(SELECT T.ID, T.V FROM T5 AS T UNION ALL SELECT T.ID, T.V FROM T5 AS T WHERE T.ID < 0) AS X", "", [6, 7, 8]),
+            // A value written into the statement is no row's: truth only through an index.
+            ("(SELECT T.ID, 1 AS V FROM T5 AS T GROUP BY T.ID) AS X", "", [8]),
+        ];
+        Matches(setup,
+        [
+            .. cases.SelectMany(c => c.Y.Select(n => $"Y{n} AS Y").SelectMany(y =>
+                (c.X.StartsWith('(') ? ["X.V"] : (string[])["X.V", "X.V * 1"]).SelectMany(v => (string[])
+                [
+                    $"SELECT Y.ID, X.ID FROM {c.X}, {y} WHERE Y.Y = {v}{c.Where} ORDER BY Y.ID, X.ID",
+                    $"SELECT Y.ID, X.ID FROM {y}, {c.X} WHERE Y.Y = {v}{c.Where} ORDER BY Y.ID, X.ID",
+                ]))),
+            .. ((string[])["X.V", "X.V * 1"]).SelectMany(v => (string[])
+            [
+                $"SELECT Y.ID, X.ID FROM T30 AS X, YI AS Y WHERE Y.Y = {v} ORDER BY Y.ID, X.ID",
+                $"SELECT Y.ID, X.ID FROM YI AS Y, T30 AS X WHERE Y.Y = {v} ORDER BY Y.ID, X.ID",
+            ]),
+        ]);
+    }
+
     public static TheoryData<string, bool> LookedUpTypes
     {
         get

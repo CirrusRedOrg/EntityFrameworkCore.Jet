@@ -38,9 +38,10 @@ public sealed record OutputColumnPosition(int Position) : Expression;
 public sealed record SoughtValue(ColumnReference Column, Expression Value, bool Bound) : Expression;
 
 /// <summary>Whether <paramref name="Value"/>, beside a Yes/No column whose index is read, is compared as written
-/// rather than by its truth — decided for each row by the value's type. Made by the planner, never parsed. Its only
-/// operand is <paramref name="Value"/>.</summary>
-public sealed record ComparedAsWritten(Expression Value) : Expression;
+/// rather than by its truth — decided for each row by the value's type, and where the outer row is looked up other than
+/// through the Yes/No column's index (<paramref name="Looked"/>), by whether the column computes it. Made by the planner,
+/// never parsed. Its only operand is <paramref name="Value"/>.</summary>
+public sealed record ComparedAsWritten(Expression Value, bool Looked) : Expression;
 
 /// <summary><c>*</c> in a projection or aggregate.</summary>
 public sealed record StarExpression : Expression;

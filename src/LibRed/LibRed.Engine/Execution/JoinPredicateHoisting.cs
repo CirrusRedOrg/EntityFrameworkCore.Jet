@@ -84,14 +84,14 @@ internal static class JoinPredicateHoisting
     }
 
     /// <summary>
-    ///     <paramref name="on"/> with each expression in <paramref name="values"/> replaced by its value, matched
-    ///     by reference so two textually identical subqueries stay distinct. Shapes this does not recognise are
-    ///     returned untouched, which is safe: an unreplaced subquery is simply evaluated as it was before.
+    ///     <paramref name="on"/> with each expression <paramref name="by"/> gives a replacement for replaced by it — a
+    ///     caller matching by reference keeps two textually identical subqueries distinct. Shapes this does not recognise
+    ///     are returned untouched, which is safe: an unreplaced subquery is simply evaluated as it was before.
     /// </summary>
-    internal static Expression Substitute(Expression on, IReadOnlyDictionary<Expression, object?> values) =>
-        values.TryGetValue(on, out object? value)
-            ? new LiteralExpression(value)
+    internal static Expression Substitute(Expression on, Func<Expression, Expression?> by) =>
+        by(on) is { } value
+            ? value
             : on is InSubqueryExpression isq
-                ? isq with { Value = Substitute(isq.Value, values) }
-                : on.MapOperands(o => Substitute(o, values));
+                ? isq with { Value = Substitute(isq.Value, by) }
+                : on.MapOperands(o => Substitute(o, by));
 }

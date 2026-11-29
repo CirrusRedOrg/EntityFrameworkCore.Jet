@@ -162,6 +162,7 @@ internal abstract partial class ExpressionFunctions<TExpression>
             return new(NumberClass.Currency);
         if (scale is int places)
             return new(NumberClass.Decimal, places, (precision ?? Most) - places);
+        type = VbaByte.AsOperand(type);
         return type == typeof(double) || type == typeof(float) ? new(NumberClass.Double)
             : type == typeof(int) || type == typeof(long) || type == typeof(short) || type == typeof(byte)
                 || type == typeof(bool) ? new(NumberClass.Whole, Integers: WholeDigits(type))

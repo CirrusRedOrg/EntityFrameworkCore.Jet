@@ -45,6 +45,13 @@ public class VbaValueQueryAccessTests(ITestOutputHelper output) : AceQueryParity
         "StrConv(IsNull([A]),1)", "AscW(IsNull([A]))", "AscB(IsNull([A]))", "LenB(IsNull([A]))", "LeftB(IsNull([A]),2)",
         "MidB(IsNull([A]),3,2)", "InStrB(1,IsNull([A]),'e')", "FormatNumber(IsNull([A]))", "FormatCurrency(IsNull([A]))",
         "FormatPercent(IsNull([A]))", "Partition(IsNull([A]),-5,5,2)", "Chr(IsNull([A])+66)",
+        // A function over CByte reads the Integer it gives.
+        "Hex(CByte([Id]))", "Oct(CByte([Id]))", "Sqr(CByte([Id]))", "Abs(CByte([Id]))", "Int(CByte([Id]))", "Fix(CByte([Id]))",
+        "Round(CByte([Id]))", "Sgn(CByte([Id]))", "Val(CByte([Id]))", "CStr(CByte([Id]))", "Str(CByte([Id]))", "Format(CByte([Id]))",
+        "Format(CByte([Id]), '0.00')", "Left(CByte([Id]), 1)", "Len(CByte([Id]))", "CDbl(CByte([Id]))", "CCur(CByte([Id]))",
+        "CDate(CByte([Id]))", "CBool(CByte([Id]))", "CInt(CByte([Id]))", "CLng(CByte([Id]))", "CSng(CByte([Id]))", "Chr(CByte([Id]) + 64)",
+        "Space(CByte([Id]))", "String(CByte([Id]), 'x')", "Mid('abcdef', CByte([Id]))", "DateAdd('d', CByte([Id]), #2020-01-01#)",
+        "Switch(True, CByte([Id]))", "Choose(1, CByte([Id]))", "IIf(True, CByte([Id]), 0) + 0", "TypeName(CByte([Id]) + 0)",
         // Digits other than ASCII's — Arabic-Indic three (U+0663), full-width five (U+FF15) — as a number and a date.
         "Val(ChrW(1635))", "Val('1' & ChrW(1635))", "Val(ChrW(65301))", "Val('2' & ChrW(65301) & '7')", "CDbl(ChrW(1635))",
         "IsNumeric(ChrW(65301))", "IsDate(ChrW(65297) & '/' & ChrW(65298) & '/2024')", "CDate(ChrW(65297) & '/2/2024')",
@@ -90,6 +97,14 @@ public class VbaValueQueryAccessTests(ITestOutputHelper output) : AceQueryParity
         // takes C#'s types, an Integer a Long — ExpressionFunctions.Arithmetic.)
         "SELECT VarType(CByte([Qty])), TypeName(CByte([Qty])) FROM O", "SELECT VarType(Max(CByte([Qty]))), Max(CByte([Qty])) & '' FROM O",
         "SELECT VarType(CByte([Qty]) * 1.5), (CByte([Qty]) * 1.5) & '' FROM O",
+        // Summed, averaged, grouped and ordered, as text.
+        "SELECT Sum(CByte([Qty])) & '', Avg(CByte([Qty])) & '', Min(CByte([Qty])) & '', Count(CByte([Qty])) FROM O",
+        "SELECT CByte([Id]) & '' FROM G GROUP BY CByte([Id]) ORDER BY CByte([Id]) DESC",
+        "SELECT DISTINCT CByte([Id] Mod 1) & '' FROM G",
+        // And through a derived table, a scalar subquery and a choice.
+        "SELECT -D.B, VarType(D.B), D.B & '' FROM (SELECT Id, CByte([Qty]) AS B FROM O) AS D",
+        "SELECT -(SELECT Max(CByte([Qty])) FROM O), VarType((SELECT Max(CByte([Qty])) FROM O)) FROM O",
+        "SELECT -IIf([Id] = 1, CByte([Qty]), CByte([Qty])), VarType(IIf([Id] = 1, CByte([Qty]), CByte([Qty]))) FROM O",
         // The date parts, Asc and AscW are Integers, as Sgn is.
         "SELECT Year(#2003-09-29 10:20:30#), Month(#2003-09-29#), Day(#2003-09-29#), Hour(#2003-09-29 10:20:30#), "
             + "Minute(#2003-09-29 10:20:30#), Second(#2003-09-29 10:20:30#), Weekday(#2003-09-29#), Asc('A'), AscW('A') FROM O",

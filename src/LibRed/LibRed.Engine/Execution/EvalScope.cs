@@ -191,4 +191,8 @@ internal interface IScalarSubqueryRunner
     ///     a different kind from them — and the caller then scans <see cref="ExecuteColumn" />'s values as before.
     /// </summary>
     (bool Found, bool HasNull)? LookupHoistedIn(SqlStatement query, object value);
+
+    /// <summary>Whether the IN subquery <paramref name="query"/> is a lookup ACE answers through its Yes/No column's index,
+    /// for a written value or one of the outer row's (<paramref name="joined"/>) (<see cref="Planning.IndexSelection.LooksUpByIndex"/>).</summary>
+    bool LooksUpByIndex(SqlStatement query, bool joined);
 }

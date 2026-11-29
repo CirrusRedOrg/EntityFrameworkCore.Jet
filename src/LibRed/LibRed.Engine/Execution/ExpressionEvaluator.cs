@@ -71,24 +71,26 @@ internal sealed partial class ExpressionEvaluator(
     /// <c>F * 1.11</c> is 0.11100000000000002 there. A VBA Boolean (<see cref="VbaBoolean"/>) is one only while the
     /// expression uses it: what an evaluation hands out is the plain Boolean (verified vs ACE: a subquery's or derived
     /// table's <c>IsNull(x)</c> is written "-1" by the query around it, where the expression's own <c>&amp;</c> writes
-    /// "True").
+    /// "True"). A <see cref="VbaByte"/> is handed out as it is, and only a query's result makes it the Byte it holds.
     /// </summary>
     public override object? Evaluate(Expression expression)
     {
         if (_evaluating)
-            return _grouped?.Contains(expression) == true ? VbaBoolean.Plain(Value(expression)) : Value(expression);
+            return _grouped?.Contains(expression) == true ? HandedOut(Value(expression)) : Value(expression);
         if (expression is LiteralExpression or ColumnReference)
             return Value(expression);
         _evaluating = true;
         try
         {
-            return VbaBoolean.Plain(Value(expression));
+            return HandedOut(Value(expression));
         }
         finally
         {
             _evaluating = false;
         }
     }
+
+    private static object? HandedOut(object? value) => value is VbaBoolean b ? b.Value : value;
 
     /// <summary>Whether an evaluation is under way (<see cref="Evaluate"/>), so a value is handed to the expression
     /// around it rather than out.</summary>
@@ -130,9 +132,15 @@ internal sealed partial class ExpressionEvaluator(
         SystemVariableExpression v => ResolveSystemVariable(v.Name),
         OutputColumnPosition p => scope.At(p.Position),
         SoughtValue s => Sought(s),
-        ComparedAsWritten w => !ComparedByTruth(VbaBoolean.Plain(Evaluate(w.Value))?.GetType(), IsCurrency(w.Value)),
+        ComparedAsWritten w => w.Looked && Column(w.Value) is { Projected: { } projected } && IsComputed(projected)
+            || !ComparedByTruth(VbaBoolean.Plain(Evaluate(w.Value))?.GetType(), IsCurrency(w.Value)),
         _ => throw new NotSupportedException($"Cannot evaluate {expression.GetType().Name}."),
     };
+
+    /// <summary>The column of this scope, or an enclosing one, that <paramref name="value"/> names; null for anything
+    /// else.</summary>
+    private OutputColumn? Column(Expression value) =>
+        value is ColumnReference reference ? OutputColumn.Find(scope.AllColumns(), reference, subqueries.Names) : null;
 
     // The stored column each sought value is converted for, by node: where a node resolves does not change between rows.
     private Dictionary<SoughtValue, ColumnDef?>? _soughtColumns;
@@ -147,7 +155,7 @@ internal sealed partial class ExpressionEvaluator(
         _soughtColumns ??= new Dictionary<SoughtValue, ColumnDef?>(ReferenceEqualityComparer.Instance);
 #pragma warning restore IDE0028
         if (!_soughtColumns.TryGetValue(s, out ColumnDef? column))
-            _soughtColumns[s] = column = OutputColumn.Find(scope.AllColumns(), s.Column, subqueries.Names) is { Source: { } source } ? source.Column : null;
+            _soughtColumns[s] = column = Column(s.Column) is { Source: { } source } ? source.Column : null;
         if (value is null || column is null)
             return value;
         return TryGetSeekKey(column, s.Value, value, s.Bound, out object? key) switch
@@ -232,16 +240,22 @@ internal sealed partial class ExpressionEvaluator(
             // was the membership test over its values, repeated per outer row. Hoisting also builds a hash set,
             // so ask that first and only walk the values when it declines (mixed or non-hashable kinds).
             IEnumerable<object?> items = subqueries.ExecuteColumn(inq.Query, scope);
-            // A number or date looked up in a Yes/No column is compared by its truth (ComparedByTruth; verified vs
-            // ACE: 1 and 2 are IN a subquery's Yes/No column holding True) — not under NOT IN, not against a Boolean
-            // the subquery computes, not where the subquery reads the outer row, and not a value the statement computes
-            // (verified vs ACE: DT.ID * 1 and CLng(DT.ID) are not IN a Yes/No column holding True), which ACE compares
-            // as numbers.
-            if (membership && !inq.Negated && !IsComputed(inq.Value)
+            // A number or date looked up in a Yes/No column by a condition is compared by its truth (ComparedByTruth;
+            // verified vs ACE: 1 and 2 are IN a subquery's Yes/No column holding True) — not under NOT IN, not in a select
+            // list, not against a Boolean the subquery computes. A column's value is, unless the subquery reads the outer
+            // row; a value the statement writes or computes only where ACE looks it up through the Yes/No column's index
+            // (LooksUpByIndex; verified vs ACE: 1, CLng(DT.ID) and DT.ID * 1 are not IN an unindexed Yes/No column holding
+            // True, and in a select list T.V IN (…) is False for 1); a parameter nowhere (verified vs ACE: an Integer 1 is
+            // not IN one holding True, with an index or without). A derived table's column is the expression it projects
+            // (OutputColumn.Projected).
+            if (membership && !inq.Negated && _condition
                 && val is not null && ComparedByTruth(val.GetType(), inq.Value is ColumnReference && IsCurrency(inq.Value))
                 && inq.Query is SelectStatement { IsSelectStar: false, Projection: [{ Value: ColumnReference }] }
                 && items.FirstOrDefault(item => item is not null) is bool
-                && !SubqueryHoisting.MayReferenceOuter(inq.Query, scope.VisibleAliases().ToHashSet(subqueries.Names)))
+                && (Column(inq.Value)?.Projected ?? inq.Value) is var taken and not ParameterExpression
+                && (Planning.IndexSelection.IsWritten(taken) ? subqueries.LooksUpByIndex(inq.Query, joined: false)
+                    : !SubqueryHoisting.MayReferenceOuter(inq.Query, scope.VisibleAliases().ToHashSet(subqueries.Names))
+                        && (!IsComputed(taken) || subqueries.LooksUpByIndex(inq.Query, joined: true))))
                 val = IsTruthy(val);
             if (val is not null && membership && subqueries.LookupHoistedIn(inq.Query, val) is var (setFound, setNull))
             {
@@ -460,7 +474,7 @@ internal sealed partial class ExpressionEvaluator(
     /// compared as numbers). The IN subquery here and the hashed EXISTS key (SubqueryCorrelation.SameKind) ask this.</summary>
     internal static bool ComparedByTruth(Type? type, bool currencyColumn)
     {
-        Type? t = type is null ? null : Nullable.GetUnderlyingType(type) ?? type;
+        Type? t = type is null ? null : VbaByte.AsOperand(Nullable.GetUnderlyingType(type) ?? type);
         return t == typeof(DateTime) || t == typeof(byte) || t == typeof(short) || t == typeof(int) || t == typeof(long)
             || t == typeof(float) || t == typeof(double) || (t == typeof(decimal) && currencyColumn);
     }
@@ -500,7 +514,23 @@ internal sealed partial class ExpressionEvaluator(
 
     // Access truthiness: a filter/logical context treats any non-zero number as true (so a boolean stored
     // as a -1/0 integer — the nullable-bool convention — works as a bare predicate), a null as not-true.
-    public bool IsTrue(Expression expression) => AsBool(Evaluate(expression)) is true;
+    public bool IsTrue(Expression expression)
+    {
+        bool outside = _condition;
+        _condition = true;
+        try
+        {
+            return AsBool(Evaluate(expression)) is true;
+        }
+        finally
+        {
+            _condition = outside;
+        }
+    }
+
+    /// <summary>Whether a condition is being tested (<see cref="IsTrue"/>), where an IN looks its value up rather than
+    /// comparing it as a select list does.</summary>
+    private bool _condition;
 
     // DELIBERATE DUPLICATE (the owner's decision, 2026-11-23; CLAUDE.md "One copy of every function"): EvaluateUnary,
     // EvaluateBinary, EvaluateInList and CompareAsKinds dispatch the operators over the SQL AST as CalculatedEvaluator's

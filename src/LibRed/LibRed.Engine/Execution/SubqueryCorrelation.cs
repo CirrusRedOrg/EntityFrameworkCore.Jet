@@ -41,6 +41,11 @@ internal readonly record struct CorrelationSplit(
 /// </summary>
 internal static class SubqueryCorrelation
 {
+    /// <summary>Whether ACE looks the outer row up in a positive EXISTS's <paramref name="body"/>: not where the body
+    /// groups (verified vs ACE: <c>EXISTS (SELECT S.Y FROM S WHERE S.Y = T.V GROUP BY S.Y)</c> and <c>… HAVING S.Y =
+    /// T.V</c> find only what T.V equals as a number, where the ungrouped body finds T.V 1 and 2 by truth).</summary>
+    internal static bool IsLookup(SqlStatement body) => body is not SelectStatement { GroupBy.Count: > 0 };
+
     /// <summary>
     ///     Splits <paramref name="subquery" />'s WHERE, or returns null when decorrelating would not be sound.
     ///     <paramref name="outerColumns" /> supplies the outer side's types, since a hash is only consistent with
@@ -300,6 +305,11 @@ internal static class SubqueryCorrelation
         }
         Type? clr = outerColumn.ClrType;
 
+        // A Yes/No column beside a column that computes its value (OutputColumn.Projected) compares it as the expression
+        // written there is, which the body read for each outer row answers (IndexSelection.SoughtAsIndexed).
+        if (inner.Column.Type == JetDataType.Boolean && outerColumn.Projected is { } projected && ExpressionEvaluator.IsComputed(projected))
+            return false;
+
         // A number or date looked up in a Yes/No column is compared by its truth, so both sides are hashed as
         // Booleans (verified vs ACE: EXISTS (… WHERE s.Y = t.V) holds for a t.V of 1 or 2 where s.Y is True). A
         // Decimal is compared as the number it is; a Currency is not a Decimal here.
@@ -327,7 +337,7 @@ internal static class SubqueryCorrelation
 
     private static IndexSelection.TypeKind? KindOf(Type t)
     {
-        Type u = Nullable.GetUnderlyingType(t) ?? t;
+        Type u = LibRed.Storage.Types.VbaByte.AsOperand(Nullable.GetUnderlyingType(t) ?? t);
         if (u == typeof(string)) return IndexSelection.TypeKind.Text;
         if (u == typeof(byte[])) return IndexSelection.TypeKind.Binary;
         if (u == typeof(DateTime)) return IndexSelection.TypeKind.Temporal;

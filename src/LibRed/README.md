@@ -329,6 +329,14 @@ Treat the number as of its date — an EF Core version bump moves it.
     the expression is on. Swapping the tables in the FROM clause, making the column side an expression
     (`b.F + 0`), or using `<`, `>` or `<>` gives the right rows, so it is ACE's equality lookup keying on the bare
     column. LibRed matches the same rows in either FROM order (`DecimalEvaluationRuleTests`).
+  - **A derived table's constant survives the outer join that pads it with Nulls.** ACE evaluates a derived table's
+    select list over the joined row, so on the side a LEFT or RIGHT JOIN pads, a column projecting a constant (`1`,
+    `'x'`, `True`, `CLng(1)`) is that constant where every column it reads is Null — projected, compared and under
+    `Is Null` alike, through a filter, `TOP`, grouping or a nested derived table (a DISTINCT one is materialised and
+    pads as Null). EF Core reads such a column as Null to tell a missing row from a present one
+    (`Select_subquery_projecting_single_constant_inside_anonymous`), so LibRed gives the padded side Null, as SQL does,
+    and takes that derived table's columns as columns. Elsewhere a derived table's column is the expression it projects,
+    as in ACE.
   - **A Large Number's text is cut short in a UNION beside a binary column.** ACE gives a `BIGINT` there as the
     UTF-16 bytes of its text, cut: 123456789 comes back as 8 bytes beside a `BINARY(4)` and as its first 16 bytes
     beside a `BINARY(16)` or `VARBINARY(16)`, while a Decimal's text is not cut. LibRed returns the whole text.

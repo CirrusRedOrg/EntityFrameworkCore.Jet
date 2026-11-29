@@ -632,7 +632,7 @@ public static class SchemaRowsets
             // Describing: the plan is built for its shape alone, so reporting a view's columns reads no rows —
             // it would otherwise sort and buffer the whole of any view with an ORDER BY — and a view with
             // declared parameters describes without values nobody supplied.
-            return new Execution.QueryExecutor(database, describing: true).DescribeQuery(plan);
+            return Execution.QueryExecutor.HandedOut(new Execution.QueryExecutor(database, describing: true).DescribeQuery(plan));
         }
         catch (Exception)
         {

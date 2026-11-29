@@ -81,6 +81,19 @@ public class BinaryGuidStorageAccessTests : TempDatabaseTest
         AssertStoredAsAce(statements);
     }
 
+    // CByte selected into the column by INSERT ... SELECT: the Integer it is, as by INSERT ... VALUES.
+    [Theory]
+    [InlineData("BINARY(4)")]
+    [InlineData("VARBINARY(8)")]
+    [InlineData("LONGBINARY")]
+    [InlineData("GUID")]
+    public void A_cbyte_selected_into_a_binary_or_GUID_column_is_stored_as_ACE_stores_it(string target) =>
+        AssertStoredAsAce(
+        [
+            "CREATE TABLE S (ID LONG, X LONG)", "INSERT INTO S VALUES (1, 1)",
+            $"CREATE TABLE T (ID LONG, V {target})", "INSERT INTO T (ID, V) SELECT ID, CByte(X) FROM S",
+        ]);
+
     // A column's value read into the column: by INSERT ... SELECT, by UPDATE through a join and by ALTER COLUMN.
     public static TheoryData<string, string, string> FromColumn => new()
     {

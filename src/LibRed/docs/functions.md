@@ -64,10 +64,13 @@ The JES surface. Every function in the VBA library is accounted for: it is here,
 - A **Boolean** converts as VARIANT_BOOL, so True is **-1**, not 1: `CInt`/`CLng`/`CSng`/`CDbl`/`CCur` all give
   -1, and `CByte` overflows because a byte cannot hold it — except over a VBA Boolean (the next point), whose
   True `CByte` makes 255.
-- `CByte` keeps a Byte's range but gives an **Integer**: `VarType(CByte(1))` is 2, `TypeName` "Integer", and stored
-  in a binary column it is two bytes, `01 00`. Its result column is still declared a Byte. Negating it or adding
-  two of them gives a Long where ACE keeps an Integer (VarType 3 against 2), as for `CInt`: whole-number arithmetic
-  takes C#'s result types.
+- `CByte` keeps a Byte's range but is an **Integer** to the expression that uses it, as ACE's is: `VarType(CByte(1))`
+  is 2, `TypeName` "Integer", its negation an Integer, and stored in a binary column it is two bytes, `01 00`, where a
+  GUID column refuses it. It stays one through a choice, an aggregate, a derived table and a scalar subquery, and is
+  written by INSERT … SELECT as ACE writes it. A column of it is declared a **Byte**, where
+  ACE's is an Integer — the values agree — and a choice between it and a Byte column is a Byte, where ACE's is a
+  Long. Adding or multiplying two of them gives a Long where ACE keeps an Integer (VarType 3 against 2), as for
+  `CInt`: whole-number arithmetic takes C#'s result types.
 - `CStr` renders a Double at **15 significant digits** and a Single at **7** (the OA/VB convention, not .NET's
   shortest round-trippable form). A comparison's Boolean, `Not`'s, and a Yes/No column's are `"-1"` or `"0"`; the
   VBA Boolean that `IsNull`, `IsEmpty`, `IsError`, `IsMissing`, `IsObject`, `IsNumeric`, `IsDate`, `CBool` and `Like`

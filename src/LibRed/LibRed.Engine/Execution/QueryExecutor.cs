@@ -31,12 +31,18 @@ internal enum ColumnOrigin { Expression, Aggregate, SetOperation }
 /// <param name="Reads">The stored columns a computed value is computed from, as ACE's reader reports a base column
 /// under KeyInfo. A column with a <paramref name="Source"/> reads that column alone, and leaves this null. Otherwise
 /// null where it is not known, which keeps any column of the result from being reported as a key.</param>
+/// <param name="Projected">The select-list item that computes the column, where a projection or a grouping made it and
+/// nothing since has stood it apart (a DISTINCT, a set operation, the side an outer join pads). ACE takes a derived
+/// table's column as that expression, merged into the query around it: a Yes/No column compares it as it compares the
+/// expression written in its place (verified vs ACE, in EXISTS, IN, a count and a join, with an index on the Yes/No
+/// column and without, through a filter, TOP and grouping; a DISTINCT or UNION derived table's are columns).</param>
 internal readonly record struct OutputColumn(
     string? Qualifier, string Name, Type? ClrType = null, bool Currency = false, int? Scale = null,
     int? Precision = null, bool Null = false,
     (LibRed.Catalog.TableDefinition Table, LibRed.Catalog.ColumnDef Column)? Source = null,
     ColumnOrigin Origin = ColumnOrigin.Expression, bool Variant = false,
-    IReadOnlyList<(LibRed.Catalog.TableDefinition Table, LibRed.Catalog.ColumnDef Column)>? Reads = null)
+    IReadOnlyList<(LibRed.Catalog.TableDefinition Table, LibRed.Catalog.ColumnDef Column)>? Reads = null,
+    Expression? Projected = null)
 {
     /// <summary>The output of <paramref name="table"/>'s stored <paramref name="column"/>.</summary>
     public static OutputColumn Of(string? qualifier, LibRed.Catalog.TableDefinition table, LibRed.Catalog.ColumnDef column)
@@ -54,7 +60,7 @@ internal readonly record struct OutputColumn(
         bool numeric = type.Class == NumberClass.Decimal;
         return new(null, name, clrType, type.Class == NumberClass.Currency,
             numeric ? type.Places : null, numeric ? type.Precision : null,
-            expression is LiteralExpression { Value: null }, source);
+            expression is LiteralExpression { Value: null }, source, Projected: expression);
     }
 
     /// <summary>The column <paramref name="reference"/> names, or null when none or more than one does (execution
@@ -143,6 +149,14 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
     private Dictionary<SqlStatement, HoistedInSet?> HoistedInSets => field ??= new(ReferenceEqualityComparer.Instance);
     private Dictionary<SqlStatement, bool> HoistedExists => field ??= new(ReferenceEqualityComparer.Instance);
 
+    // Each subquery as it runs inside the derived tables around it (Merged), decided once: the scope's shape is the
+    // same for every outer row.
+    private Dictionary<SqlStatement, SqlStatement> Merges => field ??= new(ReferenceEqualityComparer.Instance);
+
+    // Whether an IN subquery's Yes/No column is looked up through its index for a written value and for the outer row's
+    // (IScalarSubqueryRunner.LooksUpByIndex), decided once per subquery.
+    private Dictionary<SqlStatement, (bool Written, bool Joined)> IndexLookups => field ??= new(ReferenceEqualityComparer.Instance);
+
     // Subqueries proven to depend on the outer row. Recorded so a correlated subquery pays ONE failed hoist
     // attempt per statement rather than one per row.
     private HashSet<SqlStatement> Correlated => field ??= new(ReferenceEqualityComparer.Instance);
@@ -192,6 +206,14 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
     public ResultSet ExecuteQuery(PlanNode plan, bool returned = false)
     {
         var (columns, rows) = ExecuteOutput(plan, returned);
+        // A Byte leaves the engine as the plain byte its VbaByte holds, from any computed column that can hold one: a
+        // Byte's, a VbaByte's or an untyped one. A stored column holds what storage reads.
+        int[] bytes = [.. Enumerable.Range(0, columns.Count).Where(i => columns[i].Source is null && (columns[i].ClrType is null
+            || columns[i].ClrType == typeof(byte) || columns[i].ClrType == typeof(VbaByte)))];
+        if (bytes.Length > 0)
+            rows = rows.Select(row => Array.Exists(bytes, i => i < row.Length && row[i] is VbaByte)
+                ? Array.ConvertAll(row, v => v is VbaByte b ? b.Value : v) : row);
+        columns = HandedOut(columns);
         return new ResultSet(
             columns.Select(c => c.Name).ToList(),
             rows,
@@ -199,6 +221,13 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
             // Only a caller that asks for the schema pays to build it.
             () => Schema.SchemaRowsets.Describe(columns));
     }
+
+    /// <summary>The columns as a caller outside the engine is told of them: a column of <see cref="VbaByte"/> values
+    /// declares the Byte the <see cref="ResultSet"/> hands each out as.</summary>
+    internal static IReadOnlyList<OutputColumn> HandedOut(IReadOnlyList<OutputColumn> columns) =>
+        columns.Any(c => c.ClrType == typeof(VbaByte))
+            ? [.. columns.Select(c => c.ClrType == typeof(VbaByte) ? c with { ClrType = typeof(byte) } : c)]
+            : columns;
 
     /// <summary>The query's output columns and rows, as <see cref="ExecuteQuery"/> returns them, for a caller in this
     /// engine that reads what the columns already know (a Currency among them) without describing the result.</summary>
@@ -315,10 +344,15 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
 
     /// <summary>The columns a join publishes. Joining something already collapsed — an aggregate, a DISTINCT,
     /// a union — makes the whole join non-updatable, as Access counts updatability, so a stored column reached
-    /// through one no longer stands for a row anybody can write back to.</summary>
-    private static List<OutputColumn> JoinedColumns(IReadOnlyList<OutputColumn> left, IReadOnlyList<OutputColumn> right)
+    /// through one no longer stands for a row anybody can write back to. A side the join's <paramref name="kind"/> pads
+    /// with Nulls is no select list's items (<see cref="OutputColumn.Projected"/>): there LibRed gives SQL's Null where
+    /// ACE keeps a derived table's constant (src/LibRed/README.md).</summary>
+    private static List<OutputColumn> JoinedColumns(IReadOnlyList<OutputColumn> left, IReadOnlyList<OutputColumn> right, JoinKind kind)
     {
-        var columns = left.Concat(right).ToList();
+        static IEnumerable<OutputColumn> Padded(IEnumerable<OutputColumn> side, bool padded) =>
+            padded ? side.Select(c => c with { Projected = null }) : side;
+        var columns = Padded(left, kind is JoinKind.Right or JoinKind.Full)
+            .Concat(Padded(right, kind is JoinKind.Left or JoinKind.Full or JoinKind.OuterApply)).ToList();
         if (columns.TrueForAll(c => c.Origin == ColumnOrigin.Expression)) return columns;
 
         return columns
@@ -348,12 +382,55 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
 
     object? IScalarSubqueryRunner.ExecuteScalar(SqlStatement query, EvalScope outerScope)
     {
+        query = Merged(query, outerScope);
         object? value = ScalarValue(query, outerScope);
         // A scalar subquery writes a Variant out as text (verified vs ACE: one added to itself concatenates).
         return value is not null && ScalarSubqueryColumn(query) is { Variant: true }
             ? ExpressionEvaluator.ConcatText(value)
             : value;
     }
+
+    /// <summary><paramref name="query"/> as ACE runs it inside the derived tables around it, which it merges: a column of
+    /// one that projects a written value — reading no column and no aggregate — is that value in the subquery's WHERE and
+    /// HAVING, no value of the outer row (<see cref="OutputColumn.Projected"/>; verified vs ACE: with an index on Y,
+    /// <c>EXISTS (… WHERE SI.Y = D.L AND SI.ID &gt; 0)</c> over <c>1 AS L</c> finds the True row as <c>SI.Y = 1</c>
+    /// does, and so does <c>L + 0</c>; unqualified and in a HAVING alike). Every reading of the subquery — hoisted,
+    /// decorrelated or row by row — starts from this.</summary>
+    private SqlStatement Merged(SqlStatement query, EvalScope outerScope)
+    {
+        if (Merges.TryGetValue(query, out SqlStatement? merged))
+            return merged;
+        if (query is not SelectStatement select || select.Where is null && select.Having is null)
+            return Merges[query] = query;
+        PlanNode? body = null;
+        bool changed = false;
+        Expression? where = select.Where is { } w ? Replaced(w, Outer) : null, having = select.Having is { } h ? Replaced(h, Outer) : null;
+        return Merges[query] = changed ? select with { Where = where, Having = having } : query;
+
+        // An enclosing column, qualified as the enclosing query names it, and a written value where it projects one.
+        Expression? Outer(ColumnReference reference)
+        {
+            Expression? merged = OutputColumn.Find(outerScope.AllColumns(), reference, _database.Catalog.Names) is { } column
+                // A name the subquery's own FROM has is its own column.
+                && Planning.IndexSelection.ResolveColumn(reference, body ??= QueryPlanner.PlanStatement(query, _database), _database) is null
+                    ? column.Projected is { } projected && Planning.IndexSelection.IsWritten(projected) ? projected
+                        : reference.Table is null && column.Qualifier is { } qualifier ? reference with { Table = qualifier } : null
+                    : null;
+            changed |= merged is not null;
+            return merged;
+        }
+    }
+
+    /// <summary><paramref name="e"/> with each column it names replaced by what <paramref name="by"/> gives for it, where
+    /// that is not null.</summary>
+    private static Expression Replaced(Expression e, Func<ColumnReference, Expression?> by) =>
+        JoinPredicateHoisting.Substitute(e, x => x is ColumnReference reference ? by(reference) : null);
+
+    /// <summary><paramref name="item"/> as ACE takes it, the derived tables it reads merged: each column it names that a
+    /// select list computes (<see cref="OutputColumn.Projected"/>) as that item (verified vs ACE: <c>E.L + 0</c> over
+    /// <c>1 AS L</c> is looked up as the written <c>1 + 0</c>).</summary>
+    private Expression Composed(Expression item, IReadOnlyList<OutputColumn> columns) =>
+        Replaced(item, reference => OutputColumn.Find(columns, reference, _database.Catalog.Names)?.Projected);
 
     private object? ScalarValue(SqlStatement query, EvalScope outerScope)
     {
@@ -404,6 +481,7 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
 
     bool IScalarSubqueryRunner.ExecuteExists(SqlStatement query, EvalScope outerScope, bool negated)
     {
+        query = Merged(query, outerScope);
         // An EXISTS that doesn't depend on the outer row at all has one answer for the whole statement.
         if (HoistedExists.TryGetValue(query, out bool hoisted))
             return hoisted;
@@ -441,7 +519,7 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
 
         bool ExistsOf(EvalScope? scope)
         {
-            var (_, r) = Execute(SubqueryPlan(query, outerScope, lookup: !negated), scope);
+            var (_, r) = Execute(SubqueryPlan(query, outerScope, lookup: !negated && SubqueryCorrelation.IsLookup(query)), scope);
             return r.Any();
         }
     }
@@ -604,6 +682,7 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
     (bool Found, bool HasNull)? IScalarSubqueryRunner.ExecuteInSubquery(
         SqlStatement query, Expression value, object? evaluated, EvalScope outerScope)
     {
+        query = Merged(query, outerScope);
         // An uncorrelated IN needs nothing from here: ExecuteColumn hoists it, so the body already runs once and
         // the caller's loop walks a cached list. TryBuildForIn declines it too (there are no correlation keys).
         if (!InSemiJoins.TryGetValue(query, out ExistsSemiJoin? semi))
@@ -622,10 +701,27 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
     }
 
     (bool Found, bool HasNull)? IScalarSubqueryRunner.LookupHoistedIn(SqlStatement query, object value) =>
-        HoistedInSets.TryGetValue(query, out HoistedInSet? set) ? set?.Lookup(value) : null;
+        HoistedInSets.TryGetValue(Merges.GetValueOrDefault(query, query), out HoistedInSet? set) ? set?.Lookup(value) : null;
+
+    // A SELECT of one table or derived table, DISTINCT or not, is a lookup; one with TOP or a join is not, and a grouped
+    // one is for a written value only (verified vs ACE: 1 and T.V * 1 IN (SELECT DISTINCT Y …) and (SELECT Q.Y FROM
+    // (SELECT Y …) AS Q) hold True, IN (SELECT TOP 2 Y …) and a joined body neither, (SELECT Y … GROUP BY Y) only 1).
+    bool IScalarSubqueryRunner.LooksUpByIndex(SqlStatement query, bool joined)
+    {
+        if (!IndexLookups.TryGetValue(query, out (bool Written, bool Joined) reads))
+            IndexLookups[query] = reads = query is SelectStatement
+            {
+                Projection: [{ Value: ColumnReference column }], From: NamedTable or SubqueryTable, Top: null, DistinctRow: false,
+            } select && QueryPlanner.PlanStatement(query, _database) is var plan
+                ? (Planning.IndexSelection.LooksUpByIndex(plan, column, select.Where, joined: false, _database),
+                    select.GroupBy.Count == 0 && Planning.IndexSelection.LooksUpByIndex(plan, column, select.Where, joined: true, _database))
+                : (false, false);
+        return joined ? reads.Joined : reads.Written;
+    }
 
     IEnumerable<object?> IScalarSubqueryRunner.ExecuteColumn(SqlStatement query, EvalScope outerScope)
     {
+        query = Merged(query, outerScope);
         if (HoistedColumn.TryGetValue(query, out List<object?>? hoisted))
             return hoisted;
 
@@ -1106,8 +1202,9 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
                 {
                     var (columns, rows) = Execute(distinct.Input, outer);
                     // A distinct row stands for however many rows shared it, so its columns are no longer single
-                    // stored values that could be written back — the same standing an aggregate's have.
-                    return (columns.Select(c => c with { Origin = ColumnOrigin.Aggregate }).ToList(), Distinct(rows));
+                    // stored values that could be written back — the same standing an aggregate's have — nor the
+                    // select-list items that computed them (OutputColumn.Projected).
+                    return (columns.Select(c => c with { Origin = ColumnOrigin.Aggregate, Projected = null }).ToList(), Distinct(rows));
                 }
 
             case DistinctRowNode distinctRow:
@@ -1160,9 +1257,10 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
     private static OutputColumn SetOperationColumn(OutputColumn left, OutputColumn right)
     {
         // Whatever the arms hold, the combined column is no longer any one stored column, so it carries no
-        // source: a caller describing the query sees a computed column, which is what it is.
+        // source: a caller describing the query sees a computed column, which is what it is. Nor is it either arm's
+        // select-list item (OutputColumn.Projected).
         if (right.Null)
-            return left with { Source = null, Reads = null, Origin = ColumnOrigin.SetOperation, Variant = false };
+            return left with { Source = null, Reads = null, Origin = ColumnOrigin.SetOperation, Variant = false, Projected = null };
         if (left.Null)
             return left with
             {
@@ -1175,6 +1273,7 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
                 Reads = null,
                 Origin = ColumnOrigin.SetOperation,
                 Variant = false,
+                Projected = null,
             };
 
         // A Decimal column is Currency unless one side is a Decimal of its own, and keeps a scale both sides share.
@@ -1183,6 +1282,7 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
         Type? type = left.ClrType is not { } l || right.ClrType is not { } r ? null
             : l == r ? l
             : l == typeof(Guid) || r == typeof(Guid) || l == typeof(byte[]) || r == typeof(byte[]) ? typeof(byte[])
+            : AreBytes(l, r) ? typeof(byte)
             : CommonNumericType(AsInteger(l), AsInteger(r), currency: !leftDecimal && !rightDecimal) ?? typeof(string);
         bool isDecimal = type == typeof(decimal);
         OutputColumn? scaled = !isDecimal ? null
@@ -1200,11 +1300,19 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
             Reads = null,
             Origin = ColumnOrigin.SetOperation,
             Variant = false,
+            Projected = null,
         };
     }
 
-    /// <summary>A Boolean as the Integer (-1 or 0) it counts as beside a number; any other type as it is.</summary>
-    private static Type AsInteger(Type type) => type == typeof(bool) ? typeof(short) : type;
+    /// <summary>A Boolean as the Integer (-1 or 0) it counts as beside a number, and a <see cref="VbaByte"/> as the
+    /// Integer it is to ACE as an operand (<see cref="VbaBoolean.Plain"/>); any other type as it is.</summary>
+    [return: System.Diagnostics.CodeAnalysis.NotNullIfNotNull(nameof(type))]
+    private static Type? AsInteger(Type? type) => type == typeof(bool) ? typeof(short) : VbaByte.AsOperand(type);
+
+    /// <summary>Whether two different types are a Byte and a <see cref="VbaByte"/>, which together are the Byte both
+    /// hold rather than the Integer a VbaByte is beside anything else.</summary>
+    private static bool AreBytes(Type left, Type right) =>
+        left == typeof(byte) && right == typeof(VbaByte) || left == typeof(VbaByte) && right == typeof(byte);
 
     /// <summary>The rows with each value converted to its output column's type, where the query's own column had
     /// another — or held Variants, whose values are still their own types until written out.</summary>
@@ -1356,6 +1464,7 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
                     {
                         Origin = referenced?.Origin ?? ColumnOrigin.Expression, Variant = variant,
                         Reads = referenced is { } passed ? passed.Reads : ReadsOf(item.Value, columns),
+                        Projected = Composed(item.Value, columns),
                     });
                 // The existing pass-through instruction also covers a resolved column whose two
                 // conversions are identities. Numeric result classes keep their precision/coercion path.
@@ -1531,13 +1640,9 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
             ? Variance.Mixed : Variance.None;
     }
 
-    /// <summary>The type an expression counts as where it is an operand: a Variant or a Mixed value as a Double, and a
-    /// computed Byte — CByte, and Max or Min over it — as the Integer it holds, as ACE's does (verified vs ACE: -CByte(7)
-    /// is an Integer, where a Byte column negates to a Long).</summary>
+    /// <summary>The type an expression counts as where it is an operand: a Variant or a Mixed value as a Double.</summary>
     private Type? OperandType(Expression expression, IReadOnlyList<OutputColumn> columns) =>
-        VarianceOf(expression, columns) != Variance.None ? typeof(double)
-        : DeclaredType(expression, columns) is var declared && declared == typeof(byte) && expression is not ColumnReference
-            ? typeof(short) : declared;
+        VarianceOf(expression, columns) != Variance.None ? typeof(double) : DeclaredType(expression, columns);
 
     /// <summary>Whether <paramref name="expression"/> is text that is neither a Variant nor a Mixed value.</summary>
     private bool IsPlainText(Expression expression, IReadOnlyList<OutputColumn> columns) =>
@@ -1559,9 +1664,7 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
     /// nothing, so nothing is converted. Neither is anything else, but for Long arithmetic and DateDiff, which past a Long
     /// are a Double (ExpressionFunctions.Arithmetic and DateDiff) that their Long column cannot hold: storing it there is
     /// the overflow (verified vs ACE: <c>SELECT [Qty]*1000000000</c> over 7 fails, where <c>([Qty]*1000000000) &amp; ''</c>
-    /// is 7000000000, and <c>SELECT DateDiff('s', #1970-01-01#, #0101-01-01#)</c> fails the same way). And
-    /// anything computed that declares a Byte — CByte, whose value is an Integer as ACE's is, and Max or Min over it —
-    /// since its column is declared a Byte, the type the cast CByte stands for asks for.
+    /// is 7000000000, and <c>SELECT DateDiff('s', #1970-01-01#, #0101-01-01#)</c> fails the same way).
     /// </summary>
     private (Type? ConvertTo, bool Variant) ItemConversion(Expression expression, IReadOnlyList<OutputColumn> columns) =>
         VarianceOf(expression, columns) == Variance.Variant
@@ -1571,7 +1674,6 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
                     && DeclaredType(expression, columns) == typeof(int)
                     && ExpressionEvaluator.NumberTypeOf(expression, columns, _database.Catalog.Names, e => DeclaredType(e, columns)).Class == NumberClass.Whole
                 || expression is FunctionCall call && TextFold.Fold(call.Name.TrimEnd('$'), TextFold.Letters.None, out _) is "DATEDIFF"
-                || DeclaredType(expression, columns) == typeof(byte) && OperandType(expression, columns) == typeof(short)
                 ? DeclaredType(expression, columns) : null, false);
 
     /// <summary>Which of <paramref name="keys"/> compare as text: a Variant or a Mixed value sorts, groups and takes
@@ -1645,6 +1747,11 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
                 {
                     result = typeof(DateTime);
                     currency = false;
+                    continue;
+                }
+                if (AreBytes(result, branchType))
+                {
+                    result = typeof(byte);
                     continue;
                 }
                 result = AsInteger(result);
@@ -1748,7 +1855,7 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
         return name switch
         {
             "CBOOL" or "ISDATE" => typeof(bool),
-            "CBYTE" => typeof(byte),
+            "CBYTE" => typeof(VbaByte),
             "CINT" => typeof(short),
             "CLNG" => typeof(int),
             "CLNGLNG" => typeof(long),
@@ -1794,18 +1901,19 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
     /// Single or Int64 as it is, a narrower integer or a Boolean as a Long Integer, text as a Double, and a date as
     /// <paramref name="whenDate"/>. (Abs of the smallest Long Integer is the one value past a Long, and a Double.)</summary>
     private static Type? KeptNumberType(Type? operand, Type whenDate) =>
-        operand == typeof(decimal) || operand == typeof(double) || operand == typeof(float) || operand == typeof(long)
-            ? operand
-        : operand == typeof(int) || operand == typeof(short) || operand == typeof(byte) || operand == typeof(bool)
+        AsInteger(operand) is var kept && (kept == typeof(decimal) || kept == typeof(double) || kept == typeof(float) || kept == typeof(long))
+            ? kept
+        : kept == typeof(int) || kept == typeof(short) || kept == typeof(byte)
             ? typeof(int)
-        : operand == typeof(DateTime) ? whenDate
-        : operand == typeof(string) || operand == typeof(char) ? typeof(double)
+        : kept == typeof(DateTime) ? whenDate
+        : kept == typeof(string) || kept == typeof(char) ? typeof(double)
         : null;
 
     private static Type? DeclaredBinaryType(BinaryOperator op, Type? left, Type? right)
     {
         if (left is null || right is null)
             return null;
+        (left, right) = (AsInteger(left), AsInteger(right));
 
         // '+' concatenates only two texts (a GUID or binary value counts as text). Otherwise an arithmetic
         // operator reads text as a Double. Keep in lock-step with ExpressionEvaluator.Add and NumericOperand.
@@ -1858,6 +1966,7 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
     {
         if (operand is null)
             return null;
+        operand = AsInteger(operand);
         if (op == UnaryOperator.BitNot)
             return IsSixteenBits(operand) ? typeof(short) : IsInt64(operand) ? typeof(long) : typeof(int);
         if (operand == typeof(string))
@@ -1924,7 +2033,7 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
         // Execute resolves columns eagerly and rows lazily, so for almost every node this reads nothing at all.
         var probeScope = new EvalScope(leftColumns, new object?[leftColumns.Count], outer);
         var (rightColumns, _) = Execute(apply.Right, probeScope);
-        var columns = JoinedColumns(leftColumns, rightColumns);
+        var columns = JoinedColumns(leftColumns, rightColumns, apply.Kind);
 
         IEnumerable<object?[]> Rows()
         {
@@ -2026,7 +2135,7 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
 
         var (rightColumns, rightRowsEnum) = Execute(join.Right, outer);
 
-        var shape = new JoinShape(JoinedColumns(leftColumns, rightColumns), leftColumns.Count, join.Keep);
+        var shape = new JoinShape(JoinedColumns(leftColumns, rightColumns, join.Kind), leftColumns.Count, join.Keep);
         IReadOnlyList<OutputColumn> columns = shape.Columns;
         List<object?[]>? rightRows = null; // read at the first left row, then re-iterated per left row
         if (on is null && join.Kind != JoinKind.Cross)
@@ -2065,7 +2174,7 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
                         values[invariant] = leftEval.Evaluate(invariant);
                     }
 
-                    rowOn = JoinPredicateHoisting.Substitute(on, values);
+                    rowOn = JoinPredicateHoisting.Substitute(on, e => values.TryGetValue(e, out object? value) ? new LiteralExpression(value) : null);
                 }
 
                 bool matched = false;
@@ -2100,7 +2209,7 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
     {
         var (leftColumns, leftRows) = Execute(join.Left, outer);
         var (rightColumns, rightRowsEnum) = Execute(join.Right, outer);
-        var shape = new JoinShape(JoinedColumns(leftColumns, rightColumns), leftColumns.Count, join.Keep);
+        var shape = new JoinShape(JoinedColumns(leftColumns, rightColumns, join.Kind), leftColumns.Count, join.Keep);
         IReadOnlyList<OutputColumn> joinColumns = shape.Columns;
         Expression on = join.On;
 

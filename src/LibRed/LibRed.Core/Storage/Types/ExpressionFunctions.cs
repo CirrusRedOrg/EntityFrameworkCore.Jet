@@ -78,7 +78,7 @@ internal abstract partial class ExpressionFunctions<TExpression>
             "CBOOL" => Convert1(f, v => VbaBoolean.Of(VbaBool(v))),
             // A Byte's range, an Integer's type (verified vs ACE: VarType(CByte(1)) is 2, and CByte(1) stores 01 00 in a
             // binary column and is a type mismatch in a GUID one).
-            "CBYTE" => Convert1(f, v => (short)AsByte(v)),
+            "CBYTE" => Convert1(f, v => VbaByte.Of(AsByte(v))),
             "CINT" => Convert1(f, v => (short)AsInteger(v)),
             "CLNG" => Convert1(f, v => AsLong(v)),
             // CLngLng is VBA's LongLong conversion, which the Jet Expression Service does not have (verified: ACE
@@ -2125,7 +2125,7 @@ internal abstract partial class ExpressionFunctions<TExpression>
     {
         VbaEmpty => "",
         VbaBoolean b => b.Value ? "True" : "False",
-        _ => VbaText.Of(v),
+        _ => VbaText.Of(VbaBoolean.Plain(v)!),
     };
 
     /// <summary>A value as a function taking a String reads it (verified vs ACE: Asc, AscW, AscB, Val, Replace,
@@ -2139,7 +2139,7 @@ internal abstract partial class ExpressionFunctions<TExpression>
         (Compared(left, right), Compared(right, left));
 
     private static object Compared(object side, object other) =>
-        side is VbaBoolean b ? other is string or char ? StringArgument(b) : b.Value : side;
+        side is VbaBoolean b ? other is string or char ? StringArgument(b) : b.Value : VbaBoolean.Plain(side)!;
 
     protected static readonly DateTime OaEpoch = new(1899, 12, 30);
 
@@ -2257,5 +2257,5 @@ internal abstract partial class ExpressionFunctions<TExpression>
     // a boolean predicate (e.g. IS NOT NULL) must compare equal to that stored value. The comparison
     // coercions (Dec/Dbl) use Jet's convention (false = 0, true = -1) so a bool matches the numeric value
     // it is stored as.
-    internal static bool IsNumeric(object v) => VbaBoolean.Plain(v) is bool || JetTypeCodec.IsNumber(v);
+    internal static bool IsNumeric(object v) => VbaBoolean.Plain(v) is var plain && (plain is bool || JetTypeCodec.IsNumber(plain));
 }

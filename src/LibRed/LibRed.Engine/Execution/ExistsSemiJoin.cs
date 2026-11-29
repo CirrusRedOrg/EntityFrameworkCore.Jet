@@ -118,7 +118,7 @@ internal sealed class ExistsSemiJoin
         if (subquery.Offset is not null
             || !TopCannotChangeExistence(subquery)
             || !EmptyInputMeansNoRows(subquery)
-            || SubqueryCorrelation.TrySplit(subquery, outerColumns, outerAliases, database, lookup: true) is not { } split)
+            || SubqueryCorrelation.TrySplit(subquery, outerColumns, outerAliases, database, lookup: SubqueryCorrelation.IsLookup(subquery)) is not { } split)
         {
             return null;
         }

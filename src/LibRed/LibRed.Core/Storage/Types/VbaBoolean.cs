@@ -20,6 +20,12 @@ internal sealed class VbaBoolean
 
     public static VbaBoolean Of(bool value) => value ? True : False;
 
-    /// <summary>The value with a VBA Boolean taken as the plain Boolean it is.</summary>
-    public static object? Plain(object? value) => value is VbaBoolean b ? b.Value : value;
+    /// <summary>The value as an operator or function takes it: a VBA Boolean as the plain Boolean it is, and a
+    /// <see cref="VbaByte"/> as the Integer CByte gives to ACE.</summary>
+    public static object? Plain(object? value) => value switch
+    {
+        VbaBoolean b => b.Value,
+        VbaByte b => (short)b.Value,
+        _ => value,
+    };
 }

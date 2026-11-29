@@ -517,6 +517,8 @@ public static class JetTypeCodec
     /// vs ACE: True stores what <c>CInt(True)</c> stores — 255 in a BYTE, -1 in a number, "-1" in text, 1899-12-29 in a
     /// date). A Yes/No column's own value lives in the null bitmap and is read by
     /// <see cref="LibRed.Storage.RowCodec.IsTruthy"/> before it gets here.</item>
+    /// <item>A <see cref="VbaByte"/> is the Integer it is to ACE (verified vs ACE: <c>CByte(1)</c> stores <c>01 00</c> in a
+    /// binary column and a GUID column refuses it).</item>
     /// <item>For a number column, text is the number VBA reads (<see cref="VbaText.TextAsNumber"/>; verified vs ACE, on
     /// INSERT and ALTER COLUMN alike: '$5', '(5)', '5-', '1,000', '&amp;H10' and '1d2' store as numbers, in the regional
     /// separators and currency symbol) — exactly, for a Currency, Decimal or Large Number column, where a Decimal holds it
@@ -528,6 +530,7 @@ public static class JetTypeCodec
     /// </remarks>
     internal static object NumberFromText(JetDataType type, object value)
     {
+        value = VbaBoolean.Plain(value)!;
         if (value is bool boolean)
             value = (short)(boolean ? -1 : 0);
         if (type is not (JetDataType.Byte or JetDataType.Int16 or JetDataType.Int32 or JetDataType.Int64
@@ -683,7 +686,7 @@ public static class JetTypeCodec
     {
         byte[] bytes => bytes,
         string text => Encoding.Unicode.GetBytes(text),
-        bool => AsBinary(NumberFromText(JetDataType.Binary, value), currency: false),
+        bool or VbaByte => AsBinary(NumberFromText(JetDataType.Binary, value), currency: false),
         short number => BitConverter.GetBytes(number),
         int number => BitConverter.GetBytes(number),
         byte number => BitConverter.GetBytes((int)number),

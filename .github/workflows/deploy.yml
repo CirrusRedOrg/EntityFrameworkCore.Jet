@@ -1,0 +1,83 @@
+name: Website
+
+# Builds the documentation site (Astro Starlight) and the LibRed playground (Blazor WebAssembly over LibRed.Ado
+# from master), and publishes both into the gh-pages branch at https://cirrusredorg.github.io/EntityFrameworkCore.Jet/.
+#
+# gh-pages also serves the ACE installers CI downloads (AccessDatabaseEngine_*.exe at the root). The deploy step
+# keeps existing files (keep_files), so those stay where they are.
+
+on:
+  push:
+    branches: [website]
+  workflow_dispatch:
+  # Rebuild weekly so the playground picks up LibRed changes on master without a site change.
+  schedule:
+    - cron: '0 3 * * 1'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: website
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the site
+        uses: actions/checkout@v5
+        with:
+          ref: website
+          path: site
+          # lastUpdated dates come from git history.
+          fetch-depth: 0
+
+      - name: Check out LibRed (master)
+        uses: actions/checkout@v5
+        with:
+          ref: master
+          path: engine
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: engine/global.json
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Publish the playground
+        run: >
+          dotnet publish site/playground/Playground.csproj
+          -c Release
+          -p:LibRedSource=${{ github.workspace }}/engine
+          -o ${{ runner.temp }}/playground
+
+      - name: Put the playground under /play/
+        run: |
+          mkdir -p site/public/play
+          cp -r ${{ runner.temp }}/playground/wwwroot/. site/public/play/
+
+      - name: Build the site
+        working-directory: site
+        run: |
+          npm ci
+          npm run build
+
+      - name: Publish to gh-pages
+        if: github.repository == 'CirrusRedOrg/EntityFrameworkCore.Jet'
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_branch: gh-pages
+          publish_dir: site/dist
+          keep_files: true
+          commit_message: 'Website: ${{ github.sha }}'
+
+      - name: Keep the built site
+        if: github.repository != 'CirrusRedOrg/EntityFrameworkCore.Jet'
+        uses: actions/upload-artifact@v6
+        with:
+          name: site
+          path: site/dist

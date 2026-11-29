@@ -1,0 +1,6 @@
+<Project>
+  <!-- The playground pins its own package versions; this stops the main repository's central versions applying. -->
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+</Project>

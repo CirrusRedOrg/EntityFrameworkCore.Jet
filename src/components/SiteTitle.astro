@@ -1,0 +1,26 @@
+---
+// Replaces Starlight's SiteTitle: the CirrusRed mark, with "Red" in the brand colour.
+import mark from '../assets/cirrusred-mark.svg';
+const { siteTitleHref } = Astro.locals.starlightRoute;
+---
+
+<a href={siteTitleHref} class="site-title" aria-label="CirrusRed home">
+  <img src={mark.src} width="30" height="30" alt="" />
+  <span translate="no">Cirrus<span class="red">Red</span></span>
+</a>
+
+<style>
+  .site-title {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    text-decoration: none;
+    white-space: nowrap;
+    color: var(--sl-color-white);
+    font: 600 1.4rem/1 var(--cr-font-heading);
+    letter-spacing: -0.04em;
+  }
+  .red {
+    color: var(--cr-red);
+  }
+</style>

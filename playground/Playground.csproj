@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly">
+
+  <!--
+    The LibRed SQL playground: LibRed.Ado running in the browser over Blazor WebAssembly.
+    LibRedSource points at a checkout of the main repository (master). CI checks it out beside this branch as
+    ../engine; locally, pass -p:LibRedSource=<your checkout>.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <OverrideHtmlAssetPlaceholders>true</OverrideHtmlAssetPlaceholders>
+    <StaticWebAssetSpaFallbackEnabled>true</StaticWebAssetSpaFallbackEnabled>
+    <LibRedSource Condition="'$(LibRedSource)' == ''">$(MSBuildThisFileDirectory)..\..\engine</LibRedSource>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="11.0.0" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.Gateway" Version="11.0.0" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="$(LibRedSource)\src\LibRed\LibRed.Ado\LibRed.Ado.csproj" />
+  </ItemGroup>
+
+  <!-- The sample database is the one LibRed's own tests use. Copied, never linked, so the fixture is never opened. -->
+  <Target Name="CopyNorthwind" BeforeTargets="ResolveStaticWebAssetsInputs">
+    <Copy SourceFiles="$(LibRedSource)\test\JetProviderExceptionTests\Northwind.accdb"
+          DestinationFiles="$(MSBuildThisFileDirectory)wwwroot\Northwind.accdb"
+          SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

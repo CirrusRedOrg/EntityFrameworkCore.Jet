@@ -1,0 +1,5 @@
+{
+  "repo": "https://github.com/CirrusRedOrg/EntityFrameworkCore.Jet",
+  "jetStable": "10.0.1",
+  "preview": "11.0.0-beta.1"
+}

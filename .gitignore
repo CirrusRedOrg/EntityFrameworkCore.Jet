@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.astro/
+# The playground's published output is copied in by the build.
+public/play/
+playground/bin/
+playground/obj/
+playground/wwwroot/Northwind.accdb

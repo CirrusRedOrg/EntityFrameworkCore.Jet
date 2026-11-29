@@ -1,0 +1,114 @@
+---
+title: LibRed
+description: A fully managed engine for Microsoft Access databases. Any OS, no driver, through EF Core, ADO.NET or linq2db.
+template: splash
+sidebar:
+  order: 1
+  label: Overview
+# A hero in the frontmatter suppresses Starlight's page title; the page draws its own hero below.
+hero:
+  title: LibRed
+---
+
+import site from '../../../data/site.json';
+
+<div class="lp libred not-content">
+
+<section class="hero">
+  <div>
+    <div class="eyebrow">LibRed / the managed engine</div>
+    <h1>Access files.<br /><em>Without borders.</em></h1>
+    <p class="lede">A new engine for a familiar format. LibRed reads, writes and creates .mdb and .accdb files directly, in managed .NET, on Windows, Linux and macOS.</p>
+    <div class="actions">
+      <a class="button" href="features/">Explore the features <span aria-hidden="true">→</span></a>
+      <a class="button secondary" href="../sql/">SQL reference <span aria-hidden="true">→</span></a>
+    </div>
+    <p class="note">{site.preview} PREVIEW &nbsp;/&nbsp; NO ACE DRIVER &nbsp;/&nbsp; ONE WRITER AT A TIME</p>
+  </div>
+
+  <div class="visual" role="img" aria-label="Your application uses EF Core, linq2db or ADO.NET, which go through LibRed.Ado, the LibRed engine and LibRed's file-format core to read and write Access files directly, without Microsoft ACE.">
+    <div class="visual-top"><span>MANAGED. ALL THE WAY DOWN.</span><span>LIBRED /</span></div>
+    <div class="visual-grid">
+      <div class="node">Your .NET application</div>
+      <div class="arrow" aria-hidden="true">↓</div>
+      <div class="node managed">EF Core · linq2db · ADO.NET<small>LIBRED.ADO</small></div>
+      <div class="arrow" aria-hidden="true">↓</div>
+      <div class="node managed">LibRed.Engine<small>SQL PARSER · PLANNER · EXECUTOR</small></div>
+      <div class="arrow" aria-hidden="true">↓</div>
+      <div class="node managed">LibRed.Core<small>PAGES · ROWS · INDEXES · CATALOG</small></div>
+      <div class="arrow" aria-hidden="true">↓</div>
+      <div class="db">.mdb &nbsp; .accdb<small>DIRECT FILE ACCESS</small></div>
+    </div>
+    <div class="visual-bottom"><span>NO ODBC. NO OLE DB. NO COM.</span><span>.NET /</span></div>
+  </div>
+</section>
+
+<div class="ribbon">
+  <div><strong>Managed .NET</strong><span>No installed Access engine</span></div>
+  <div><strong>Cross-platform</strong><span>Including ARM64</span></div>
+  <div><strong>Two SQL modes</strong><span>Extended and Compatible</span></div>
+  <div><strong>In your browser</strong><span>The same engine, in WebAssembly</span></div>
+</div>
+
+<section class="section">
+  <div class="section-head">
+    <div>
+      <div class="eyebrow">More than a file reader</div>
+      <h2>From bytes on disk<br />to queries in your app.</h2>
+    </div>
+    <p>Use the EF Core provider, the ADO.NET provider or linq2db. Each layer builds on the one below.</p>
+  </div>
+  <div class="rows">
+    <div class="row"><span>01</span><h3>Read, write, create.</h3><p>Every page type, the Access column types, full index maintenance, schema changes, encryption, and new databases built from nothing, which Access opens cleanly.</p></div>
+    <div class="row"><span>02</span><h3>Query beyond Jet.</h3><p>Access SQL and the VBA functions, plus window functions, <code>FULL OUTER JOIN</code>, <code>APPLY</code>, <code>CASE</code> and <code>OFFSET</code>/<code>FETCH</code>.</p></div>
+    <div class="row"><span>03</span><h3>Bring your DbContext.</h3><p>The EF Core provider shares Jet's query translation and migrations, and runs on LibRed's ADO.NET layer. No Windows-only package anywhere.</p></div>
+    <div class="row"><span>04</span><h3>Or skip EF Core.</h3><p><code>LibRed.Ado</code> is a complete ADO.NET provider. linq2db 6.6 and its LINQPad driver use it for Access on every OS.</p></div>
+  </div>
+  <div class="actions"><a class="text-link" href="efcore/">EF Core provider <span aria-hidden="true">→</span></a><a class="text-link" href="ado-net/">ADO.NET provider <span aria-hidden="true">→</span></a><a class="text-link" href="linq2db/">linq2db and LINQPad <span aria-hidden="true">→</span></a></div>
+</section>
+
+<section class="band">
+  <div class="split">
+    <div>
+      <div class="eyebrow">Choose your SQL</div>
+      <h2>Familiar when needed.<br />Extended by default.</h2>
+      <p><strong>Extended</strong> is the default: LibRed's own SQL generator, free of Jet's limits. <strong>Compatible</strong> generates the Jet SQL EntityFrameworkCore.Jet does, for queries that also have to run against ACE. The mode only changes what EF Core generates; the engine accepts both.</p>
+      <div class="actions"><a class="text-link" href="efcore/#sql-modes">About the SQL modes <span aria-hidden="true">→</span></a></div>
+    </div>
+    <div class="code">
+      <div class="label">LIBRED / EF CORE · C#</div>
+      <pre>{`// dotnet add package EntityFrameworkCore.LibRed --prerelease
+using Microsoft.EntityFrameworkCore;
+using EntityFrameworkCore.LibRed.Infrastructure;
+
+// Extended SQL is the default
+optionsBuilder.UseLibRed("Data Source=Blogging.accdb");
+
+// Or generate Jet-compatible SQL
+optionsBuilder.UseLibRed(
+    "Data Source=Blogging.accdb",
+    LibRedSqlMode.Compatible);`}</pre>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="eyebrow">Understand the trade-offs</div>
+  <div class="steps">
+    <article class="step"><small>01 / STATUS</small><h3>Try your workload.</h3><p>LibRed is in preview. Its EF Core specification suites run both SQL modes on five platforms, with failures still being worked through. Check your own queries and file features.</p></article>
+    <article class="step"><small>02 / CONCURRENCY</small><h3>Plan for one writer.</h3><p>There's no Access lock file and no cross-process locking. Don't run two writers on one file, or write alongside Access.</p></article>
+    <article class="step"><small>03 / SCOPE</small><h3>An engine, not Access.</h3><p>Forms, reports, macros and VBA modules are Access the application, not the engine. Extended SQL won't run on ACE.</p></article>
+  </div>
+  <div class="actions"><a class="text-link" href="concurrency/">Concurrency <span aria-hidden="true">→</span></a><a class="text-link" href="differences-from-ace/">Differences from ACE <span aria-hidden="true">→</span></a></div>
+</section>
+
+<section class="cta">
+  <div>
+    <div class="eyebrow">Try it now</div>
+    <h2>Run SQL on Northwind, in your browser.</h2>
+    <p>The same LibRed.Ado package, compiled to WebAssembly. Nothing is sent to a server.</p>
+  </div>
+  <div class="actions"><a class="button" href="../play/">Open the playground <span aria-hidden="true">→</span></a><a class="button secondary" href={`${site.repo}/tree/master/src/LibRed`}>LibRed on GitHub <span aria-hidden="true">→</span></a></div>
+</section>
+
+</div>

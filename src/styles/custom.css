@@ -1,0 +1,118 @@
+/*
+  The CirrusRed theme over Starlight: paper and ink, Space Grotesk headings, DM Sans body, mono labels.
+  Red is the Jet / site accent; LibRed's pages switch the accent to green (see the bottom of this file).
+*/
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap');
+
+:root {
+  --cr-font-heading: 'Space Grotesk', system-ui, sans-serif;
+  --sl-font: 'DM Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --sl-font-mono: Consolas, 'Liberation Mono', ui-monospace, monospace;
+
+  --cr-red: #e5626d;
+  --cr-green: #7fbf9c;
+
+  /* Dark theme (Starlight's default). */
+  --sl-color-accent-low: #3b1519;
+  --sl-color-accent: #e5626d;
+  --sl-color-accent-high: #f6c9cd;
+  --sl-color-white: #eef1ea;
+  --sl-color-gray-1: #dde3db;
+  --sl-color-gray-2: #b9c3bc;
+  --sl-color-gray-3: #8c988f;
+  --sl-color-gray-4: #56625a;
+  --sl-color-gray-5: #2f3a34;
+  --sl-color-gray-6: #1c2420;
+  --sl-color-black: #141a17;
+  --sl-color-bg-nav: #141a17;
+  --sl-color-bg-sidebar: #18201c;
+  --sl-color-hairline-light: #2c3832;
+  --sl-color-hairline: #26302b;
+  --sl-color-hairline-shade: #26302b;
+}
+
+:root[data-theme='light'] {
+  --cr-red: #c52e3c;
+  --cr-green: #225e4b;
+
+  --sl-color-accent-low: #f3e7e5;
+  --sl-color-accent: #c52e3c;
+  --sl-color-accent-high: #7a1822;
+  --sl-color-white: #202824;
+  --sl-color-gray-1: #2d3631;
+  --sl-color-gray-2: #45504a;
+  --sl-color-gray-3: #646e68;
+  --sl-color-gray-4: #9aa39c;
+  --sl-color-gray-5: #d9ded7;
+  --sl-color-gray-6: #edf0e9;
+  --sl-color-gray-7: #f3f4ef;
+  --sl-color-black: #f7f7f2;
+  --sl-color-bg-nav: #f7f7f2;
+  --sl-color-bg-sidebar: #f1f3ec;
+  --sl-color-hairline-light: #e4e8df;
+  --sl-color-hairline: #d9ded7;
+  --sl-color-hairline-shade: #d9ded7;
+}
+
+/* Headings in the display face, tight, medium weight. */
+h1,
+.sl-markdown-content :is(h1, h2, h3, h4) {
+  font-family: var(--cr-font-heading);
+  font-weight: 500;
+  letter-spacing: -0.035em;
+}
+h1#_top {
+  font-size: clamp(2.4rem, 4.5vw, 3.6rem);
+  line-height: 1.05;
+}
+
+/* Square, quiet UI chrome. */
+.sl-markdown-content :is(code:not(pre code)) {
+  border-radius: 0;
+  background: var(--sl-color-gray-6);
+}
+.sl-markdown-content table {
+  font-size: 0.875rem;
+}
+.sl-markdown-content th {
+  background: var(--sl-color-gray-6);
+  font-weight: 600;
+}
+.sl-markdown-content :is(th, td) {
+  border-color: var(--sl-color-hairline);
+}
+
+/* Sidebar: mono group labels, an accent bar on the current page. */
+.sidebar-content .group-label .large {
+  font: 600 0.7rem var(--sl-font-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--sl-color-text-accent);
+}
+.sidebar-content a[aria-current='page'] {
+  border-radius: 0;
+  border-inline-start: 2px solid var(--sl-color-accent);
+  background: var(--sl-color-accent-low);
+  color: var(--sl-color-text-accent);
+  font-weight: 600;
+}
+
+/* Syntax blocks in the SQL reference: no wrapping, so the bracketed grammar stays aligned. */
+.sl-markdown-content pre.syntax,
+.sl-markdown-content .syntax pre {
+  white-space: pre;
+}
+
+/* ---------- LibRed's own colour: green, on every LibRed page, SQL reference page and the playground page. ---------- */
+:root:has(.sidebar-content a[aria-current='page']:is([href*='/libred/'], [href*='/sql/'], [href*='/playground/'])),
+:root:has(.lp.libred) {
+  --sl-color-accent-low: #15302a;
+  --sl-color-accent: #7fbf9c;
+  --sl-color-accent-high: #cfe8da;
+}
+:root[data-theme='light']:has(.sidebar-content a[aria-current='page']:is([href*='/libred/'], [href*='/sql/'], [href*='/playground/'])),
+:root[data-theme='light']:has(.lp.libred) {
+  --sl-color-accent-low: #e7eee7;
+  --sl-color-accent: #225e4b;
+  --sl-color-accent-high: #133a2e;
+}

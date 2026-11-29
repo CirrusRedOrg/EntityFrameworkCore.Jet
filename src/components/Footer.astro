@@ -1,0 +1,89 @@
+---
+// Starlight's own footer (edit link, last updated, previous/next), then the site footer.
+import Default from '@astrojs/starlight/components/Footer.astro';
+import site from '../data/site.json';
+
+const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
+---
+
+<Default />
+
+<div class="site-footer not-content">
+  <div class="brand-col">
+    <p class="brand">Cirrus<span class="red">Red</span></p>
+    <p>New possibilities for the Access file format.</p>
+    <p class="small">Independent open-source projects. Microsoft Access and .NET are trademarks of Microsoft.</p>
+  </div>
+  <div class="links">
+    <a href={`${base}jet/`}>EntityFrameworkCore.Jet</a>
+    <a href={`${base}libred/`}>LibRed</a>
+    <a href={`${base}sql/`}>SQL reference</a>
+    <a href={`${base}playground/`}>Playground</a>
+  </div>
+  <div class="links">
+    <a href={site.repo}>Source on GitHub →</a>
+    <a href={`${site.repo}/issues`}>Report an issue →</a>
+    <a href="https://www.nuget.org/packages/EntityFrameworkCore.Jet/">NuGet →</a>
+  </div>
+  <div class="bottom">
+    <span>© {new Date().getFullYear()} CirrusRedOrg</span>
+    <span>.mdb / .accdb / .NET</span>
+  </div>
+</div>
+
+<style>
+  .site-footer {
+    display: grid;
+    grid-template-columns: 2fr 1fr 1fr;
+    gap: 2rem;
+    margin-top: 4rem;
+    padding-top: 2.5rem;
+    border-top: 1px solid var(--sl-color-hairline);
+    font-size: 0.8rem;
+  }
+  .brand {
+    font: 600 1.3rem var(--cr-font-heading);
+    letter-spacing: -0.04em;
+    color: var(--sl-color-white);
+  }
+  .red {
+    color: var(--cr-red);
+  }
+  p {
+    margin: 0.6rem 0 0;
+    color: var(--sl-color-gray-3);
+  }
+  .small {
+    font-size: 0.7rem;
+  }
+  .links {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+  }
+  .links a {
+    color: var(--sl-color-gray-2);
+    text-decoration: none;
+  }
+  .links a:hover {
+    color: var(--sl-color-text-accent);
+  }
+  .bottom {
+    grid-column: 1 / -1;
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    padding-top: 1.2rem;
+    border-top: 1px solid var(--sl-color-hairline);
+    font: 0.65rem var(--sl-font-mono);
+    color: var(--sl-color-gray-3);
+  }
+  @media (max-width: 50rem) {
+    .site-footer {
+      grid-template-columns: 1fr 1fr;
+    }
+    .brand-col {
+      grid-column: 1 / -1;
+    }
+  }
+</style>

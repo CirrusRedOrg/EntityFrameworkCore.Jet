@@ -1,0 +1,3 @@
+<Project>
+  <!-- Stops MSBuild walking up into the main repository's props when this branch is checked out inside it. -->
+</Project>

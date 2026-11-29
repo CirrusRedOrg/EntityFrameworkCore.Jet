@@ -1,0 +1,500 @@
+/*
+  The landing-page layouts (index.mdx, libred/index.mdx). Everything is under .lp, inside a .not-content wrapper,
+  so none of it leaks into the docs pages. Colours come from the theme variables in custom.css, so light and dark
+  both work and LibRed's pages pick up green through .lp.libred.
+*/
+
+.lp {
+  --ink: var(--sl-color-white);
+  --muted: var(--sl-color-gray-3);
+  --line: var(--sl-color-hairline);
+  --accent: var(--sl-color-accent);
+  --alt: var(--sl-color-bg-sidebar);
+  --panel: #202c27;
+  --panel-line: #45554b;
+  --panel-ink: #e9efe7;
+  --panel-muted: #a9b8ae;
+  color: var(--ink);
+}
+.lp p {
+  color: var(--muted);
+  margin: 0;
+}
+.lp :is(h1, h2, h3) {
+  font-family: var(--cr-font-heading);
+  font-weight: 500;
+  letter-spacing: -0.045em;
+  line-height: 1.08;
+  color: var(--ink);
+  margin: 0;
+}
+.lp h1 {
+  font-size: clamp(2.8rem, 6vw, 5.2rem);
+}
+.lp h2 {
+  font-size: clamp(1.9rem, 3.2vw, 3rem);
+}
+.lp h3 {
+  font-size: 1.45rem;
+}
+.lp em {
+  font-style: normal;
+  color: var(--accent);
+}
+.lp a {
+  color: inherit;
+}
+
+/* Small mono label with a square bullet. */
+.lp .eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  font: 600 0.7rem var(--sl-font-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.lp .eyebrow::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+}
+
+/* Buttons and links. */
+.lp .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 1.9rem;
+}
+.lp .button {
+  display: inline-flex;
+  align-items: center;
+  gap: 1.4rem;
+  min-height: 3rem;
+  padding: 0.75rem 1.3rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-decoration: none;
+  color: var(--sl-color-black);
+  background: var(--ink);
+  border: 1px solid var(--ink);
+  transition: background 0.15s, border-color 0.15s;
+}
+.lp .button:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--sl-color-black);
+}
+.lp .button.secondary {
+  background: transparent;
+  color: var(--ink);
+  border-color: var(--line);
+}
+.lp .button.secondary:hover {
+  border-color: var(--ink);
+}
+.lp .text-link {
+  display: inline-flex;
+  gap: 1.5rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+.lp .text-link:hover {
+  color: var(--accent);
+}
+
+/* Hero: text beside a diagram. */
+.lp .hero {
+  display: grid;
+  grid-template-columns: 1.1fr 1fr;
+  gap: 3.5rem;
+  align-items: center;
+  padding: 2.5rem 0 4rem;
+}
+.lp .hero h1 {
+  margin: 1.4rem 0;
+}
+.lp .hero .lede {
+  font-size: 1.1rem;
+  max-width: 32rem;
+}
+.lp .product {
+  font: 500 0.85rem var(--sl-font-mono);
+  color: var(--ink);
+  margin-top: 1.2rem;
+}
+.lp .note {
+  font: 0.7rem var(--sl-font-mono);
+  color: var(--muted);
+  margin-top: 1.2rem;
+  letter-spacing: 0.04em;
+}
+
+/* The engine diagram: a dark dotted panel. */
+.lp .visual {
+  background: var(--panel);
+  color: var(--panel-ink);
+  padding: 1.6rem 1.8rem;
+  box-shadow: 12px 12px 0 var(--sl-color-hairline-light);
+}
+.lp .visual-top,
+.lp .visual-bottom {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  font: 0.62rem var(--sl-font-mono);
+  letter-spacing: 0.08em;
+  color: var(--panel-muted);
+}
+.lp .visual-top {
+  border-bottom: 1px solid var(--panel-line);
+  padding-bottom: 1.2rem;
+}
+.lp .visual-bottom {
+  border-top: 1px solid var(--panel-line);
+  padding-top: 1rem;
+  margin-top: 1.2rem;
+}
+.lp .visual-grid {
+  background-image: radial-gradient(#54685b 1px, transparent 1px);
+  background-size: 18px 18px;
+  padding: 1.8rem 0 1.2rem;
+}
+.lp .node {
+  border: 1px solid #779082;
+  background: #27382f;
+  text-align: center;
+  padding: 0.85rem;
+  font: 500 0.95rem var(--cr-font-heading);
+  width: 76%;
+  margin: auto;
+}
+.lp .node.managed {
+  border-left: 3px solid #85b798;
+}
+.lp .node small,
+.lp .db small {
+  display: block;
+  font: 0.6rem var(--sl-font-mono);
+  color: var(--panel-muted);
+  margin-top: 0.3rem;
+  letter-spacing: 0.06em;
+}
+.lp .arrow {
+  text-align: center;
+  color: #a1b8a9;
+  font-size: 1.2rem;
+  height: 2.1rem;
+  line-height: 2.1rem;
+}
+.lp .paths {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+}
+.lp .engine {
+  background: #f5f5ed;
+  color: #202824;
+  padding: 1.1rem 1rem;
+  border-top: 3px solid #c52e3c;
+}
+.lp .engine.green {
+  border-top-color: #81b799;
+}
+.lp .engine b {
+  font: 500 1.5rem var(--cr-font-heading);
+  letter-spacing: -0.04em;
+}
+.lp .engine small {
+  display: block;
+  font: 0.6rem var(--sl-font-mono);
+  margin: 0.4rem 0;
+  color: #667168;
+}
+.lp .engine span {
+  display: block;
+  font-size: 0.72rem;
+  line-height: 1.5;
+  color: #4f5a53;
+}
+.lp .db {
+  border: 1px solid #779082;
+  background: #27382f;
+  padding: 1rem;
+  text-align: center;
+  font: 500 1.3rem var(--cr-font-heading);
+  border-radius: 50% / 18%;
+  width: 78%;
+  margin: auto;
+}
+
+/* A row of three or four short facts. */
+.lp .ribbon {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 1.5rem 2.5rem;
+  border-block: 1px solid var(--line);
+  padding: 1.4rem 0;
+}
+.lp .ribbon div {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.lp .ribbon strong {
+  font: 500 1.3rem var(--cr-font-heading);
+  letter-spacing: -0.03em;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+/* Sections. */
+.lp .section {
+  padding: 4.5rem 0;
+}
+.lp .section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: end;
+  gap: 2.5rem;
+  margin-bottom: 2.2rem;
+}
+.lp .section-head h2 {
+  margin-top: 1.1rem;
+  max-width: 36rem;
+}
+.lp .section-head > p {
+  font-size: 0.9rem;
+  max-width: 22rem;
+}
+
+/* Two products side by side. */
+.lp .compare {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border: 1px solid var(--line);
+}
+.lp .compare article {
+  padding: 2.2rem 2.2rem 2rem;
+}
+.lp .compare article + article {
+  border-left: 1px solid var(--line);
+  background: var(--alt);
+}
+.lp .compare .number {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  font: 0.68rem var(--sl-font-mono);
+  color: var(--muted);
+  margin-bottom: 1.8rem;
+}
+.lp .compare h3 {
+  font-size: clamp(1.35rem, 2.3vw, 1.9rem);
+  margin: 0.8rem 0;
+  overflow-wrap: anywhere;
+}
+.lp .compare article > p {
+  font-size: 0.9rem;
+  min-height: 4.2rem;
+}
+.lp .tag {
+  font: 0.62rem var(--sl-font-mono);
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--line);
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+.lp .tag.red {
+  color: var(--cr-red);
+}
+.lp .tag.green {
+  color: var(--cr-green);
+}
+.lp dl {
+  margin: 1.7rem 0;
+  border-top: 1px solid var(--line);
+}
+.lp dl div {
+  display: grid;
+  grid-template-columns: 6.5rem 1fr;
+  gap: 1rem;
+  padding: 0.7rem 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.78rem;
+}
+.lp dt {
+  color: var(--muted);
+}
+.lp dd {
+  margin: 0;
+}
+
+/* A tinted band with text beside a code panel. */
+.lp .band {
+  background: var(--alt);
+  border-block: 1px solid var(--line);
+  border-inline: 1px solid var(--line);
+  padding: 4rem 2.5rem;
+}
+.lp .split {
+  display: grid;
+  grid-template-columns: 0.85fr 1.15fr;
+  gap: 4rem;
+  align-items: start;
+}
+.lp .split h2 {
+  margin: 1.1rem 0 1.4rem;
+}
+.lp .split p {
+  font-size: 0.95rem;
+}
+.lp .code {
+  background: var(--panel);
+  color: var(--panel-ink);
+  padding: 1.5rem 1.6rem;
+  overflow: auto;
+}
+.lp .code .label {
+  font: 0.62rem var(--sl-font-mono);
+  letter-spacing: 0.08em;
+  color: var(--panel-muted);
+  border-bottom: 1px solid var(--panel-line);
+  padding-bottom: 1rem;
+  margin-bottom: 1rem;
+}
+.lp .code pre {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  font: 0.78rem/1.85 var(--sl-font-mono);
+  color: var(--panel-ink);
+  white-space: pre;
+}
+
+/* Numbered rows: number, heading, text. */
+.lp .rows {
+  border-top: 1px solid var(--line);
+}
+.lp .row {
+  display: grid;
+  grid-template-columns: 3rem 1fr 1fr;
+  gap: 1.5rem;
+  padding: 1.7rem 0;
+  border-bottom: 1px solid var(--line);
+  align-items: start;
+}
+.lp .row > span {
+  font: 0.7rem var(--sl-font-mono);
+  color: var(--accent);
+  padding-top: 0.4rem;
+}
+.lp .row p {
+  font-size: 0.9rem;
+}
+
+/* Three steps across. */
+.lp .steps {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2rem;
+  margin-top: 2rem;
+}
+.lp .step {
+  border-top: 1px solid var(--line);
+  padding-top: 1.2rem;
+}
+.lp .step small {
+  font: 0.7rem var(--sl-font-mono);
+  color: var(--accent);
+}
+.lp .step h3 {
+  margin: 1rem 0 0.9rem;
+}
+.lp .step p {
+  font-size: 0.9rem;
+}
+
+/* Closing call to action. */
+.lp .cta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 2rem;
+  padding: 3.5rem 0 1rem;
+  border-top: 1px solid var(--line);
+}
+.lp .cta h2 {
+  font-size: 2.2rem;
+  margin-top: 1rem;
+}
+.lp .cta p {
+  margin-top: 0.7rem;
+}
+.lp .cta .actions {
+  margin: 0;
+}
+
+@media (max-width: 60rem) {
+  .lp .hero,
+  .lp .split {
+    grid-template-columns: 1fr;
+    gap: 2.5rem;
+  }
+  .lp .visual {
+    box-shadow: 7px 7px 0 var(--sl-color-hairline-light);
+  }
+}
+@media (max-width: 50rem) {
+  .lp .section {
+    padding: 3rem 0;
+  }
+  .lp .section-head {
+    flex-direction: column;
+    align-items: start;
+    gap: 1.2rem;
+  }
+  .lp .compare {
+    grid-template-columns: 1fr;
+  }
+  .lp .compare article + article {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+  .lp .compare article {
+    padding: 1.6rem;
+  }
+  .lp .compare article > p {
+    min-height: 0;
+  }
+  .lp .row {
+    grid-template-columns: 2rem 1fr;
+  }
+  .lp .row p {
+    grid-column: 2;
+  }
+  .lp .steps {
+    grid-template-columns: 1fr;
+  }
+  .lp .cta {
+    flex-direction: column;
+    align-items: start;
+  }
+  .lp .band {
+    padding: 2.5rem 1.2rem;
+  }
+  .lp .visual {
+    padding: 1.2rem;
+  }
+  .lp .node,
+  .lp .db {
+    width: 90%;
+  }
+}

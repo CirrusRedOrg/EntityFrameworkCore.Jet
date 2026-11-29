@@ -1,0 +1,174 @@
+@page "/"
+@using System.Data.Common
+@using System.Diagnostics
+@using LibRed.Data
+@inject HttpClient Http
+
+<PageTitle>LibRed SQL Playground</PageTitle>
+
+<main>
+    <header>
+        <h1>LibRed SQL Playground</h1>
+        <a href="../">Documentation</a>
+        <a href="../sql/">SQL reference</a>
+    </header>
+    <p class="lede">
+        LibRed's engine running in your browser, on a copy of the Northwind sample database. Nothing is sent to a
+        server. Changes last until you reset or reload.
+    </p>
+
+    <div class="samples">
+        @foreach (var sample in Samples)
+        {
+            <button @onclick="() => sql = sample.Sql">@sample.Label</button>
+        }
+    </div>
+
+    <textarea @bind="sql" @bind:event="oninput" @onkeydown="OnKeyDown" spellcheck="false" aria-label="SQL"></textarea>
+
+    <div class="toolbar">
+        <button @onclick="Run" disabled="@(!ready)">Run</button>
+        <button class="secondary" @onclick="Reset" disabled="@(!ready)">Reset database</button>
+        <span class="status">@status</span>
+    </div>
+
+    @if (error is not null)
+    {
+        <div class="error">@error</div>
+    }
+
+    @if (columns is not null)
+    {
+        <div class="results">
+            <table>
+                <thead><tr>@foreach (var c in columns) { <th>@c</th> }</tr></thead>
+                <tbody>
+                    @foreach (var row in rows)
+                    {
+                        <tr>
+                            @foreach (var v in row)
+                            {
+                                @if (v is null || v is DBNull) { <td class="null">Null</td> }
+                                else if (IsNumber(v)) { <td class="num">@v</td> }
+                                else { <td>@Display(v)</td> }
+                            }
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</main>
+
+@code {
+    const string DatabasePath = "/data/Northwind.accdb";
+    const int RowLimit = 1000;
+
+    record Sample(string Label, string Sql);
+
+    // Each sample should run as written. Add one by appending here.
+    static readonly Sample[] Samples =
+    [
+        new("Top customers", "SELECT TOP 10 CustomerID, CompanyName, City, Country\nFROM Customers\nORDER BY CompanyName"),
+        new("Join and group", "SELECT c.Country, COUNT(*) AS Orders, SUM(d.UnitPrice * d.Quantity) AS Revenue\nFROM (Customers AS c\n  INNER JOIN Orders AS o ON o.CustomerID = c.CustomerID)\n  INNER JOIN [Order Details] AS d ON d.OrderID = o.OrderID\nGROUP BY c.Country\nORDER BY COUNT(*) DESC"),
+        new("Window function", "SELECT ProductName, CategoryID, UnitPrice,\n  ROW_NUMBER() OVER (PARTITION BY CategoryID ORDER BY UnitPrice DESC) AS PriceRank\nFROM Products\nORDER BY CategoryID, UnitPrice DESC"),
+        new("OFFSET / FETCH", "SELECT ProductID, ProductName, UnitPrice\nFROM Products\nORDER BY UnitPrice DESC\nOFFSET 10 ROWS FETCH NEXT 5 ROWS ONLY"),
+        new("VBA functions", "SELECT TOP 5 ProductName, Format(UnitPrice, 'Currency') AS Price,\n  UCase(Left(ProductName, 3)) AS Code, IIf(Discontinued, 'Yes', 'No') AS Disc\nFROM Products\nORDER BY UnitPrice DESC"),
+        new("Crosstab", "TRANSFORM COUNT(*)\nSELECT c.Country\nFROM Customers AS c INNER JOIN Orders AS o ON o.CustomerID = c.CustomerID\nGROUP BY c.Country\nPIVOT Year(o.OrderDate)"),
+        new("Create and insert", "CREATE TABLE Notes (Id AUTOINCREMENT PRIMARY KEY, Body TEXT(100) NOT NULL)"),
+    ];
+
+    string sql = Samples[0].Sql;
+    bool ready;
+    string status = "Loading the sample database…";
+    string? error;
+    List<string>? columns;
+    List<object?[]> rows = new();
+    byte[]? pristine;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            pristine = await Http.GetByteArrayAsync("Northwind.accdb");
+            Directory.CreateDirectory(Path.GetDirectoryName(DatabasePath)!);
+            await File.WriteAllBytesAsync(DatabasePath, pristine);
+            ready = true;
+            status = "Ready. Ctrl+Enter runs the query.";
+        }
+        catch (Exception ex)
+        {
+            status = "The sample database didn't load.";
+            error = ex.Message;
+        }
+    }
+
+    async Task OnKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && (e.CtrlKey || e.MetaKey))
+            await Run();
+    }
+
+    async Task Run()
+    {
+        if (!ready) return;
+        error = null;
+        columns = null;
+        rows = new();
+        status = "Running…";
+        // Let the "Running…" status paint before the (synchronous, single-threaded) query starts.
+        await Task.Yield();
+
+        var watch = Stopwatch.StartNew();
+        try
+        {
+            using var connection = new LibRedConnection($"Data Source={DatabasePath}");
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = sql;
+            using DbDataReader reader = command.ExecuteReader();
+            bool truncated = false;
+            if (reader.FieldCount > 0)
+            {
+                columns = Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).ToList();
+                while (reader.Read())
+                {
+                    if (rows.Count == RowLimit) { truncated = true; break; }
+                    var values = new object?[reader.FieldCount];
+                    reader.GetValues(values!);
+                    rows.Add(values);
+                }
+            }
+            int affected = reader.RecordsAffected;
+            status = columns is not null
+                ? $"{rows.Count} row{(rows.Count == 1 ? "" : "s")}{(truncated ? $" (first {RowLimit} shown)" : "")} in {watch.ElapsedMilliseconds} ms"
+                : $"Done in {watch.ElapsedMilliseconds} ms{(affected >= 0 ? $", {affected} row{(affected == 1 ? "" : "s")} affected" : "")}";
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            status = $"Failed after {watch.ElapsedMilliseconds} ms";
+        }
+    }
+
+    async Task Reset()
+    {
+        if (pristine is null) return;
+        await File.WriteAllBytesAsync(DatabasePath, pristine);
+        error = null;
+        columns = null;
+        rows = new();
+        status = "The database is back to its original state.";
+    }
+
+    static bool IsNumber(object v) => v is byte or short or int or long or float or double or decimal;
+
+    static string Display(object v) => v switch
+    {
+        DateTime d when d.TimeOfDay == TimeSpan.Zero => d.ToString("yyyy-MM-dd"),
+        DateTime d => d.ToString("yyyy-MM-dd HH:mm:ss"),
+        byte[] b => $"<{b.Length:N0} bytes>",
+        bool b => b ? "True" : "False",
+        _ => v.ToString() ?? "",
+    };
+}

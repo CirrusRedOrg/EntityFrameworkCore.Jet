@@ -100,6 +100,46 @@ The forbidden categories, by contrast, are enforced by the **expression service*
 cannot be smuggled past it: a column-ref default written to `LvProp` opens cleanly but is rejected on the insert
 (`[A]+2` → "does not recognize … the field 'A' … or the default value"), and no row is written.
 
+## Validation rules
+
+A column's and a table's `ValidationRule` (with an optional `ValidationText`) are text properties in the table's
+`LvProp` blob ([system-catalog](system-catalog.md)). ACE's SQL cannot set either; DAO's `Field.ValidationRule` and
+`TableDef.ValidationRule` do, as Access's designer does. DAO refuses a rule holding a subquery (*"Object invalid or no
+longer set"*) and a field rule naming another field (*"Could not find field 'W'"*) when it is set; it checks nothing
+against the rows already there. Everything below is verified against ACE over OLE DB, on rules DAO set.
+
+**A field rule may leave its column unwritten.** In the rule's And/Or/Not skeleton, a comparison, `Between`, `In`,
+`Like` or `Is` that starts a term with no left operand takes the column, and any other term is compared with it for
+equality: `>= 0`, `Between 1 And 10`, `In (1, 2, 3)`, `Is Not Null`, `=1 Or =2`, `>= 0 And <= 10`, `Not Between 1 And
+3`, `(> 5 Or < 0) And <> 7` read as written with the column in front; `5` is `= 5`, `Not 5` is `<> 5`, `True` is
+`= True` (so 1 is refused and -1 passes), `1 + 1` is `= 2`, `'a' Or 'b'` is `= 'a' Or = 'b'`, `IsNumeric([V])` is
+`= IsNumeric([V])` (so `'12'` is refused), `[V]` is `[V] = [V]`, and `Null` passes everything. A term naming its
+own left operand stands: `[V] >= 0`, `Len([V]) > 2`, `> 0 And [V] < 10`. Spacing is free (`  >  5 `). The text is
+stored as set, a field's rule with a trailing NUL character.
+
+**It is evaluated by the expression service**, as a CHECK that reads no table is: `= True` against -1, `'10' > 5`
+holds and `'x' > 5` is an error, `Like` takes ANSI-92 wildcards (`Like 'a*'` refuses `'abc'`, `Like 'a%'` takes it).
+It sees the row **as the columns store it**: `> 1.5` on a Currency column refuses 1.50001, stored as 1.5. Null, or
+any unknown, passes; only False refuses.
+
+**When it is checked.** On `INSERT` every column's rule, a column the statement omits included (its Null meets
+`Is Not Null`); on `UPDATE` only the rules of the columns it writes — a `SET V = V` included, a row that broke the
+rule before it was set passing while its column is not written — and the table's rule on every row it updates; on
+`DELETE` never, though a CHECK is evaluated then. The order is Required, the field rules, the table's rule, then a
+foreign key or a duplicate key, then a CHECK. A refused row uses up its AutoNumber, and its long values have been
+stored by then ([page-05](page-05-usage-maps.md), *rollback*); one refused row of an `INSERT … SELECT` takes back the
+whole statement.
+
+**What it says.** A refusal is the `ValidationText` where the rule has one. Otherwise it is *"One or more values are
+prohibited by the validation rule '`rule`' set for '`Table.Column`'. Enter a value that the expression for this field
+can accept."* — `'Table'` for a table's rule — the CHECK's message with the rule's text for its name. Under a
+cascade it is *"Cannot perform cascading operation:  '`text`'."* (two spaces) with a `ValidationText`, and *"Cannot
+perform cascading operation. The value entered is prohibited by the validation rule '`rule`' set for '`target`'."*
+without. A rule that cannot be evaluated is *"Error evaluating  CHECK constraint. "*, with no name. A rule naming a
+column the table no longer has refuses every row with *"Could not find field '`name`'."*: renaming a column leaves
+every rule's text as written, so a rule naming it by its old name stops every write, where one leaving its column
+implied follows it.
+
 ## The `DefaultValue` text itself
 
 - Stored **verbatim**: its spacing (`Left('abc', 2)`, `UCase( 'x' )`), its quote style (`'hello'` vs `"hello"`),
@@ -111,7 +151,7 @@ cannot be smuggled past it: a column-ref default written to `LvProp` opens clean
   ` =1` (a space first), `==1` and `=` alone fail the insert with "Syntax error (missing operator) in table-level
   validation expression" (all verified).
 - An **unquoted single word** is a literal string — `DEFAULT Unknown` inserts `"Unknown"`, `DEFAULT K` inserts `"K"`
-  even when `K` is a column — **except** the niladic `Now` and the constants: `Null` inserts NULL, and `True`,
+  even when `K` is a column — **except** the niladic `Now` and `Rnd` and the constants: `Null` inserts NULL, and `True`,
   `Yes`, `On` and `False`, `No`, `Off` insert -1 and 0 (verified; `TEXT DEFAULT Yes` stores `'-1'`, not `'Yes'`).
 - The value is converted to the column's type as any stored value is ([data-types.md](data-types.md)) — a date into
   a `LONG` is its serial, a number into a `DATETIME` the date at that serial — **except that text is cut to the
@@ -159,8 +199,11 @@ cannot be smuggled past it: a column-ref default written to `LvProp` opens clean
   AutoNumber is therefore an ordinary `Long` (AutoNumber or plain) column carrying `DEFAULT GenUniqueID()`, not a
   distinct field kind. LibRed reads, writes, and evaluates it (random non-zero Int32 per row); see
   [`system-catalog.md`](system-catalog.md).
-- **`Now` (bare)** — `Now` is a niladic function callable without parentheses (`DATETIME DEFAULT Now`). `Date`
-  and `Time` are **not** — they are reserved type keywords, so they require parentheses (`Date()`, `Time()`).
+- **`Now` and `Rnd` (bare)** — both are functions callable without parentheses (`DATETIME DEFAULT Now`,
+  `DOUBLE DEFAULT Rnd`, `DEFAULT Rnd*10`), and stored as written. A bare `Rnd` on a `TEXT` column stores the number
+  as text, not the word (verified, through `CREATE TABLE`, `ADD COLUMN` and `SET DEFAULT`). ACE's `Rnd` is seeded
+  afresh for each session, so the number a row takes differs from one ACE session to the next. `Date` and `Time` are
+  **not** callable bare — they are reserved type keywords, so they require parentheses (`Date()`, `Time()`).
 - **Date/time defaults** — `Now()` → timestamp, `Date()` → today midnight, `Time()` → current time on the Jet
   epoch (1899-12-30).
 - **Conditionals** — `IIf`, `Choose`, `Switch` all work as defaults (and anywhere else an expression is allowed).
@@ -173,7 +216,7 @@ two-services distinction, the `$`/`B`/`W` variants, and the aggregate set) lives
 serves `SELECT` / `WHERE` / `ORDER BY` / `CHECK`.
 
 Default-specific points: `GenUniqueID()` / `GenGUID()` are valid **only** as a default (ACE rejects them in a
-`SELECT`); the niladic `Now` works bare; and Access forbids a handful of categories in a default even though
+`SELECT`); the niladic `Now` and `Rnd` work bare; and Access forbids a handful of categories in a default even though
 they are otherwise valid expressions (see the table below).
 
 ## LibRed specifics

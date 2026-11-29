@@ -242,8 +242,14 @@ the long values:
 > it **sets that page's bit in the column's owned-pages *and* free-pages maps** — both §3.3.2
 > pointers are parsed from the TDEF (`TableDefinition.LongValueOwnedMaps` / `LongValueFreeMaps`, keyed
 > by column id) and the inline bitmap bit is set. **Pages are packed like Access:** a value up to one row
-> is appended to the first **free-map** page with room (many small values share a page as separate rows);
-> only when none has room is a fresh page allocated (owned + free). A page is dropped from the free map
+> is appended to a **free-map** page (many small values share a page as separate rows), and which one depends
+> on its size, measured by its uncompressed bytes. A value of **256 bytes or fewer** goes to the map's **first**
+> page — every page the map offers has room for one. A **larger** value is offered **only the map's last page**,
+> and takes a fresh page (owned + free) when that one has no room, even though an earlier page has (verified:
+> beside pages with 2,278 and 478 bytes free, 256 bytes went to the first, 258–400 bytes to the last, 600 bytes
+> to a new page; beside 478 and 1,976, every size up to 1,200 bytes went to the last, and a second 1,200-byte
+> value, once the last page had 774 bytes left, took a new page). The order is the map's page order, not the
+> order of writing, and the session's earlier statements do not change it. A page is dropped from the free map
 > once it can't hold a **256-byte** value and its 2-byte slot — **257 bytes free or fewer** (verified vs ACE,
 > memo and OLE alike: 257 free leaves the map, 258 stays) — not once it can't hold the smallest long value; a
 > page is also kept when a value too large for it goes elsewhere. This reproduces Access's

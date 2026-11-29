@@ -34,7 +34,8 @@
 > refused on: an inserted row is written first, taking a page if it needs one, and then gives each real index its
 > key in real-index order, each counting a key it does not hold yet, until one refuses it — a missing parent at
 > the relationship's index, a duplicate key at its unique index. A row refused before its keys — a required
-> column, a CHECK — counts nothing and takes no page. A **ROLLBACK** takes an ordinary table's row count and index
+> column, a `ValidationRule`, a CHECK — counts nothing and takes no data page (its long values it has stored, see
+> [page-05](page-05-usage-maps.md)). A **ROLLBACK** takes an ordinary table's row count and index
 > counts back with its rows, and MSysRelationships', but not MSysObjects' or MSysACEs': a rolled-back
 > `CREATE TABLE`'s catalog rows go, their counting stays, written with the next write of that definition or at close.
 

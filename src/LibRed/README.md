@@ -196,8 +196,10 @@ Treat the number as of its date — an EF Core version bump moves it.
   expression text) and read back onto `TableDefinition.CheckConstraints` — **and Access enforces them**.
   A relationship's 1:1 flag (`grbit` `0x01`) is read and reported as ONE/MANY by `INFORMATION_SCHEMA`, and
   written through the Core API (`RelationshipSpec.IsOneToOne`) as DAO's `dbRelationUnique` writes it — SQL has no
-  syntax for it. A column's `ValidationRule`/`ValidationText` are read off the `LvProp` property blob,
-  reported by `INFORMATION_SCHEMA` and kept through a rewrite.
+  syntax for it. A column's and a table's `ValidationRule`/`ValidationText` are read off the `LvProp` property
+  blob, reported by `INFORMATION_SCHEMA`, kept through a rewrite, and enforced as ACE enforces them on INSERT and
+  UPDATE — a field rule's unwritten column, the order against Required, keys and CHECKs, and ACE's messages included
+  (`docs/format/page-02c-default-values.md`). Neither can be set through SQL, as in ACE.
 - **SQL** — ANTLR front end (parser → binder via `ISchemaProvider` → planner → executor). Statements:
   `CREATE TABLE`, `CREATE [UNIQUE] INDEX … [WITH {PRIMARY|DISALLOW NULL|IGNORE NULL}]`, `CREATE VIEW`,
   `CREATE PROCEDURE`, `ALTER TABLE` (ADD/DROP COLUMN, ADD PK/FK/UNIQUE/CHECK, ALTER COLUMN incl. the
@@ -358,8 +360,6 @@ Format-level detail on each on-disk gap lives in `docs/format/`.
 
 - **`ON UPDATE SET NULL`** — pathway threaded but throws; its Jet storage bytes are unverified because the
   ACE OLE DB provider rejects the DDL (needs a UI/DAO-created sample to probe).
-- **`ValidationRule`/`ValidationText` are not enforced** — UI-authored validation, distinct from a SQL `CHECK`:
-  a row violating an Access-authored rule is accepted where ACE would refuse it.
 - **Jet 3** format; strict **DAO Compact & Repair** compatibility (checklist captured — only relevant if
   targeting DAO C&R rather than "ACE opens + queries").
 - **`CREATE TEMPORARY TABLE`** — parsed only to throw `NotSupportedException`.

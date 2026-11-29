@@ -627,7 +627,7 @@ public sealed class PageChannel : IDisposable
         _schemaDirty = false;
         _active = null;
         ResyncFormatVersion();   // a discarded format raise must not stay raised in memory
-        if (allocation is not null) Allocator.RollBackTo(allocation);
+        if (allocation is not null) Allocator.RollBackTo(allocation, failed);
         RestoreKeptCounters(failed);
         _keptCounters.Clear();
     }
@@ -802,7 +802,7 @@ public sealed class PageChannel : IDisposable
         Storage.PageAllocator.AllocationState? allocation = _active.AllocationAt(savepoint);
         var (before, pageCount) = _active.TakeForRollbackTo(savepoint);
         RestoreOverlay(before, pageCount);
-        if (allocation is not null) Allocator.RollBackTo(allocation);
+        if (allocation is not null) Allocator.RollBackTo(allocation, failed);
         RestoreKeptCounters(failed);
         _releasing.RemoveRange(releaseCount, _releasing.Count - releaseCount);
         // The writes that needed them are undone, so the conditions are no longer anything to hold the commit to —

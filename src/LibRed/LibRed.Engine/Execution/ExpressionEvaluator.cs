@@ -112,7 +112,7 @@ internal sealed partial class ExpressionEvaluator(
     {
         LiteralExpression l => l.Value,
         ColumnReference c => scope.TryResolve(c, subqueries.Names, out object? v) ? v
-            : IsNiladicFunction(c) ? Clock
+            : IsNiladicFunction(c) ? EvaluateFunction(new FunctionCall(c.Column, []))
             : throw new InvalidOperationException($"Column '{c.QualifiedName}' was not found."),
         ParameterExpression p => parameters is not null
             ? parameters.Resolve(p.Name)
@@ -191,14 +191,16 @@ internal sealed partial class ExpressionEvaluator(
             or BinaryOperator.Divide or BinaryOperator.IntDivide or BinaryOperator.Modulo or BinaryOperator.Power
             or BinaryOperator.Concat or BinaryOperator.BitAnd or BinaryOperator.BitOr or BinaryOperator.BitXor) };
 
-    /// <summary>Access's <c>Now</c> is a niladic function callable without parentheses — so a bare unqualified
-    /// identifier that isn't a column but names it evaluates as the current timestamp. Matches ACE, which accepts
-    /// e.g. <c>DATETIME DEFAULT Now</c> and <c>SELECT Now</c>. Only tried after column resolution fails, so a real
-    /// column named "Now" still wins. Note <c>Date</c>/<c>Time</c> are NOT included: they are reserved type
-    /// keywords in Jet SQL and ACE rejects them bare ("Type mismatch") — they require parentheses (<c>Date()</c>,
-    /// <c>Time()</c>), which parse as function calls and are handled in <see cref="EvaluateFunction"/>.</summary>
+    /// <summary>Access's <c>Now</c> and <c>Rnd</c> are functions callable without parentheses — so a bare unqualified
+    /// identifier that isn't a column but names one evaluates as that call. Matches ACE, which accepts e.g.
+    /// <c>DATETIME DEFAULT Now</c>, <c>SELECT Now</c>, <c>DOUBLE DEFAULT Rnd</c> and <c>DEFAULT Rnd*10</c> (verified), and
+    /// on a Text column stores Rnd's number, not the word. Only tried after column resolution fails, so a real column of
+    /// either name still wins. Note <c>Date</c>/<c>Time</c> are NOT included: they are reserved type keywords in Jet SQL
+    /// and ACE rejects them bare ("Type mismatch") — they require parentheses (<c>Date()</c>, <c>Time()</c>), which parse
+    /// as function calls and are handled in <see cref="EvaluateFunction"/>.</summary>
     internal static bool IsNiladicFunction(ColumnReference c) =>
-        c.Table is null && c.Column.Equals("Now", StringComparison.OrdinalIgnoreCase);
+        c.Table is null && (c.Column.Equals("Now", StringComparison.OrdinalIgnoreCase)
+            || c.Column.Equals("Rnd", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Resolves a connection-scoped system variable from the session state: <c>@@ROWCOUNT</c>
     /// (rows affected by the previous statement) and <c>@@IDENTITY</c> (the last AutoNumber generated on

@@ -21,9 +21,10 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
     // For evaluating VALUES expressions (literals, parameters, and any scalar subqueries).
     private readonly QueryExecutor _scalarRunner = new(database, parameters, session);
 
-    // What the constraint checks look up, resolved once per statement rather than once per row: CHECK expressions
-    // parsed, each table's enforced relationships from either end, and each relationship's identity.
-    private readonly Dictionary<string, (Expression Parsed, ExpressionEvaluator.Stored Kind)> _checkExpressions = [];
+    // What the constraint checks look up, resolved once per statement rather than once per row: CHECK expressions and
+    // validation rules parsed (a field rule with its column), each table's enforced relationships from either end, and
+    // each relationship's identity.
+    private readonly Dictionary<(string Text, string? ImpliedColumn), (Expression Parsed, ExpressionEvaluator.Stored Kind)> _checkExpressions = [];
     private readonly Dictionary<string, ForeignKey[]> _foreignKeysOf = new([], database.Catalog.Names);
     private readonly Dictionary<string, ForeignKey[]> _referencesTo = new([], database.Catalog.Names);
     private readonly Dictionary<ForeignKey, RelationshipIdentity?> _identities = [];
@@ -110,7 +111,7 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         Expression parsed;
         try
         {
-            parsed = ParsedCheck(expression).Parsed;
+            parsed = ParsedStored(expression, null).Parsed;
         }
         catch (SqlParseException)
         {
@@ -287,9 +288,55 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
     /// only when its expression is explicitly FALSE; NULL/unknown passes. A row a cascade wrote is refused in ACE's
     /// words for a cascade, and an expression that cannot be evaluated — a division by zero, an overflow, a type
     /// mismatch — with ACE's error for that rather than the evaluator's own.</summary>
-    private void EnforceCheckConstraints(TableDefinition definition, object?[] values, bool cascaded)
+    private void EnforceCheckConstraints(TableDefinition definition, object?[] values, bool cascaded) =>
+        Enforce(definition, values, cascaded,
+            [.. definition.CheckConstraints.Select(c => new StoredRule(c.Name, c.Name, definition.Name, null, c.Expression, null))]);
+
+    /// <summary>Rejects a row written against a column's or the table's <c>ValidationRule</c>: on INSERT every column's,
+    /// on UPDATE only those of the columns it writes, and the table's on both, in that order (all verified vs ACE). Called
+    /// as Required is, before the row is written — so a rule refuses ahead of a foreign key, a duplicate key and a CHECK,
+    /// and a refused row still uses up its AutoNumber — and never on DELETE. The rule sees the row as the columns store
+    /// it (verified: <c>&gt; 1.5</c> on a Currency column refuses 1.50001, which it stores as 1.5). A rule is refused in
+    /// its <c>ValidationText</c> where it has one; an error evaluating it is reported as a CHECK's, with no name.</summary>
+    private void EnforceValidationRules(TableDefinition definition, object?[] values, IEnumerable<ColumnDef> columns, bool cascaded)
     {
-        if (definition.CheckConstraints.Count == 0) return;
+        List<StoredRule> rules = [.. columns.Where(c => c.ValidationRule is not null).Select(c =>
+            new StoredRule(c.ValidationRule!.TrimEnd('\0'), "", $"{definition.Name}.{c.Name}", c.ValidationText,
+                c.ValidationRule.TrimEnd('\0'), c.Name))];
+        if (definition.ValidationRule is { } table)
+            rules.Add(new StoredRule(table.TrimEnd('\0'), "", definition.Name, definition.ValidationText, table.TrimEnd('\0'), null));
+        if (rules.Count == 0) return;
+
+        object?[] stored = (object?[])values.Clone();
+        foreach (ColumnDef column in definition.Columns)
+            if (stored[column.Index] is { } value && !column.IsCalculated
+                && column.Type is not (JetDataType.Memo or JetDataType.Ole or JetDataType.Boolean or JetDataType.Complex))
+                try
+                {
+                    stored[column.Index] = LibRed.Storage.Types.JetTypeCodec.Decode(column,
+                        LibRed.Storage.Types.JetTypeCodec.Encode(column, value, _database.Format));
+                }
+                catch (Exception e) when (e is InvalidOperationException or InvalidCastException or OverflowException
+                    or FormatException or NotSupportedException)
+                {
+                    // A value the column cannot store is the write's to refuse; the rule sees it as given.
+                }
+        Enforce(definition, stored, cascaded, rules);
+    }
+
+    /// <summary>A CHECK constraint or a <c>ValidationRule</c>: <paramref name="Name"/> is what a refusal names it by,
+    /// <paramref name="Evaluating"/> what an error evaluating it does, <paramref name="SetFor"/> the table or
+    /// <c>Table.Column</c> it is set for, <paramref name="Text"/> its <c>ValidationText</c>, and
+    /// <paramref name="ImpliedColumn"/> the column a field rule may leave unwritten (see
+    /// <see cref="ISqlParser.ParseExpression"/>).</summary>
+    private readonly record struct StoredRule(string Name, string Evaluating, string SetFor, string? Text, string Expression, string? ImpliedColumn);
+
+    /// <summary>Rejects <paramref name="values"/> where a rule is explicitly FALSE; NULL/unknown passes. A row a cascade
+    /// wrote is refused in ACE's words for a cascade, and an expression that cannot be evaluated — a division by zero, an
+    /// overflow, a type mismatch — with ACE's error for that rather than the evaluator's own (all verified).</summary>
+    private void Enforce(TableDefinition definition, object?[] values, bool cascaded, List<StoredRule> rules)
+    {
+        if (rules.Count == 0) return;
         // A runner of its own, not the statement's: that one keeps a subquery's answer once it has worked it out, as
         // a query can, and this statement has written rows since — a CHECK reading the table has to see them.
         // The row is named as ACE names it, by CheckConstraint.RowQualifier — not by the table's name, which inside a
@@ -297,9 +344,22 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         List<OutputColumn> row = [.. definition.Columns.Select(c => OutputColumn.Of(CheckConstraint.RowQualifier, definition, c))];
         var scope = new EvalScope(row, values, null);
         var runner = new QueryExecutor(_database, parameters, _session);
-        foreach (var (name, expression) in definition.CheckConstraints)
+        foreach (StoredRule rule in rules)
         {
-            var (parsed, kind) = ParsedCheck(expression);
+            var (parsed, kind) = ParsedStored(rule.Expression, rule.ImpliedColumn);
+            // A rule naming a column the table no longer has — renamed under it, which leaves its text as written — is
+            // refused before it is evaluated, whatever the row holds (verified vs ACE, for a field's rule and a table's).
+            if (kind == ExpressionEvaluator.Stored.RowOnly)
+            {
+                string? missing = null;
+                _ = Planning.ColumnPruning.Walk(parsed, node =>
+                {
+                    if (missing is null && node is ColumnReference { Table: null } reference && definition.FindColumn(reference.Column) is null)
+                        missing = reference.Column;
+                    return missing is null;
+                });
+                if (missing is not null) throw new InvalidOperationException($"Could not find field '{missing}'.");
+            }
             object? holds;
             try
             {
@@ -307,24 +367,27 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
             }
             catch (Exception e) when (ExpressionEvaluator.IsExpressionError(e))
             {
-                throw new InvalidOperationException($"Error evaluating {name} CHECK constraint. {name}", e);
+                throw new InvalidOperationException($"Error evaluating {rule.Evaluating} CHECK constraint. {rule.Evaluating}", e);
             }
             if (holds is false)
-                throw new InvalidOperationException(cascaded
-                    ? $"Cannot perform cascading operation. The value entered is prohibited by the validation rule '{name}' set for '{definition.Name}'."
-                    : $"One or more values are prohibited by the validation rule '{name}' set for '{definition.Name}'. " +
-                      "Enter a value that the expression for this field can accept.");
+                throw new InvalidOperationException(rule.Text is { } text
+                    ? cascaded ? $"Cannot perform cascading operation:  '{text}'." : text
+                    : cascaded
+                        ? $"Cannot perform cascading operation. The value entered is prohibited by the validation rule '{rule.Name}' set for '{rule.SetFor}'."
+                        : $"One or more values are prohibited by the validation rule '{rule.Name}' set for '{rule.SetFor}'. " +
+                          "Enter a value that the expression for this field can accept.");
         }
     }
 
-    /// <summary>A CHECK's text parsed, and which rules ACE compares in it by (<see cref="ExpressionEvaluator.Stored"/>):
-    /// a CHECK holding a subquery is a query's, one without works out as a calculated column does.</summary>
-    private (Expression Parsed, ExpressionEvaluator.Stored Kind) ParsedCheck(string expression)
+    /// <summary>A CHECK's or a validation rule's text parsed, and which rules ACE compares in it by
+    /// (<see cref="ExpressionEvaluator.Stored"/>): one holding a subquery is a query's, one without works out as a
+    /// calculated column does. <paramref name="impliedColumn"/> is a field rule's column.</summary>
+    private (Expression Parsed, ExpressionEvaluator.Stored Kind) ParsedStored(string expression, string? impliedColumn)
     {
-        if (!_checkExpressions.TryGetValue(expression, out var check))
+        if (!_checkExpressions.TryGetValue((expression, impliedColumn), out var check))
         {
-            Expression parsed = _parser.ParseExpression(expression);
-            _checkExpressions[expression] = check =
+            Expression parsed = _parser.ParseExpression(expression, impliedColumn);
+            _checkExpressions[(expression, impliedColumn)] = check =
                 (parsed, ReadsTables(parsed) ? ExpressionEvaluator.Stored.ReadsTables : ExpressionEvaluator.Stored.RowOnly);
         }
         return check;
@@ -784,35 +847,42 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
             return; // unchanged after all
         }
 
-        // UPDATE holds the columns it writes to the Required/NOT NULL rule INSERT holds a row to, before any referential
-        // action, row rewrite, or index mutation occurs. A Null a column held before it was made NOT NULL stands until the
-        // column is written (verified vs ACE: SET ID = ID passes over it, SET A = A is refused).
-        EnforceRequired(table.Name, [.. table.Definition.Columns.Where(c => written.Contains(c.Index))], values, cascaded);
+        // The rules an updated row is held to, checked as an inserted row's are: once its written long values are on
+        // their pages, before it is rewritten — the pages a refused row took stay held for the session (measured).
+        void Validate(object?[] row)
+        {
+            // UPDATE holds the columns it writes to the Required/NOT NULL rule INSERT holds a row to, before any
+            // referential action, row rewrite, or index mutation occurs. A Null a column held before it was made NOT NULL
+            // stands until the column is written (verified vs ACE: SET ID = ID passes over it, SET A = A is refused).
+            IReadOnlyList<ColumnDef> writtenColumns = [.. table.Definition.Columns.Where(c => written.Contains(c.Index))];
+            EnforceRequired(table.Name, writtenColumns, row, cascaded);
+            EnforceValidationRules(table.Definition, row, writtenColumns, cascaded);
 
-        // A changed primary-key or WITH DISALLOW NULL column must not become Null, the insert rule.
-        foreach (IndexDef index in table.Definition.Indexes
-            .Where(i => (i.IsPrimaryKey || i.Required) && i.Columns.Any(c => changed.Contains(c.Column.Index))))
-            if (index.Columns.FirstOrDefault(c => values[c.Column.Index] is null).Column is { } nullColumn)
-                throw new InvalidOperationException(
-                    $"Index or primary key cannot contain a Null value: column '{nullColumn.Name}' of "
-                    + $"'{table.Name}' is Null, and index '{index.Name}' does not allow it.");
+            // A changed primary-key or WITH DISALLOW NULL column must not become Null, the insert rule.
+            foreach (IndexDef index in table.Definition.Indexes
+                .Where(i => (i.IsPrimaryKey || i.Required) && i.Columns.Any(c => changed.Contains(c.Column.Index))))
+                if (index.Columns.FirstOrDefault(c => row[c.Column.Index] is null).Column is { } nullColumn)
+                    throw new InvalidOperationException(
+                        $"Index or primary key cannot contain a Null value: column '{nullColumn.Name}' of "
+                        + $"'{table.Name}' is Null, and index '{index.Name}' does not allow it.");
 
-        // Child side: a changed FK column must still reference an existing parent (like an insert).
-        if (ForeignKeysOf(table.Name).Any(f => EndsOf(f).ChildColumns.Any(changed.Contains)))
-            EnforceReferentialIntegrity(table.Name, table, values, update: true);
+            // Child side: a changed FK column must still reference an existing parent (like an insert).
+            if (ForeignKeysOf(table.Name).Any(f => EndsOf(f).ChildColumns.Any(changed.Contains)))
+                EnforceReferentialIntegrity(table.Name, table, row, update: true);
 
-        // A changed UNIQUE/PRIMARY key must not collide with another row (null keys are distinct — a
-        // unique index permits multiple nulls, so they're skipped, matching the insert rule).
-        foreach (IndexDef index in table.Definition.RealIndexes
-            .Where(i => i.IsUnique && i.Columns.Any(c => changed.Contains(c.Column.Index))))
-            if (!index.Columns.Any(c => values[c.Column.Index] is null) && table.HasDuplicateKey(index, values, id))
-                throw new ConstraintViolationException(
-                    $"Cannot update '{table.Name}': a row with the same " +
-                    $"{(index.IsPrimaryKey ? "primary key" : "unique key")} already exists (index '{index.Name}').",
-                    index.Name,
-                    index.IsPrimaryKey);
+            // A changed UNIQUE/PRIMARY key must not collide with another row (null keys are distinct — a
+            // unique index permits multiple nulls, so they're skipped, matching the insert rule).
+            foreach (IndexDef index in table.Definition.RealIndexes
+                .Where(i => i.IsUnique && i.Columns.Any(c => changed.Contains(c.Column.Index))))
+                if (!index.Columns.Any(c => row[c.Column.Index] is null) && table.HasDuplicateKey(index, row, id))
+                    throw new ConstraintViolationException(
+                        $"Cannot update '{table.Name}': a row with the same " +
+                        $"{(index.IsPrimaryKey ? "primary key" : "unique key")} already exists (index '{index.Name}').",
+                        index.Name,
+                        index.IsPrimaryKey);
+        }
 
-        table.Update(id, values, changed, written);
+        table.Update(id, values, changed, written, Validate);
         stillToWrite?.Remove((table.Definition.DefinitionPage, id));
 
         // The updated row must still satisfy every CHECK constraint.
@@ -1455,7 +1525,11 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         // AutoNumber; a reference once the row is written. Insert fills values[autoNumber.Index] with the generated
         // id (array mutated in place).
         table.Insert(values, defaultRecord, provided,
-            validate: row => EnforceRequired(tableName, table.Definition.Columns, row, cascaded: false),
+            validate: row =>
+            {
+                EnforceRequired(tableName, table.Definition.Columns, row, cascaded: false);
+                EnforceValidationRules(table.Definition, row, table.Definition.Columns, cascaded: false);
+            },
             reference: row => EnforceReferentialIntegrity(tableName, table, row));
         EnforceCheckConstraints(table.Definition, values, cascaded: false);
         _database.AcceptCounters();   // the row stands: a later failure of the statement keeps its counting, as ACE's does

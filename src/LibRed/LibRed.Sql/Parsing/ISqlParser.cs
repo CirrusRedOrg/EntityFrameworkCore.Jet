@@ -28,5 +28,11 @@ public interface ISqlParser
     /// <summary>Parses a complete bare scalar expression (e.g. a column DEFAULT value), consuming
     /// the entire input apart from skipped whitespace/comments. Throws <see cref="SqlParseException"/>
     /// on syntax errors or trailing tokens.</summary>
-    Expression ParseExpression(string sql);
+    /// <param name="sql">The expression text.</param>
+    /// <param name="impliedColumn">The column a field's <c>ValidationRule</c> is set on, which its text may leave
+    /// unwritten: a comparison, <c>BETWEEN</c>, <c>IN</c>, <c>LIKE</c> or <c>IS</c> that starts a term with no left
+    /// operand takes the column (<c>&gt;= 0</c>, <c>=1 Or =2</c>, <c>Not Between 1 And 3</c>), and a term that is not
+    /// a predicate is compared with it for equality (<c>5</c>, <c>True</c>, <c>'a' Or 'b'</c>, <c>IsNumeric([V])</c>)
+    /// — verified vs ACE. Null for an ordinary expression.</param>
+    Expression ParseExpression(string sql, string? impliedColumn = null);
 }

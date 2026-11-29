@@ -370,6 +370,15 @@ statement is rolled back, its writes go but the session's reservation stays, cle
 refilled: the pages the undone writes took from it go to the free map, and the next request takes the
 reservation's next page. Those pages are left free below it, as zero pages once the file has grown past them. The
 undone writes are never on disk — inside a transaction ACE writes only the reservation's bits to the free map.
+A refused row has stored its long values by then: ACE checks a Required column, a `ValidationRule` and an index that
+disallows Null once the row's long values are on their pages, on `INSERT` and `UPDATE` alike, so a refused row's
+chained value takes its pages from the reservation and a later statement of the session goes past them, as after a
+refused CHECK (measured). **A failed statement's single-page long values are the exception:** the pages they took from
+the reservation go back into it, so the session's next request — a single-page value, a chained one's first page —
+takes them again. That holds for every single-page value the statement wrote, the rows of an `INSERT … SELECT` it
+finished before the refused one included, and for a statement failing inside a user transaction; a chained value's
+pages, written in the same row or not, and the pages of a `ROLLBACK` (single-page values included) stay taken
+(measured).
 This is allocation policy, not an on-disk requirement; see `docs/design/page-allocation.md`.
 
 > LibRed allocates **through** this map (the `PageChannel`'s single `PageAllocator`, which also owns file growth), found as ACE finds it — through page 0's `0x18`

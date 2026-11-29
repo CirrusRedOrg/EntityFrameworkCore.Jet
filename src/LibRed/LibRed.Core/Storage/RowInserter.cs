@@ -42,7 +42,8 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table, Co
     /// Null for a row written with no defaults.</param>
     /// <param name="order">The columns the statement names, in the order it names them, which alone are held to their
     /// declared width (see <see cref="Table.Insert"/>); null for every column.</param>
-    /// <param name="validate">The caller's checks of the row, run once its ids are drawn (see <see cref="Table.Insert"/>).</param>
+    /// <param name="validate">The caller's checks of the row, run once its ids are drawn and its long values stored (see
+    /// <see cref="Table.Insert"/>).</param>
     /// <param name="reference">The caller's check of the row's references (see <see cref="Table.Insert"/>).</param>
     public void Insert(object?[] values, bool updateIndexes, object?[]? defaults = null, IReadOnlyList<int>? order = null,
         Action<object?[]>? validate = null, Action<object?[]>? reference = null)
@@ -60,8 +61,6 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table, Co
         // nothing between here and UpdateTdefCounters writes that page.
         byte[] tdef = _channel.ReadPageShared(_table.DefinitionPage).Span.ToArray();
         bool[]? generatedAutoNumbers = AssignAutoNumbers(format, values, tdef);
-        validate?.Invoke(values);
-        if (updateIndexes) EnforceNonNullKeys(values);   // after AssignAutoNumbers, so a counter key has its value
 
         // From here the row exists in two forms, and they are two ARRAYS. `values` stays as the caller gave
         // it — the logical row — and `storage` is the copy long values are materialised into, where a memo
@@ -70,6 +69,11 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table, Co
         // calculated expressions); only the encoder reads `storage`. See ToStorageValues.
         bool calculated = HasCalculatedColumns;
         object?[] storage = ToStorageValues(values);
+
+        // Checked once the long values are on their pages, as ACE checks a Required column, a ValidationRule and an
+        // index that disallows Null: the pages a refused row took stay held for the rest of the session (measured).
+        validate?.Invoke(values);
+        if (updateIndexes) EnforceNonNullKeys(values);   // after AssignAutoNumbers, so a counter key has its value
 
         // Encode first, to know how much room the record needs.
         var encoder = new RowCodec(_table.Columns, format,
@@ -120,7 +124,7 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table, Co
     /// <see cref="Table.Update(RowId, object?[], IReadOnlySet{int}, IReadOnlySet{int}?)"/>); null for none.
     /// </summary>
     public void Update(RowId id, object?[] values, IReadOnlySet<int> changedColumns, byte[]? buffer = null,
-        IReadOnlySet<int>? written = null)
+        IReadOnlySet<int>? written = null, Action<object?[]>? validate = null)
     {
         // An update is several writes — the old long values are freed, the new ones materialised onto pages,
         // then the row itself — and the row is the last of them, so it is the last thing that can fail (a
@@ -135,7 +139,8 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table, Co
         {
             // A changed column is always written, whatever the caller named.
             UpdateCore(id, values, changedColumns, buffer,
-                written is null || changedColumns.IsSubsetOf(written) ? written ?? changedColumns : new HashSet<int>(written.Concat(changedColumns)));
+                written is null || changedColumns.IsSubsetOf(written) ? written ?? changedColumns : new HashSet<int>(written.Concat(changedColumns)),
+                validate);
             if (ownTransaction) _channel.CommitTransaction(flush: false);
         }
         catch when (ownTransaction)
@@ -146,13 +151,11 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table, Co
     }
 
     private void UpdateCore(RowId id, object?[] values, IReadOnlySet<int> changedColumns, byte[]? buffer,
-        IReadOnlySet<int> written)
+        IReadOnlySet<int> written, Action<object?[]>? validate)
     {
         JetFormatBase format = _channel.Format;
         RejectExplicitCalculatedValues(values, changedColumns);
         WrapBytes(values);
-        EnforceNonNullKeys(values, changedColumns);
-        EnforceUniqueIndexes(values, id.Packed, changedColumns);
 
         // Two arrays, as on the insert path: `values` stays the logical row the caller gave, and `storage` is
         // where the long values become descriptors. The caller keeps the values it passed — an index entry
@@ -208,6 +211,11 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table, Co
         List<int> unwritten = MaterializeLongValues(storage, [.. replaced
             .Where(r => LongValueStore.Read(r.Descriptor, format).Storage == LongValueStore.StorageKind.Chained)
             .Select(r => r.Column.Index)]);
+
+        // Checked once the new long values are on their pages, as on the insert path (see Insert).
+        validate?.Invoke(values);
+        EnforceNonNullKeys(values, changedColumns);
+        EnforceUniqueIndexes(values, id.Packed, changedColumns);
         // A chain goes back at once; a single-page value's page this empties is held, as a delete holds it (measured).
         foreach ((ColumnDef column, byte[] descriptor) in replaced)
             FreeLongValue(column, descriptor, releaseAtClose: true);
@@ -1220,9 +1228,12 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table, Co
             return chained.Descriptor;
         }
 
-        // Pack onto the first free page that has room for the value plus its directory entry.
+        // Pack onto a free page that has room for the value plus its directory entry. Every page the free map offers has
+        // room for a MinLvalValue-byte value, so one no larger takes the first; a larger one is offered only the map's last
+        // page, and takes a fresh page when that has no room, though an earlier page has (measured: beside 2,278 and 478
+        // bytes free, a 256-byte value goes to the first, 258 to 400 bytes to the last, 600 to a new page).
         if (free.Page != 0)
-            foreach (int page in freePages)
+            foreach (int page in (uncompressed ?? payload).Length <= MinLvalValue ? freePages : freePages.TakeLast(1))
                 if (writer.TryAppend(page, payload, uncompressed) is (int row, int remaining))
                 {
                     if (remaining < MinLvalValue + format.DataRowDirectoryEntrySize)

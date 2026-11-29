@@ -194,8 +194,9 @@ public sealed class Table
     /// <param name="order">See <paramref name="defaults"/>. Only these columns are held to their declared width: a
     /// column the statement does not name holds its default, which a BIGBINARY column stores whole past its width
     /// (verified vs ACE). Null holds every column to it.</param>
-    /// <param name="validate">The caller's own checks of the row, run once its ids are drawn and before anything is
-    /// written — so a row they refuse still uses up its AutoNumber, as ACE's does (measured).</param>
+    /// <param name="validate">The caller's own checks of the row, run once its ids are drawn and its long values are on
+    /// their pages, before the row is written — so a row they refuse still uses up its AutoNumber, and the pages its long
+    /// values took stay held for the session, as ACE's do (measured).</param>
     /// <param name="reference">The caller's check of the row's references to other tables' rows, run once the row is
     /// written and before its keys go into the indexes, where ACE refuses a missing parent (measured: the refused row
     /// has taken its page).</param>
@@ -217,8 +218,11 @@ public sealed class Table
     /// they already had — are held to their declared width, refresh a calculated column that reads them, and have a
     /// memo/OLE value re-materialised with its old LVAL pages reclaimed; a memo/OLE column not written keeps its stored
     /// descriptor. Every row this table object updates is built in one buffer, as ACE builds a statement's
-    /// (RowCodec's <c>Encode</c>); a statement opens its own.</summary>
-    public void Update(RowId id, object?[] values, IReadOnlySet<int> changedColumns, IReadOnlySet<int>? writtenColumns = null)
+    /// (RowCodec's <c>Encode</c>); a statement opens its own. <paramref name="validate"/> is the caller's checks of the
+    /// row, run as <see cref="Insert"/> runs its own: once the written long values are on their pages, before the row is
+    /// rewritten.</summary>
+    public void Update(RowId id, object?[] values, IReadOnlySet<int> changedColumns, IReadOnlySet<int>? writtenColumns = null,
+        Action<object?[]>? validate = null)
     {
         Write(() =>
         {
@@ -232,7 +236,7 @@ public sealed class Table
                     changed.Add(i);
 
             new RowInserter(Channel, Definition, _databaseCollation).Update(id, values, changed,
-                _updateBuffer ??= new byte[Channel.Format.PageSize], writtenColumns);
+                _updateBuffer ??= new byte[Channel.Format.PageSize], writtenColumns, validate);
             foreach (IndexDef index in Definition.RealIndexes
                 .Where(i => i.Columns.Any(c => changed.Contains(c.Column.Index))))
                 MoveIndexEntry(index, original, values, id);

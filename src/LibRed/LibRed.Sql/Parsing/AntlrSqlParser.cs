@@ -44,7 +44,53 @@ public sealed class AntlrSqlParser : ISqlParser
         return lexer.NextToken().Type == TokenConstants.EOF;
     }
 
-    public Expression ParseExpression(string sql) => AstBuilder.BuildExpression(ExpressionTree(sql));
+    public Expression ParseExpression(string sql, string? impliedColumn = null) => impliedColumn is null
+        ? AstBuilder.BuildExpression(ExpressionTree(sql))
+        : Criterion(AstBuilder.BuildExpression(ExpressionTree(WithImpliedOperand(sql, impliedColumn))),
+            new ColumnReference(null, impliedColumn));
+
+    /// <summary><paramref name="sql"/> with <paramref name="column"/> written in front of every comparison, BETWEEN,
+    /// IN, LIKE or IS that starts a term — at the start, after an opening parenthesis, after AND, OR, XOR, EQV or IMP,
+    /// and after a NOT that itself starts one (an infix NOT, as in <c>[V] Not Between</c>, has its operand).</summary>
+    private static string WithImpliedOperand(string sql, string column)
+    {
+        var lexer = new AccessSqlLexer(new AntlrInputStream(sql)) { Comments = false };
+        lexer.RemoveErrorListeners();   // a malformed rule is the parse's error to report
+        var text = new System.Text.StringBuilder(sql);
+        int inserted = 0;
+        bool termStarts = true;
+        foreach (IToken token in lexer.GetAllTokens())
+        {
+            if (termStarts && token.Type is AccessSqlLexer.EQ or AccessSqlLexer.NEQ or AccessSqlLexer.LT
+                    or AccessSqlLexer.LTE or AccessSqlLexer.GT or AccessSqlLexer.GTE
+                    or AccessSqlLexer.BETWEEN or AccessSqlLexer.IN or AccessSqlLexer.LIKE or AccessSqlLexer.IS)
+            {
+                string operand = $"[{column}] ";
+                text.Insert(token.StartIndex + inserted, operand);
+                inserted += operand.Length;
+            }
+            termStarts = token.Type is AccessSqlLexer.LPAREN or AccessSqlLexer.AND or AccessSqlLexer.OR
+                    or AccessSqlLexer.XOR or AccessSqlLexer.EQV or AccessSqlLexer.IMP
+                || token.Type == AccessSqlLexer.NOT && termStarts;
+        }
+        return text.ToString();
+    }
+
+    /// <summary>A field rule's terms — the operands of its AND, OR, XOR, EQV, IMP and NOT — each a predicate, or else
+    /// compared with <paramref name="column"/> for equality.</summary>
+    private static Expression Criterion(Expression rule, ColumnReference column) => rule switch
+    {
+        BinaryExpression { Operator: BinaryOperator.And or BinaryOperator.Or or BinaryOperator.Xor
+            or BinaryOperator.Eqv or BinaryOperator.Imp } logical =>
+            logical with { Left = Criterion(logical.Left, column), Right = Criterion(logical.Right, column) },
+        UnaryExpression { Operator: UnaryOperator.Not } not => not with { Operand = Criterion(not.Operand, column) },
+        BinaryExpression { Operator: BinaryOperator.Equal or BinaryOperator.NotEqual or BinaryOperator.LessThan
+            or BinaryOperator.LessThanOrEqual or BinaryOperator.GreaterThan or BinaryOperator.GreaterThanOrEqual
+            or BinaryOperator.Like or BinaryOperator.In } => rule,
+        UnaryExpression { Operator: UnaryOperator.IsNull or UnaryOperator.IsNotNull } => rule,
+        BetweenExpression or InListExpression or InSubqueryExpression or ExistsExpression => rule,
+        _ => new BinaryExpression(BinaryOperator.Equal, column, rule),
+    };
 
     /// <summary>The parse tree of a standalone expression, before it is lowered to the AST — for a caller that needs
     /// the text as written (its tokens) as well as its structure. Such text is stored text — a DEFAULT, a CHECK —

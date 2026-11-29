@@ -280,9 +280,10 @@
   > appears, after whatever pool the blob being rewritten already had).
   >
   > **Unmodelled properties round-trip verbatim.** LibRed *interprets* `DefaultValue`, `Required`,
-  > `AllowZeroLength`, `CheckConstraints` and the text `ValidationRule`/`ValidationText` (the last two are
-  > **read-only**: surfaced through `INFORMATION_SCHEMA.{TABLES,COLUMNS}.VALIDATION_RULE/VALIDATION_TEXT` to match
-  > EFCore.Jet's ADOX `Jet OLEDB:{Table,Column} Validation Rule/Text`, but not yet written or enforced), while a
+  > `AllowZeroLength`, `CheckConstraints` and the text `ValidationRule`/`ValidationText` (the last two read and
+  > enforced, [page-02c](page-02c-default-values.md#validation-rules), and surfaced through
+  > `INFORMATION_SCHEMA.{TABLES,COLUMNS}.VALIDATION_RULE/VALIDATION_TEXT` to match EFCore.Jet's ADOX
+  > `Jet OLEDB:{Table,Column} Validation Rule/Text`, but not written: ACE's SQL has no syntax for them), while a
   > database-first file may carry many more per column (`Format`, the numeric `DecimalPlaces`, …).
   > `AllowZeroLength` is a Boolean DAO writes on every text field it creates — `0` unless asked for `1` — and a
   > column SQL DDL creates carries none; ACE refuses a zero-length string where it reads `0` ("Field

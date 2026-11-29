@@ -1515,7 +1515,7 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
                 return _parameters.TypeOf(parameter.Name);
             case ColumnReference column:
                 return DeclaredColumnType(column, columns)
-                    ?? (ExpressionEvaluator.IsNiladicFunction(column) ? typeof(DateTime) : null);
+                    ?? (ExpressionEvaluator.IsNiladicFunction(column) ? DeclaredType(new FunctionCall(column.Column, []), columns) : null);
             case SystemVariableExpression variable:
                 return variable.Name.Equals("ROWCOUNT", StringComparison.OrdinalIgnoreCase)
                     ? typeof(int) : _session?.LastIdentity?.GetType();

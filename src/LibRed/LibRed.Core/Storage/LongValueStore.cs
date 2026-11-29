@@ -156,8 +156,7 @@ public sealed class LongValueStore(PageChannel channel)
         ValidateLength(payload.Length, format);
         if (payload.Length <= format.LongValueMaxSinglePage)
         {
-            int page = _allocator.Allocate();
-            WriteChunkPage(page, payload); // a single-page row is the payload itself (no next pointer)
+            int page = WriteNewPage(payload); // a single-page row is the payload itself (no next pointer)
             return (
                 Descriptor(format, payload.Length, StorageKind.SinglePage, page), [page], page);
         }
@@ -199,6 +198,7 @@ public sealed class LongValueStore(PageChannel channel)
     internal int WriteNewPage(byte[] row, byte[]? uncompressed = null)
     {
         int page = _allocator.Allocate();
+        _allocator.TookForSingleValue(page);
         WriteChunkPage(page, row, uncompressed: uncompressed);
         return page;
     }

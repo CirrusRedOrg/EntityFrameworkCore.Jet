@@ -31,24 +31,32 @@ internal sealed class PageAllocator
     private Dictionary<(int Row, int Page), int> _otherGroups = [];
     private Dictionary<(int Row, int Page), (int Page, int Held)> _dataGroups = [];
     private List<int> _heldUntilCommit = [];
+    private List<int> _singleValuePages = [];
 
-    /// <summary>Session allocation state captured with a transaction or savepoint's page images.</summary>
+    /// <summary>Session allocation state captured with a transaction or savepoint's page images.
+    /// <paramref name="SingleValuePages"/> is how many pages single-page long values had taken by then.</summary>
     internal sealed record AllocationState(int Start, uint Bits, int BitmapSlot, Dictionary<(int Row, int Page), int> Owners,
         Dictionary<(int Row, int Page), (int Start, byte Bits)> Groups, Dictionary<(int Row, int Page), int> OtherGroups,
-        Dictionary<(int Row, int Page), (int Page, int Held)> DataGroups, List<int> HeldUntilCommit);
+        Dictionary<(int Row, int Page), (int Page, int Held)> DataGroups, List<int> HeldUntilCommit, int SingleValuePages);
 
     internal AllocationState State =>
         new(_reservationStart, _reservationBits, _bitmapSlot, new(_owners), new(_groups), new(_otherGroups), new(_dataGroups),
-            [.. _heldUntilCommit]);
+            [.. _heldUntilCommit], _singleValuePages.Count);
+
+    /// <summary>Notes that <paramref name="page"/>, just allocated, holds a single-page long value (see
+    /// <see cref="RollBackTo"/>).</summary>
+    internal void TookForSingleValue(int page) => _singleValuePages.Add(page);
 
     /// <summary>
     /// Rolls the session's allocation back to <paramref name="state"/>, as ACE rolls back a transaction: all of it
     /// but the shared reservation, which a rollback does not give back. The pages the undone writes took from the
     /// reservation go to the global free map rather than back into it, and what it still holds stays held, its bits
-    /// clear (measured). Called once the undone writes are discarded, so the global map is again the one
-    /// <paramref name="state"/> was taken with.
+    /// clear (measured). A statement that <paramref name="failed"/> is the exception for the pages its single-page long
+    /// values took: those go back into the reservation, and the session's next request takes them again — where a
+    /// chained value's pages, a ROLLBACK's and a row's stay taken (measured). Called once the undone writes are
+    /// discarded, so the global map is again the one <paramref name="state"/> was taken with.
     /// </summary>
-    internal void RollBackTo(AllocationState state)
+    internal void RollBackTo(AllocationState state, bool failed)
     {
         int start = _reservationStart;
         uint bits = _reservationBits, before = state.Start == start ? state.Bits : 0;
@@ -57,6 +65,11 @@ internal sealed class PageAllocator
         // the rollback undid, and goes with it.
         if (Enumerable.Range(0, 32).Any(bit => (bits & 1u << bit) != 0 && FreeBit(start + bit, free) is null))
             (start, bits, before) = (state.Start, state.Bits, state.Bits);
+        int noted = Math.Min(state.SingleValuePages, _singleValuePages.Count);
+        if (failed)
+            foreach (int page in _singleValuePages.Skip(noted))
+                if (page >= start && page < start + 32) bits |= 1u << (page - start);
+        _singleValuePages.RemoveRange(noted, _singleValuePages.Count - noted);
         _reservationStart = start;
         _reservationBits = bits;
         _bitmapSlot = state.BitmapSlot;
@@ -341,6 +354,7 @@ internal sealed class PageAllocator
         _dataGroups.Clear();
         foreach (int page in _heldUntilCommit) Free(page);
         _heldUntilCommit.Clear();
+        _singleValuePages.Clear();
     }
 
     /// <summary>Returns an owner group's held pages to the free map — or, with <paramref name="toReservation"/>, to

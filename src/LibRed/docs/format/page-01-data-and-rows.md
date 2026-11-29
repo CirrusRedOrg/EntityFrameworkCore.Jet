@@ -34,10 +34,13 @@
 >
 > **ACE's own ceiling is 255, one below what the pointer allows** (measured): ACE fills a page to exactly
 > 255 rows and then starts another. It is not a space limit; a full page of single-`BYTE`-column rows still
-> has **2,297 of its 4,096 bytes free**. ACE also **removes the page from the table's free-pages map** on
-> reaching the cap, treating it exactly as it treats a full page — only a partial page stays in the map. So
-> a reader must not infer remaining room from free space, and must not infer it from free-map membership
-> either.
+> has **2,297 of its 4,096 bytes free**. ACE also **removes the page from the table's free-pages map** once
+> it holds 255 rows, treating it exactly as it treats a full page: not by the insert that brings it to 255,
+> after which the page stays in the map, but by the next insert, which finds it full and moves on to a new page
+> (verified, each state read after ACE's session closed: 255 single-row inserts leave the page in the map, and
+> the 256th, in the same session or a later one, clears it and sets the new page's bit; a 600-row
+> `INSERT … SELECT` leaves only its last page there). So a reader must not infer remaining room from free
+> space, and must not infer it from free-map membership either.
 >
 > **The row count really is two bytes, though nothing ACE writes proves it.** ACE never sets the high byte
 > at `0x0D` — its own counts never exceed 255 — so ACE-written files alone cannot distinguish a two-byte

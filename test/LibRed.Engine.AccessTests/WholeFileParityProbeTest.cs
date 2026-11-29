@@ -493,6 +493,30 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
         AssertSameFile(origin, delete ? ["DELETE FROM R WHERE V = 3601", insert] : [insert, insert]);
     }
 
+    /// <summary>Narrow rows fill a page to ACE's 255-row cap: the page stays in the free map while it holds 255, and
+    /// leaves it only when the next insert finds it full and moves on — in the same session, in a later one, and
+    /// within one INSERT … SELECT (measured, each state read after the session closed).</summary>
+    [Theory]
+    [InlineData(0, 254)]
+    [InlineData(0, 255)]
+    [InlineData(0, 256)]
+    [InlineData(255, 1)]
+    [InlineData(254, 2)]
+    [InlineData(0, -600)]
+    public void Narrow_rows_at_the_page_row_cap_leave_libred_and_ace_with_the_same_file(int before, int inserts)
+    {
+        string? origin = CreateThroughDao(Ace12, database =>
+        {
+            Invoke(database, "Execute", "CREATE TABLE N (B BYTE)", 128);
+            Invoke(database, "Execute", "CREATE TABLE Source (B BYTE)", 128);
+            for (int i = 0; i < -inserts; i++) Invoke(database, "Execute", $"INSERT INTO Source VALUES ({i % 200})", 128);
+            for (int i = 0; i < before; i++) Invoke(database, "Execute", $"INSERT INTO N VALUES ({i % 200})", 128);
+        });
+        AssertSameFile(origin, inserts > 0
+            ? [.. Enumerable.Range(0, inserts).Select(i => $"INSERT INTO N VALUES ({i % 200})")]
+            : ["INSERT INTO N (B) SELECT B FROM Source"]);
+    }
+
     /// <summary>A table whose indexes carry properties of their own — set through DAO, in blocks under each index's
     /// name — beside a column's, with the plain index named apart from its column.</summary>
     private static string? IndexPropertiesOrigin() => CreateThroughDao(Ace12, database =>

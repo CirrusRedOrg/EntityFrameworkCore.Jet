@@ -27,6 +27,15 @@
 (on a Memo column). `0x08` is set on no column seen, and must not be: ACE reads and writes such a table
 normally, but a compact drops the column, every column after it and every row of the table (verified).
 
+> **`0x40` marks a Replication ID AutoNumber, and generates nothing itself** (verified on a table made in Access's
+> designer). Access writes the column — type `0x0F` GUID — with `0x40`, with a column `DefaultValue` of
+> `GenGUID()`, and with a table property `ColIsGuid` naming it. It is the default that fills the column: a row
+> inserted without it gets a new GUID, an explicit value is kept, and an explicit Null is refused by the primary
+> key. With the default cleared (DAO's `Field.DefaultValue = ""`) the flag stays, and an insert without the column
+> stores Null — refused by the primary key, *"Index or primary key cannot contain a Null value."* Neither DAO
+> (`dbAutoIncrField` on a `dbGUID` field is *"Invalid argument"*) nor SQL (`GUID DEFAULT GenGUID()`) sets `0x40`.
+> LibRed generates through the default as ACE does, and keeps the flag as read.
+
 > **`0x10` and `0x20` mark the engine's own catalog (verified).** `0x10` is set on every column of
 > `MSysObjects`, `MSysACEs`, `MSysQueries`, `MSysRelationships` and `MSysComplexColumns`, and on no other —
 > not on the other `MSys*` tables Access creates (`MSysAccessStorage`, `MSysResources`, `MSysNavPane*`,

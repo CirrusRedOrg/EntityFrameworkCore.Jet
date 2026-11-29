@@ -303,7 +303,9 @@ the documented 255-column, 32-index, and 64-character-name limits.
 >
 > ACE's **DDL** is stricter than its storage path (verified): it refuses a name that **begins with a space** or
 > contains a **control character** — a tab and U+0001 measured, for tables and columns, *"' Lead' is not a
-> valid name."* A trailing space is accepted and kept (`[Trail ]` stays `Trail `). The same rules — the forbidden
+> valid name."* The refused range is the C0 controls only, U+0001–U+001F, for a table, a column and an index alike,
+> through SQL and through DAO; DEL (U+007F), the C1 controls (U+0080–U+009F, measured at U+0080, U+0081, U+009F)
+> and U+00A0 are accepted (verified). A trailing space is accepted and kept (`[Trail ]` stays `Trail `). The same rules — the forbidden
 > characters, 64 characters, a leading space — hold for a **view** and a **stored procedure**, with one
 > exception: `CREATE VIEW` drops a leading space rather than refusing it (`[ View]` is stored as `View`), where
 > `CREATE PROCEDURE` refuses it. A foreign key's name is also an index name on its table, so `ADD CONSTRAINT …

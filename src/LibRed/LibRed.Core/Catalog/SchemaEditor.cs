@@ -1445,8 +1445,9 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
                 $"ALTER TABLE '{oldName}' RENAME TO '{newName}': a table or query named '{newName}' already exists.",
                 newName);
 
-        // The object's MSysObjects row — its Id is the table's TDEF page.
-        UpdateCatalogRows("MSysObjects", "Id", table.DefinitionPage, required: true, ("Name", newName));
+        // The object's MSysObjects row — its Id is the table's TDEF page — whose DateUpdate the rename advances
+        // (measured through DAO's TableDef.Name), in the same row write.
+        UpdateCatalogRows("MSysObjects", "Id", table.DefinitionPage, required: true, ("Name", newName), ("DateUpdate", DateTime.Now));
         RepointRelationships(columnOf: null, oldName, newName);
         return true;
     }
@@ -1549,6 +1550,9 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         // held until the statement ends. Re-read for the second, so it replaces the chain the first wrote.
         WriteTdef(table.DefinitionPage, parts);
         WriteTdef(table.DefinitionPage, TableDefinition.ReadParts(_channel, table.DefinitionPage));
+        // The index's own properties go with it, under its new name (measured).
+        RewriteObjectProperties(table.DefinitionPage, blob =>
+            PropertyBlob.RenameOwner(blob, oldName, newName, PropertyBlob.IndexBlock));
         _catalog.Invalidate();
         return true;
     }
@@ -1556,16 +1560,9 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
     /// <summary>Re-owns the renamed column's extended-property block in its table's <c>MSysObjects.LvProp</c>
     /// blob, so its DefaultValue/Required/validation survive the rename (ACE does this — verified). No-op when
     /// the column had no properties.</summary>
-    private void RenameColumnProperties(int tdefPage, string oldName, string newName)
-    {
-        if (ReadObjectProperties(tdefPage) is not { Length: > 0 } blob) return;
-
-        byte[] renamed = RewriteCalculatedReferences(
-            PropertyBlob.RenameOwner(blob, oldName, newName), oldName, newName);
-        // Nothing owned by, or referring to, this column — leave the blob exactly as it was.
-        if (renamed.AsSpan().SequenceEqual(blob)) return;
-        WriteObjectProperties(tdefPage, renamed);
-    }
+    private void RenameColumnProperties(int tdefPage, string oldName, string newName) =>
+        RewriteObjectProperties(tdefPage, blob =>
+            RewriteCalculatedReferences(PropertyBlob.RenameOwner(blob, oldName, newName), oldName, newName));
 
     /// <summary>The extended-property blob <c>MSysObjects.LvProp</c> holds for an object — every column's
     /// DefaultValue, Required, ValidationRule, Format, Description, AllowZeroLength and the rest, plus the
@@ -1873,6 +1870,8 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
                 removeLogical: b => _catalog.Names.Equals(NameOf(b.Name), indexName)))
             QueueIndexMap(index, maps, owned, retire);
         WriteTdef(table.DefinitionPage, parts);
+        // The index's own properties leave with it (measured).
+        RewriteObjectProperties(table.DefinitionPage, blob => PropertyBlob.RemoveOwner(blob, indexName, PropertyBlob.IndexBlock));
 
         RetireMapRecords(retire, maps, owned);
         var allocator = _channel.Allocator;
@@ -3180,14 +3179,23 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
     /// an LvProp page and updates the row. No-op when the column had no properties. With
     /// <paramref name="alsoTableAppendOnly"/> the table-level <c>AppendOnly</c> property leaves in the same rewrite —
     /// for the table's last append-only memo.</summary>
-    private void RemoveColumnProperties(int tdefPage, string columnName, bool alsoTableAppendOnly = false)
+    private void RemoveColumnProperties(int tdefPage, string columnName, bool alsoTableAppendOnly = false) =>
+        RewriteObjectProperties(tdefPage, blob =>
+        {
+            byte[] cleaned = PropertyBlob.RemoveOwner(blob, columnName);
+            return alsoTableAppendOnly ? ReplaceTableProperty(cleaned, AppendOnlyProperty, null) : cleaned;
+        });
+
+    /// <summary>Rewrites a table's <c>MSysObjects.LvProp</c> blob through <paramref name="rewrite"/>, storing the
+    /// result only when it differs: an object with no properties, or nothing <paramref name="rewrite"/> touches,
+    /// keeps its blob exactly as it was.</summary>
+    private void RewriteObjectProperties(int tdefPage, Func<byte[], byte[]> rewrite)
     {
         if (ReadObjectProperties(tdefPage) is not { Length: > 0 } blob) return;
 
-        byte[] cleaned = PropertyBlob.RemoveOwner(blob, columnName);
-        if (alsoTableAppendOnly) cleaned = ReplaceTableProperty(cleaned, AppendOnlyProperty, null);
-        if (cleaned.Length == blob.Length) return; // nothing to remove
-        WriteObjectProperties(tdefPage, cleaned);
+        byte[] rewritten = rewrite(blob);
+        if (rewritten.AsSpan().SequenceEqual(blob)) return;
+        WriteObjectProperties(tdefPage, rewritten);
     }
 
     /// <summary>True if <paramref name="block"/> is the incoming relationship block that cross-links to the

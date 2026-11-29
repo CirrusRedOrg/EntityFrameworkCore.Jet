@@ -85,7 +85,8 @@
   `Id` = TDEF page; `ParentId` = `0x0F000001` (the database's "Tables" container, constant);
   `Type` = `1`; `Name`; `Flags` = `0`; `Owner` = the 2-byte binary SID of the **admin** user, who creates it,
   *as this file masks it* (see the SID note below — the bytes differ per database); and `DateCreate` /
-  `DateUpdate`. The other
+  `DateUpdate`. A change to the table's definition advances `DateUpdate` and leaves `DateCreate`; so does a
+  rename, which changes only the row's `Name` and `DateUpdate` (verified, DAO's `TableDef.Name`). The other
   columns (`Connect`, `Database`, `ForeignName`, `Lv*`, `RmtInfo*`) are null **except `LvProp`**,
   an OLE long-value blob ("MR2"-prefixed) holding the object's **extended properties** — including
   column-level properties such as *Required* (see §3.4) and *DefaultValue*.
@@ -185,6 +186,11 @@
   > column's (verified). Access usually names an index for its column, which is why the type, not the name, must decide
   > the owner. LibRed keeps each
   > block's type as read, so a column's properties are only ever those in a `0x01` block of its name.
+  >
+  > An index's block follows the index (verified, properties set through DAO): renaming the index (DAO's
+  > `Index.Name`) re-owns its block under the new name, in place, and `DROP INDEX`, or `DROP CONSTRAINT` on a
+  > primary key, removes it, leaving the name pool as it was. `DROP CONSTRAINT` on a relationship removes the
+  > child's backing index but **leaves that index's block** in the blob.
   >
   > **An owner need not be spelt as the table stores the column's name, and ACE matches it two ways** (verified,
   > owners respelt in an ACE-built General v0 file). A row write finds the column's `DefaultValue`, `Required` and

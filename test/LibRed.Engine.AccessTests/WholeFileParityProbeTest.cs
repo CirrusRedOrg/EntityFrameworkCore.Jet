@@ -493,6 +493,88 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
         AssertSameFile(origin, delete ? ["DELETE FROM R WHERE V = 3601", insert] : [insert, insert]);
     }
 
+    /// <summary>A table whose indexes carry properties of their own — set through DAO, in blocks under each index's
+    /// name — beside a column's, with the plain index named apart from its column.</summary>
+    private static string? IndexPropertiesOrigin() => CreateThroughDao(Ace12, database =>
+    {
+        dynamic db = database;
+        db.Execute("CREATE TABLE P (Id LONG CONSTRAINT pkP PRIMARY KEY)", 128);
+        db.Execute("CREATE TABLE T (Id LONG CONSTRAINT pkT PRIMARY KEY, Label TEXT(10), Other TEXT(10), Pid LONG CONSTRAINT fkT REFERENCES P (Id))", 128);
+        db.Execute("CREATE INDEX IX_Label ON T (Label)", 128);
+        db.Execute("CREATE INDEX IX_Other ON T (Other)", 128);
+        db.TableDefs.Refresh();
+        dynamic table = db.TableDefs["T"];
+        dynamic label = table.Fields["Label"];
+        label.Properties.Append(label.CreateProperty("Description", 10, "a column note"));
+        foreach ((string index, string note) in new[] { ("fkT", "fk note"), ("pkT", "pk note"), ("IX_Label", "an index note"), ("IX_Other", "other note") })
+        {
+            dynamic ix = table.Indexes[index];
+            ix.Properties.Append(ix.CreateProperty("Note", 10, note));
+        }
+    });
+
+    /// <summary>DROP INDEX and DROP CONSTRAINT on a key take the index's own property block out of the table's blob,
+    /// and a relationship's DROP CONSTRAINT leaves its index's block where it was (measured).</summary>
+    [Theory]
+    [InlineData("DROP INDEX IX_Label ON T")]
+    [InlineData("ALTER TABLE T DROP CONSTRAINT pkT")]
+    [InlineData("ALTER TABLE T DROP CONSTRAINT fkT")]
+    public void Dropping_an_index_with_properties_leaves_libred_and_ace_with_the_same_file(string statement) =>
+        AssertSameFile(IndexPropertiesOrigin(), [statement]);
+
+    /// <summary>Renaming an index — through DAO's <c>Index.Name</c>, as ACE has no SQL for it — re-owns its property
+    /// block under the new name; renaming a table — DAO's <c>TableDef.Name</c> — advances its DateUpdate, which the
+    /// whole-file comparison masks, so it is checked on its own (measured).</summary>
+    [Theory]
+    [InlineData("index")]
+    [InlineData("table")]
+    public void A_rename_leaves_libred_and_ace_with_the_same_file(string kind)
+    {
+        string? origin = IndexPropertiesOrigin();
+        Assert.SkipWhen(origin is null, "DAO is not registered in this bitness.");
+        string ace = TemporaryDatabase.CopyPath(origin, "wholefile-ace-");
+        string noise = TemporaryDatabase.CopyPath(origin, "wholefile-noise-");
+        string libred = TemporaryDatabase.CopyPath(origin, "wholefile-libred-");
+        try
+        {
+            DateTime before = DateUpdate(origin, "T");
+            Thread.Sleep(1100);   // DateUpdate counts whole seconds and less; a second apart shows it moved
+            dynamic db = Invoke(AceTestDatabase.CreateDaoEngine()!, "OpenDatabase", ace)!;
+            try
+            {
+                if (kind == "index") db.TableDefs["T"].Indexes["IX_Label"].Name = "IX_Renamed";
+                else db.TableDefs["T"].Name = "T2";
+            }
+            finally
+            {
+                db.Close();
+                AceTestDatabase.ReleaseAbandonedComObjects();
+            }
+            RunThroughAce(noise, [], dao: true);
+            Assert.All(RunThroughLibRed(libred, [kind == "index" ? "ALTER TABLE T RENAME INDEX IX_Label TO IX_Renamed" : "ALTER TABLE T RENAME TO T2"]),
+                Assert.Null);
+
+            string renamed = kind == "index" ? "T" : "T2";
+            Assert.True(DateUpdate(ace, renamed) > before, "ACE's rename did not advance DateUpdate.");
+            Assert.True(DateUpdate(libred, renamed) > before, "LibRed's rename did not advance DateUpdate.");
+            (string report, int pages) = Compare(origin, ace, noise, libred);
+            Assert.True(pages == 0, report);
+        }
+        finally
+        {
+            foreach (string path in new[] { origin, ace, noise, libred }) TemporaryDatabase.Delete(path);
+        }
+    }
+
+    /// <summary>The named object's <c>MSysObjects.DateUpdate</c>.</summary>
+    private static DateTime DateUpdate(string path, string name)
+    {
+        using var database = JetDatabase.Open(path, readOnly: true);
+        Table objects = database.OpenTable("MSysObjects");
+        int nameAt = objects.Definition.RequireColumn("Name").Index, updateAt = objects.Definition.RequireColumn("DateUpdate").Index;
+        return (DateTime)objects.Rows().Single(v => v[nameAt] as string == name)[updateAt]!;
+    }
+
     /// <summary>A row refused after its long values are stored, then more rows in the same session: a failed statement
     /// gives the pages its single-page values took back to the session's reservation, so the next value takes them
     /// again, where a chained value's pages stay taken, and a ROLLBACK keeps both (measured).</summary>

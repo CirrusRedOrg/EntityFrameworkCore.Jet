@@ -33,10 +33,11 @@ public static class PropertyBlob
     internal const int BlockHeaderSize = 6;
 
     /// <summary>The block types: the property-name pool, and the value blocks owned by the table (empty owner
-    /// name) and by a column. An index's block is <c>0x0002</c>, kept as read (<see cref="Property.Block"/>).</summary>
+    /// name), by a column, and by an index, under the index's own name (kept as read: <see cref="Property.Block"/>).</summary>
     internal const ushort NameListBlock = 0x0080;
     internal const ushort TableBlock = 0x0000;
     internal const ushort ColumnBlock = 0x0001;
+    internal const ushort IndexBlock = 0x0002;
 
     /// <summary>A name-pool entry's, and an owner's, UTF-16 byte length ahead of the text.</summary>
     internal const int NameLengthSize = 2;
@@ -284,13 +285,13 @@ public static class PropertyBlob
     }
 
     /// <summary>
-    /// Removes the property-value block owned by <paramref name="owner"/> (a column being dropped), keeping
-    /// every other block — including the name pool — verbatim. The name pool is deliberately left untouched
-    /// so the surviving blocks' name indexes stay valid (an unreferenced pooled name is harmless). Returns
-    /// the blob unchanged if the owner has no block. This is what ACE does on DROP COLUMN (verified: a dropped
-    /// column's DefaultValue/Required entry disappears from the blob).
+    /// Removes the property-value block of type <paramref name="type"/> owned by <paramref name="owner"/> (a column
+    /// or an index being dropped), keeping every other block — including the name pool — verbatim. The name pool is
+    /// deliberately left untouched so the surviving blocks' name indexes stay valid (an unreferenced pooled name is
+    /// harmless). Returns the blob unchanged if the owner has no block. This is what ACE does on DROP COLUMN and
+    /// DROP INDEX (verified: the dropped column's or index's entries disappear from the blob, the pool stays).
     /// </summary>
-    public static byte[] RemoveOwner(ReadOnlySpan<byte> blob, string owner)
+    public static byte[] RemoveOwner(ReadOnlySpan<byte> blob, string owner, ushort type = ColumnBlock)
     {
         if (blob.Length == 0) return [];
 
@@ -300,21 +301,21 @@ public static class PropertyBlob
         result.AddRange(blob[..SignatureSize]);
         foreach (ParsedBlock block in parsed.Blocks)
         {
-            // Only the column's own block: an index's can carry the same name.
-            bool drop = block.Type == ColumnBlock && TextFold.SameName(ReadOwner(block.Body), owner);
+            // Only the owner's block of that type: a column's and an index's can carry the same name.
+            bool drop = block.Type == type && TextFold.SameName(ReadOwner(block.Body), owner);
             if (!drop) result.AddRange(block.Raw);
         }
         return [.. result];
     }
 
     /// <summary>
-    /// Renames the owner of a property block (a column being renamed), keeping the block's property entries —
-    /// and every other block, including the name pool — byte-for-byte. Only the owner record's name and the two
-    /// lengths that describe it change; the unmodelled field at +2 is carried through. Returns the blob
-    /// unchanged if the owner has no block. This is what ACE does on a column rename: the column keeps its
-    /// DefaultValue/Required (verified — <c>RenameFanOutProbeTest</c>).
+    /// Renames the owner of a property block of type <paramref name="type"/> (a column or an index being renamed),
+    /// keeping the block's property entries — and every other block, including the name pool — byte-for-byte. Only
+    /// the owner record's name and the two lengths that describe it change; the unmodelled field at +2 is carried
+    /// through. Returns the blob unchanged if the owner has no block. This is what ACE does on a column rename, and
+    /// on DAO's index rename: the column keeps its DefaultValue/Required, the index its properties (verified).
     /// </summary>
-    public static byte[] RenameOwner(ReadOnlySpan<byte> blob, string oldOwner, string newOwner)
+    public static byte[] RenameOwner(ReadOnlySpan<byte> blob, string oldOwner, string newOwner, ushort type = ColumnBlock)
     {
         if (blob.Length == 0) return [];
 
@@ -324,7 +325,7 @@ public static class PropertyBlob
         result.AddRange(blob[..SignatureSize]);
         foreach (ParsedBlock block in parsed.Blocks)
         {
-            if (block.Type != ColumnBlock || !TextFold.SameName(ReadOwner(block.Body), oldOwner))
+            if (block.Type != type || !TextFold.SameName(ReadOwner(block.Body), oldOwner))
             {
                 result.AddRange(block.Raw);
                 continue;

@@ -115,12 +115,11 @@ public class LibRedDatabaseModelFactory(IDiagnosticsLogger<DbLoggerCategory.Scaf
     {
         foreach (DatabaseTable view in views)
         {
-            IReadOnlyList<(string Name, ColumnDef Column)> columns = SchemaRowsets.ViewColumnDefinitions(database, view.Name);
+            IReadOnlyList<(string Name, ColumnDef Column, bool Nullable)> columns = SchemaRowsets.ViewColumnDefinitions(database, view.Name);
             for (int ordinal = 0; ordinal < columns.Count; ordinal++)
             {
-                (string name, ColumnDef definition) = columns[ordinal];
+                (string name, ColumnDef definition, bool nullable) = columns[ordinal];
                 string storeType = JetStoreType.StoreType(definition);
-                bool nullable = JetStoreType.TypeHoldsNull(definition);
 
                 _logger.ColumnFound(
                     view.Name,

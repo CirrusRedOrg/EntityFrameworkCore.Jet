@@ -180,7 +180,7 @@ public static class SchemaRowsets
                     {
                         var column = described[i];
                         ColumnDef? c = column.Source?.Column;
-                        bool nullable = c is not null ? JetStoreType.TypeHoldsNull(c) : JetStoreType.ClrTypeHoldsNull(column.ClrType);
+                        bool nullable = ViewColumnNullable(column);
                         rows.Add(c is not null
                             ? [null, null, view, column.Name, null, null, (long)(i + 1),
                                 false, null, ViewColumnFlags(c, column.Origin), nullable,
@@ -643,8 +643,15 @@ public static class SchemaRowsets
     /// <summary>A view's columns, each with its name in the view: the table column it reads where it reads one
     /// straight through, and otherwise a column of the Jet type whose OLE DB code ACE reports for it, text with no
     /// length being long text. A view LibRed cannot plan has none (<see cref="ViewColumns"/>).</summary>
-    public static IReadOnlyList<(string Name, ColumnDef Column)> ViewColumnDefinitions(JetDatabase database, string view) =>
-        [.. ViewColumns(database, view).Select(c => (c.Name, c.Source?.Column ?? ColumnOf(c)))];
+    public static IReadOnlyList<(string Name, ColumnDef Column, bool Nullable)> ViewColumnDefinitions(JetDatabase database, string view) =>
+        [.. ViewColumns(database, view).Select(c => (c.Name, c.Source?.Column ?? ColumnOf(c), ViewColumnNullable(c)))];
+
+    /// <summary>Whether a view's column can be Null: as its type allows, a table column's Required property aside
+    /// (see <see cref="JetStoreType.TypeHoldsNull"/>) — and a Yes/No column from the side an outer join pads, which
+    /// LibRed returns as Null where ACE reads False and reports it not nullable (src/LibRed/README.md).</summary>
+    private static bool ViewColumnNullable(Execution.OutputColumn column) =>
+        (column.Source?.Column is { } c ? JetStoreType.TypeHoldsNull(c) : JetStoreType.ClrTypeHoldsNull(column.ClrType))
+        || column.Padded && column.ClrType == typeof(bool);
 
     /// <summary>A view column no table column stands behind, as the Jet type whose OLE DB code ACE reports for it.</summary>
     private static ColumnDef ColumnOf(Execution.OutputColumn column)

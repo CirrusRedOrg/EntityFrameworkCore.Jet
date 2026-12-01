@@ -236,6 +236,14 @@ Treat the number as of its date — an EF Core version bump moves it.
   and `MAX(F)` give `Int32 -1`, `True` and `False`, where ACE gives `Double -1`, `Int16 -1` and `Int16 0`; and
   `SUM` of an Int32 is an Int32, where ACE widens it to a Double. LibRed's numeric aggregates follow the types
   LINQ's `Sum` overloads give, which is what EF Core reads them as (`RunningAggregate`), not ACE's widened ones.
+  **A Yes/No column on an outer join's unmatched side is deliberately Null, as the SQL standard pads it, not ACE's
+  False** (owner's decision, 2026-12-02; do not restore ACE's reading). ACE returns such a column as False in the
+  select list, the expressions over it, `ORDER BY` and `DISTINCT`, while `WHERE`, aggregates and `INSERT … SELECT`
+  still see the Null. LibRed gives the Null throughout, which is also what EF Core reads a LEFT JOIN's `bool?` as. So
+  `SELECT DISTINCT p.ID, t.F FROM p LEFT JOIN t ON …` returns Null for `t.F` on unmatched rows, and `ORDER BY t.F`
+  sorts them first, as Nulls, and `GROUP BY t.F` gives them a Null group of their own, where ACE refuses the query
+  with "No current record." (`JoinQueryTests`). A view's Yes/No column from that side, or computed from one, is reported nullable in the
+  Columns rowset and scaffolds as `bool?`, where ACE reports it not nullable (`ScaffoldingTests`).
   **A CURRENCY zero deliberately differs from ACE's in scale:** a column defaulting to `0` reads as the Decimal
   `0` from LibRed and `0.0000` from ACE. The values are equal.
   **A DateTime parameter is deliberately a date**, where ACE, under the OLE DB client's default binding

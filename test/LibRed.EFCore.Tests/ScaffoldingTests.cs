@@ -160,6 +160,46 @@ public class ScaffoldingTests
         finally { try { File.Delete(path); } catch (IOException) { } }
     }
 
+    // A view's Yes/No column from the side an outer join pads, or computed from one, scaffolds as nullable, since LibRed returns the padded Null
+    // (README; ACE reads False there and reports the column not nullable). Passed through a grouping or a derived table
+    // it stays nullable; on an inner join it is not; an AutoNumber stays not nullable wherever it comes from.
+    [Fact]
+    public void A_views_YesNo_column_from_an_outer_joins_padded_side_scaffolds_as_nullable()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"scaffold-padded-{Guid.NewGuid():N}.accdb");
+        File.Copy(Northwind, path);
+        try
+        {
+            using (var conn = new LibRedConnection($"Data Source={path}"))
+            {
+                conn.Open();
+                foreach (string sql in (string[])
+                    [
+                        "CREATE TABLE YS (ID COUNTER PRIMARY KEY, F YESNO)",
+                        "CREATE TABLE L (ID LONG PRIMARY KEY)",
+                        "CREATE VIEW VO AS SELECT L.ID, YS.ID AS YID, YS.F, NOT YS.F AS X FROM L LEFT JOIN YS ON L.ID = YS.ID",
+                        "CREATE VIEW VI AS SELECT YS.F FROM L INNER JOIN YS ON L.ID = YS.ID",
+                        "CREATE VIEW VG AS SELECT YS.F FROM L LEFT JOIN YS ON L.ID = YS.ID GROUP BY YS.F",
+                        "CREATE VIEW VD AS SELECT D.F FROM (SELECT YS.F FROM L LEFT JOIN YS ON L.ID = YS.ID) AS D",
+                    ])
+                {
+                    using var cmd = conn.CreateCommand();
+                    cmd.CommandText = sql;
+                    cmd.ExecuteNonQuery();
+                }
+            }
+
+            var tables = Factory().Create($"Data Source={path}", new DatabaseModelFactoryOptions()).Tables;
+            string Nullability(string view) => string.Join(" ", tables.Single(t => t.Name == view).Columns
+                .Select(c => $"{c.Name}:{(c.IsNullable ? "N" : "R")}"));
+            Assert.Equal("ID:N YID:R F:N X:N", Nullability("VO"));
+            Assert.Equal("F:R", Nullability("VI"));
+            Assert.Equal("F:N", Nullability("VG"));
+            Assert.Equal("F:N", Nullability("VD"));
+        }
+        finally { try { File.Delete(path); } catch (IOException) { } }
+    }
+
     // A calculated column scaffolds as the type it reports, which INFORMATION_SCHEMA.COLUMNS gives too: ACE's Columns
     // rowset reports the Yes/No result as a not-nullable Yes/No and the Text result as long text of length 0, whatever
     // their descriptors store (measured, CalculatedColumnSqlAccessTests).

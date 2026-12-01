@@ -13,7 +13,9 @@ namespace LibRed.Engine.Tests;
 /// without; every other comparison takes the Boolean as -1 or 0.</item>
 /// <item>A value looked up in a Yes/No column — by a join, a subquery or an index the column leads — is taken by its
 /// truth, so 1 and 2 find True; looked up the other way, or under <c>&lt;&gt;</c> or NOT, it is a number.</item>
-/// <item>An outer join's unmatched Yes/No reads as False in the rows a query returns, and as Null to WHERE.</item>
+/// <item>An outer join's unmatched Yes/No is Null to WHERE, aggregates and joins. ACE reads it as False in the rows a
+/// query returns and refuses to group by it, where LibRed deliberately keeps the Null (README; pinned in
+/// JoinQueryTests).</item>
 /// </list>
 /// </summary>
 [Collection(AceCollection.Name)]
@@ -403,9 +405,10 @@ public class YesNoComparisonAccessTests(ITestOutputHelper output) : TempDatabase
             ]),
         ]);
 
-    // The rows a query returns read a Yes/No column from an outer join's unmatched side as False - the column, the
-    // expressions over it, ORDER BY and DISTINCT - while WHERE and an aggregate see the Null, and grouping by the column
-    // is refused.
+    // WHERE, an aggregate and a join read a Yes/No column from an outer join's unmatched side as the Null it is, as in
+    // ACE. Where ACE then reads it as False - in the select list, the expressions over it, ORDER BY and DISTINCT - and
+    // refuses to group by it, LibRed deliberately keeps the Null, as SQL does (owner's decision, 2026-12-02; README),
+    // so those queries are pinned in JoinQueryTests rather than compared here.
     [Fact]
     public void A_YesNo_column_on_the_unmatched_side_of_an_outer_join_reads_as_ACE_reads_it()
     {
@@ -420,13 +423,7 @@ public class YesNoComparisonAccessTests(ITestOutputHelper output) : TempDatabase
             "CREATE VIEW VOJ AS SELECT L.ID, YS.F, YS.T FROM L LEFT JOIN YS ON L.ID = YS.ID",
         ],
         [
-            $"SELECT L.ID, YS.F, YS.G, YS.T, YS.N {oj} ORDER BY L.ID",
-            $"SELECT * {oj} ORDER BY L.ID",
-            $"SELECT YS.* {oj} ORDER BY L.ID",
-            $"SELECT L.ID, IIF(YS.F IS NULL, 'n', 'v') {oj} ORDER BY L.ID",
             $"SELECT L.ID, IIF(YS.F, 'y', 'n') {oj} ORDER BY L.ID",
-            $"SELECT L.ID, YS.F & '' {oj} ORDER BY L.ID",
-            $"SELECT L.ID, YS.F + 0 {oj} ORDER BY L.ID",
             $"SELECT L.ID {oj} WHERE YS.F IS NULL ORDER BY L.ID",
             $"SELECT L.ID {oj} WHERE YS.F IS NOT NULL ORDER BY L.ID",
             $"SELECT L.ID {oj} WHERE YS.F = False ORDER BY L.ID",
@@ -439,21 +436,9 @@ public class YesNoComparisonAccessTests(ITestOutputHelper output) : TempDatabase
             $"SELECT L.ID {oj} WHERE YS.F + 0 = 0 ORDER BY L.ID",
             $"SELECT L.ID {oj} WHERE YS.F = YS.G ORDER BY L.ID",
             $"SELECT L.ID {oj} WHERE YS.F IS NULL OR L.ID = 1 ORDER BY L.ID",
-            $"SELECT L.ID, YS.F {oj} WHERE YS.F IS NULL ORDER BY L.ID",
-            $"SELECT L.ID, YS.F {oj} ORDER BY YS.F, L.ID",
-            $"SELECT L.ID, YS.F {oj} ORDER BY YS.F DESC, L.ID",
             $"SELECT L.ID, YS.T {oj} ORDER BY YS.T, L.ID",
-            $"SELECT L.ID {oj} ORDER BY YS.F, L.ID DESC",
             $"SELECT L.ID {oj} ORDER BY NOT YS.F, L.ID",
             $"SELECT L.ID {oj} ORDER BY IIF(YS.F IS NULL, 0, 1), L.ID DESC",
-            $"SELECT L.ID, YS.F AS X {oj} ORDER BY YS.F, L.ID",
-            $"SELECT TOP 1 L.ID {oj} ORDER BY YS.F DESC, L.ID DESC",
-            $"SELECT DISTINCT YS.F {oj}",
-            $"SELECT DISTINCT YS.F, YS.T {oj}",
-            $"SELECT YS.F, COUNT(*) {oj} GROUP BY YS.F",
-            $"SELECT YS.G, COUNT(*) {oj} GROUP BY YS.G",
-            $"SELECT L.ID, YS.F {oj} GROUP BY L.ID, YS.F ORDER BY L.ID",
-            $"SELECT L.ID {oj} GROUP BY L.ID, YS.F HAVING YS.F IS NULL ORDER BY L.ID",
             $"SELECT YS.F, COUNT(*) {oj} WHERE L.ID < 3 GROUP BY YS.F",
             "SELECT YS.F, COUNT(*) FROM L INNER JOIN YS ON L.ID = YS.ID GROUP BY YS.F",
             $"SELECT YS.T, COUNT(*) {oj} GROUP BY YS.T",
@@ -461,17 +446,11 @@ public class YesNoComparisonAccessTests(ITestOutputHelper output) : TempDatabase
             $"SELECT COUNT(YS.F), COUNT(YS.T), COUNT(*) {oj}",
             $"SELECT D.ID FROM (SELECT L.ID, YS.F {oj}) AS D WHERE D.F IS NULL ORDER BY D.ID",
             $"SELECT D.ID FROM (SELECT L.ID, YS.F {oj}) AS D WHERE D.F = False ORDER BY D.ID",
-            $"SELECT D.ID, D.F FROM (SELECT L.ID, YS.F {oj}) AS D ORDER BY D.ID",
-            $"SELECT E.ID, E.F FROM (SELECT D.ID, D.F FROM (SELECT L.ID, YS.F {oj}) AS D) AS E ORDER BY E.ID",
             $"SELECT D.ID FROM (SELECT L.ID, NOT YS.F AS X {oj}) AS D WHERE D.X IS NULL ORDER BY D.ID",
-            "SELECT * FROM VOJ ORDER BY ID",
             "SELECT ID FROM VOJ WHERE F IS NULL ORDER BY ID",
             "SELECT ID FROM VOJ WHERE F = False ORDER BY ID",
-            "SELECT L.ID, YS.F FROM YS RIGHT JOIN L ON L.ID = YS.ID ORDER BY L.ID",
             "SELECT L.ID FROM YS RIGHT JOIN L ON L.ID = YS.ID WHERE YS.F IS NULL ORDER BY L.ID",
-            "SELECT L.ID, YS.F FROM L LEFT JOIN YS ON (L.ID = YS.ID AND YS.F = True) ORDER BY L.ID",
             "SELECT L.ID, S.ID FROM (L LEFT JOIN YS ON L.ID = YS.ID) LEFT JOIN S ON YS.F = S.Y ORDER BY L.ID, S.ID",
-            "SELECT L.ID, YS.F, S.ID FROM (L LEFT JOIN YS ON L.ID = YS.ID) LEFT JOIN S ON YS.F = S.Y ORDER BY L.ID, S.ID",
             "SELECT YS.ID, YS.F, L.ID FROM YS LEFT JOIN L ON L.ID = YS.ID + 2 ORDER BY YS.ID",
         ]);
     }

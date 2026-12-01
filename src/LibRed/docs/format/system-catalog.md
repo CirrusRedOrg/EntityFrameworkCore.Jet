@@ -27,7 +27,11 @@
   > Access's application tables, the nav-pane group and `MSysResources`; anything carrying `0x00030000`
   > is **not listed at all** (the `MSysComplexType_*` tables, `Flags 0x80030000`); everything else is a
   > **`TABLE`**, which is why `MSysAccessStorage` (`Flags = 0`) appears among the user tables despite its
-  > name. Stored queries are listed in the same rowset as **`VIEW`**.
+  > name. A stored query is listed in the same rowset as a **`VIEW`** only when its `0x01` OPERATION row's kind is
+  > SELECT (or it has none) and it has no `0x02` parameter rows; every other stored query — a UNION, a crosstab,
+  > an action, data-definition or pass-through query, or one declaring parameters — is a **procedure**, listed in
+  > ACE's `Procedures` rowset and not in `Tables` or `Views` (verified vs ACE's OLE DB rowsets). A plain SELECT
+  > naming a parameter it does not declare is a procedure too, though nothing in `MSysQueries` marks it.
 
   **Object kinds.** `Type` names the kind and `ParentId` the **container** it sits in; the containers are
   themselves rows, of `Type 3`. Across Access-written files:

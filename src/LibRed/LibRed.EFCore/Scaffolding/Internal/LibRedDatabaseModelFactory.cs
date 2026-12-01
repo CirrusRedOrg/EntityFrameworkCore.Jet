@@ -82,6 +82,17 @@ public class LibRedDatabaseModelFactory(IDiagnosticsLogger<DbLoggerCategory.Scaf
             tables.Add(new DatabaseTable { Database = databaseModel, Name = definition.Name });
         }
 
+        var views = new List<DatabaseTable>();
+        foreach (object?[] row in SchemaRowsets.Rows("Views", database))
+        {
+            string name = (string)row[SchemaRowsets.ColumnsOf("Views").ToList().IndexOf("TABLE_NAME")]!;
+            _logger.TableFound(name);
+
+            if (filter is not null && !filter(name)) continue;
+
+            views.Add(new DatabaseView { Database = databaseModel, Name = name });
+        }
+
         if (tables.Count > 0)
         {
             GetColumns(database, tables);
@@ -89,7 +100,51 @@ public class LibRedDatabaseModelFactory(IDiagnosticsLogger<DbLoggerCategory.Scaf
             GetRelations(database, tables);
         }
 
+        if (views.Count > 0)
+        {
+            GetViewColumns(database, views);
+        }
+
+        tables.AddRange(views);
         return tables;
+    }
+
+    /// <summary>Each view's columns (<see cref="SchemaRowsets.ViewColumnDefinitions"/>), typed by
+    /// <see cref="JetStoreType"/>.</summary>
+    private void GetViewColumns(JetDatabase database, IReadOnlyList<DatabaseTable> views)
+    {
+        foreach (DatabaseTable view in views)
+        {
+            IReadOnlyList<(string Name, ColumnDef Column)> columns = SchemaRowsets.ViewColumnDefinitions(database, view.Name);
+            for (int ordinal = 0; ordinal < columns.Count; ordinal++)
+            {
+                (string name, ColumnDef definition) = columns[ordinal];
+                string storeType = JetStoreType.StoreType(definition);
+                bool nullable = JetStoreType.TypeHoldsNull(definition);
+
+                _logger.ColumnFound(
+                    view.Name,
+                    name,
+                    ordinal + 1,
+                    storeType,
+                    JetStoreType.MaxLength(definition) ?? 0,
+                    definition.Precision,
+                    definition.Scale,
+                    nullable,
+                    false,
+                    null,
+                    null,
+                    null);
+
+                view.Columns.Add(new DatabaseColumn
+                {
+                    Table = view,
+                    Name = name,
+                    StoreType = storeType,
+                    IsNullable = nullable,
+                });
+            }
+        }
     }
 
     private void GetColumns(JetDatabase database, IReadOnlyList<DatabaseTable> tables)

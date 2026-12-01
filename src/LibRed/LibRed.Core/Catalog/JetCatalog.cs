@@ -871,7 +871,7 @@ public sealed class JetCatalog
                 return new StoredQueryParameter(DeclaredParameterName((string)r[n1]!), parameterType, size, precision, scale);
             })
             .ToList();
-        return query with { Parameters = parameters };
+        return query with { Parameters = parameters, IsView = kind == QueryOperation.Select && parameters.Count == 0 };
     }
 
     /// <summary>The <c>MSysObjects</c> id of the object of <paramref name="type"/> named <paramref name="name"/>,

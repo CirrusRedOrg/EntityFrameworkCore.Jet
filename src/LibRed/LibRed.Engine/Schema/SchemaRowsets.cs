@@ -143,8 +143,8 @@ public static class SchemaRowsets
         switch (Canonical(collection))
         {
             case "Tables":
-                // Tables and views together, ordered by name, as ACE returns them. A stored query with declared
-                // parameters is a procedure rather than a view, so it appears in neither this rowset nor Views.
+                // Tables and views together, ordered by name, as ACE returns them. A stored query that is a
+                // procedure rather than a view (StoredQuery.IsView) appears in neither this rowset nor Views.
                 foreach (TableDefinition t in catalog.Tables)
                     if (TableType(t) is { } type)
                         rows.Add([null, null, t.Name, type, null, null, null, null, null]);
@@ -232,11 +232,11 @@ public static class SchemaRowsets
                 break;
 
             case "Procedures":
-                // A stored query is a procedure when it declares parameters, and an action query always is.
+                // Every stored query that is not a view (StoredQuery.IsView).
                 // ACE's PROCEDURE_DEFINITION carries the PARAMETERS clause ahead of the statement; LibRed does
                 // not reconstruct the parameters' declared types yet, so the statement alone is reported.
                 foreach ((string name, StoredQuery query) in catalog.Queries)
-                    if (query.IsAction || query is { Sql: not null, Parameters.Count: > 0 })
+                    if (!query.IsView)
                         rows.Add([null, null, name, ProcedureTypeReturnsRows, query.Sql, null, null, null]);
                 rows.Sort(ByName(database, 2));
                 break;
@@ -556,11 +556,11 @@ public static class SchemaRowsets
             .ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase);
     }
 
-    /// <summary>The stored SELECT queries that are views, with their SQL: a query declaring parameters is a procedure,
-    /// and one that does not reconstruct has no SQL to report.</summary>
+    /// <summary>The stored queries that are views (<see cref="StoredQuery.IsView"/>), with their SQL: one that does not
+    /// reconstruct has no SQL to report.</summary>
     private static IEnumerable<(string Name, string Sql)> Views(JetCatalog catalog) =>
         catalog.Queries
-            .Where(q => q.Value is { IsAction: false, Sql: not null, Parameters.Count: 0 })
+            .Where(q => q.Value is { IsView: true, Sql: not null })
             .Select(q => (q.Key, q.Value.Sql!));
 
     /// <summary>Orders rows by the name in <paramref name="column"/>, then by <paramref name="thenBy"/>, as ACE does: in
@@ -638,6 +638,27 @@ public static class SchemaRowsets
         {
             return [];
         }
+    }
+
+    /// <summary>A view's columns, each with its name in the view: the table column it reads where it reads one
+    /// straight through, and otherwise a column of the Jet type whose OLE DB code ACE reports for it, text with no
+    /// length being long text. A view LibRed cannot plan has none (<see cref="ViewColumns"/>).</summary>
+    public static IReadOnlyList<(string Name, ColumnDef Column)> ViewColumnDefinitions(JetDatabase database, string view) =>
+        [.. ViewColumns(database, view).Select(c => (c.Name, c.Source?.Column ?? ColumnOf(c)))];
+
+    /// <summary>A view column no table column stands behind, as the Jet type whose OLE DB code ACE reports for it.</summary>
+    private static ColumnDef ColumnOf(Execution.OutputColumn column)
+    {
+        int code = ComputedDataTypeCode(column.ClrType, column.Currency);
+        long? length = ComputedTextLength(column.ClrType, column.Origin);
+        return new ColumnDef
+        {
+            Name = column.Name,
+            Type = length == 0 ? JetDataType.Memo : Enum.GetValues<JetDataType>().First(t => DataTypeCodeOf(t) == code),
+            Length = (int)(length ?? 0) * 2,
+            Precision = (byte)(column.Precision ?? ComputedPrecision(column.ClrType, column.Currency) ?? 0),
+            Scale = (byte)(column.Scale ?? 0),
+        };
     }
 
     /// <summary>A view's column is writable, where a stored one's writability is unknown — except an

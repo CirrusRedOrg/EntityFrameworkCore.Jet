@@ -16,6 +16,11 @@ public sealed record StoredQuery(string? Sql, string? UnsupportedReason, bool Is
     /// <summary>The parameters the query declares, in declaration order; empty for one that declares none.</summary>
     public IReadOnlyList<StoredQueryParameter> Parameters { get; init; } = [];
 
+    /// <summary>Whether ACE lists the query as a view: a plain SELECT that declares no parameters. A UNION, a
+    /// crosstab, an action query and any query declaring parameters is a procedure (verified vs ACE's OLE DB
+    /// rowsets).</summary>
+    public bool IsView { get; init; }
+
     /// <summary>A pass-through query's connection string, its operation row's <c>Name1</c>; null for any other
     /// kind.</summary>
     public string? Connect { get; init; }

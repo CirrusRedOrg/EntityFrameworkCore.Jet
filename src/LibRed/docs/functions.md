@@ -212,13 +212,16 @@ fraction dropped, as ACE does; elsewhere LibRed keeps milliseconds where ACE rou
 
 #### Date literals
 
-A `#…#` literal is read the same way in a query, a CHECK and a calculated column (`AccessDateLiteral`, one source
-file compiled into LibRed.Sql and LibRed.Core). The rule is ACE's, measured over OLE DB on an en-AU machine
-(`d/MM/yyyy`) under four thread locales — en-AU, en-US, de-DE, ja-JP — none of which changed a single reading
-(`DateLiteralAccessTests`). It is OLE Automation's string-to-date conversion fixed to US English:
+A `#…#` literal and text converted to a date (`CDate`, `CVDate`, `DateValue`, `TimeValue`, `IsDate`, text stored
+into a Date/Time column) are one reading: OLE Automation's string-to-date conversion (`VbaDateText`, one source file
+compiled into LibRed.Sql and LibRed.Core). A literal reads it in US English whatever the machine's settings, and takes
+no comma; a conversion reads it in the regional settings, where the regional order of day and month comes first and
+the regional names and separators count. Measured over OLE DB on an en-AU machine (`d/MM/yyyy`) under several
+thread locales, none of which changed a single reading of either (`DateLiteralAccessTests`). A literal's rules:
 
-- **Three numbers** are tried as month/day/year, then year/month/day, then day/month/year, and the first that is a
-  real date wins: `#12/1/2020#` is 1 December, `#13/1/2020#` 13 January 2020, `#20/1/13#` 2020-01-13, `#13/1/20#`
+- **Three numbers** are tried as month/day/year, then year/month/day, then day/month/year (a conversion: the
+  regional order, then year/month/day, then the regional order swapped — `CDate('31/2/1')` is 2031-02-01 in en-AU),
+  and the first that is a real date wins: `#12/1/2020#` is 1 December, `#13/1/2020#` 13 January 2020, `#20/1/13#` 2020-01-13, `#13/1/20#`
   2013-01-20; `#13/13/2020#`, `#2/29/2021#` and `#2020/13/1#` are refused.
 - **Two numbers** are tried as month/day of the current year, then day/month, then month/year, then year/month:
   `#13/1#` is 13 January this year, `#1/99#` and `#99/1#` January 1999, `#1/2020#` January 2020; `#13/2020#` is
@@ -231,12 +234,21 @@ file compiled into LibRed.Sql and LibRed.Core). The rule is ACE's, measured over
   `sEpTeMbEr`; not `Ja` or `Janux`), anywhere among the parts. Two numbers beside it are day then year, else year then
   day (`#20 Jan 13#` is 2013-01-20, `#2020 Jan 13#` 2020-01-13); one is the day of the current year, else the year
   (`#Jan 13#`, `#Jan 32#` is 2032-01-01).
-- **Separators** are `/`, `-` and spaces, mixed freely; leading zeros and runs of spaces are fine. A full stop, a
-  comma, a day name, a sign, an empty part, a fourth number or a second month name is refused.
-- **A time** is `h:m` or `h:m:s` (hours 0–23, minutes and seconds 0–59, no fraction), or an hour with AM/PM
+- **Separators** are `/`, `-` and spacing (spaces or tabs), mixed freely; leading zeros, runs of spaces and spaces
+  around a separator (`#1 / 13 / 2020#`) are fine. A date separator never touches a time (`#1/13/2020-13:45#` and
+  `#13:45-1/13/2020#` are refused). A full stop between date parts (`#1.13.2020#`), a comma, a day name, a sign, an
+  empty part, a fourth number or a second month name is refused. A conversion also takes a comma (`CDate('1,2020')`
+  is January 2020).
+- **A time** is `h:m` or `h:m:s` (hours 0–23, minutes and seconds 0–59), either separator a colon or a full stop
+  (`#13.45#` is 13:45, `#13.45:30#` 13:45:30, `#13:45.5#` 13:45:05; a trailing full stop is refused), or an hour with AM/PM
   (`#1 PM#`), before or after the date. `AM`, `PM`, `A` and `P` count in any case: PM adds twelve below 12
   (`#0:30 PM#` is 12:30), AM makes 12 midnight, and either is ignored from hour 13 (`#13:00 AM#` is 13:00). A bare
   hour (`#1/13/2020 13#`), AM/PM with no time, two times and `p.m.` are refused. A time alone is on 1899-12-30.
+
+**LibRed's extension**, in a literal and a conversion alike: seconds written after colons may carry a fraction of one
+to seven digits, `h:m:s.fff`, read to the 100-ns tick — `#1/13/2020 13:45:30.25#` is 13:45:30.250. ACE refuses any fraction (`#13:45:30.5#` is a syntax error there),
+but LibRed keeps sub-second parts in a Date/Time and a `DATETIME2` holds them to the tick, so without it no literal
+could equal such a value. A fraction after `h:m` with no seconds, or of eight digits or more, is still refused.
 
 A refused literal is ACE's *"Syntax error in date in query expression"*, in LibRed a `SqlParseException`.
 

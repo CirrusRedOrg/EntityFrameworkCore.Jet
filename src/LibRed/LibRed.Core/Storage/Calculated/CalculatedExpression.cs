@@ -488,9 +488,9 @@ internal static class CalculatedExpression
             CultureInfo.InvariantCulture);
     }
 
-    /// <summary>A <c>#…#</c> literal's text, read as a query's is (<see cref="AccessDateLiteral"/>).</summary>
+    /// <summary>A <c>#…#</c> literal's text, read as a query's is (<see cref="VbaDateText"/>).</summary>
     private static DateTime ParseDateLiteral(string text) =>
-        AccessDateLiteral.TryParse(text, DateTime.Today, out DateTime value)
+        VbaDateText.TryParseLiteral(text, out DateTime value)
             ? value
             : throw new CalculatedExpressionException($"'#{text}#' is not a valid date literal.");
 

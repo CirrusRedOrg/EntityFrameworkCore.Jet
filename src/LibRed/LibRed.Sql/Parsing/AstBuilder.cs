@@ -1764,9 +1764,9 @@ internal static class AstBuilder
         new BetweenExpression(BuildExpression(ctx.val), BuildExpression(ctx.lo), BuildExpression(ctx.hi), ctx.not is not null);
 
     /// <summary>Parses an Access <c>#…#</c> date literal (e.g. <c>#1/1/1997#</c>) to a <see cref="DateTime"/>, as ACE
-    /// reads it — <see cref="AccessDateLiteral"/>, the reader a calculated column's literal goes through too.</summary>
+    /// reads it — <see cref="VbaDateText"/>, the reader a calculated column's literal goes through too.</summary>
     internal static DateTime ParseDate(string text) =>
-        AccessDateLiteral.TryParse(text[1..^1], DateTime.Today, out DateTime value)
+        VbaDateText.TryParseLiteral(text[1..^1], out DateTime value)
             ? value
             : throw new SqlParseException($"Syntax error in date in query expression '{text}'.");
 

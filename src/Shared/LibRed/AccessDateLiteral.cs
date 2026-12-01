@@ -1,213 +1,323 @@
+using System.Globalization;
+
 namespace LibRed;
 
 /// <summary>
-/// Reads the text of an Access <c>#…#</c> date literal as ACE reads it — the one parser for a query's literals
-/// (LibRed.Sql) and a calculated column's (LibRed.Core), linked into both since neither project references the other.
-/// The rule is OLE Automation's string-to-date conversion fixed to en-US, measured against ACE (docs/functions.md,
-/// "Date literals"); nothing here reads the machine's culture, which ACE's reading did not follow either.
+/// Text read as a date the way ACE reads it: <c>CDate</c> and the other conversions in the regional settings, a
+/// <c>#…#</c> literal in US English with no comma. Shared by LibRed.Sql and LibRed.Core. The rules are in
+/// docs/functions.md, "Date literals", and pinned against ACE by <c>DateLiteralAccessTests</c>.
 /// </summary>
-/// <remarks>
-/// <list type="bullet">
-/// <item>A literal is date parts — numbers, and at most one month name: a month's English name or any prefix of it of
-/// three letters or more, in any case — separated by <c>/</c>, <c>-</c> or spaces, and at most one time. Nothing else is
-/// accepted: no full stop, comma, day name or sign, no empty part.</item>
-/// <item>Three numbers are read as month/day/year, else year/month/day, else day/month/year; two as month/day of the
-/// current year, else day/month, else month/year, else year/month — the first that names a real date. With a month
-/// name, two numbers are day then year, else year then day; one is the day of the current year, else the year.</item>
-/// <item>A year below 100, however many digits it is written with, is in the window 1950–2049 (<c>0009</c> is 2009),
-/// a fixed window: ACE took Windows' current default on the machine measured, whose setting was left alone.</item>
-/// <item>A time is <c>h:m</c> or <c>h:m:s</c> — hours 0–23, minutes and seconds 0–59 — or an hour followed by AM or
-/// PM, before or after the date. AM, PM, A and P are accepted in any case; PM adds twelve to an hour below 12, AM makes
-/// 12 midnight, and either is ignored from hour 13. A time alone is on 1899-12-30, day zero.</item>
-/// </list>
-/// </remarks>
-internal static class AccessDateLiteral
+internal static class VbaDateText
 {
-    private static readonly string[] MonthNames =
-    [
-        "january", "february", "march", "april", "may", "june",
-        "july", "august", "september", "october", "november", "december",
-    ];
+    private enum Kind { Number, Month, Meridiem, DateSeparator, TimeSeparator }
 
-    private static readonly DateTime DayZero = new(1899, 12, 30);
+    /// <summary>A part of the text. A number keeps how many digits it was written with; a time separator is
+    /// <see cref="Dot"/> when it was a period.</summary>
+    private readonly record struct Token(Kind Kind, int Value, int Digits = 0);
 
-    /// <summary>The literal's value, or false when ACE refuses it (<c>Syntax error in date</c>).
-    /// <paramref name="text"/> is the literal without its <c>#</c> delimiters; <paramref name="today"/> supplies the
-    /// current year for a date written without one.</summary>
-    internal static bool TryParse(string text, DateTime today, out DateTime value)
+    private const int Dot = 1;
+
+    /// <summary>The value of a date separator that is only spacing, which a time may follow.</summary>
+    private const int Spacing = 1;
+
+    /// <summary>The culture a <c>#…#</c> literal is read in, whatever the machine's: US English, with its fixed
+    /// two-digit window.</summary>
+    private static readonly CultureInfo LiteralCulture = CultureInfo.GetCultureInfo("en-US");
+
+    /// <summary>A <c>#…#</c> literal's text, without its delimiters; false where ACE raises "Syntax error in date".</summary>
+    internal static bool TryParseLiteral(string text, out DateTime value) =>
+        TryParse(text, LiteralCulture, out value, literal: true);
+
+    /// <summary>Text read as <c>CDate</c> reads it, in <paramref name="culture"/>; <paramref name="literal"/> takes no
+    /// comma, as a <c>#…#</c> literal does not.</summary>
+    internal static bool TryParse(string text, CultureInfo culture, out DateTime value, bool literal = false)
     {
         value = default;
-        var numbers = new List<int>();
-        int month = 0;
+        if (Tokenize(text, culture, literal) is not { } tokens)
+            return false;
+
         TimeSpan? time = null;
-        bool separated = true;   // at the start, or just past a separator: a part may begin here
+        var dateNumbers = new List<int>();
+        int? month = null;
+        Token? separator = null;   // the separator just read, if the last token was one
+        bool afterTime = false;    // the last token ended a time
 
-        int i = 0;
-        while (i < text.Length)
+        for (int i = 0; i < tokens.Count; i++)
         {
-            char c = text[i];
-            if (c == ' ')
+            Token token = tokens[i];
+            switch (token.Kind)
             {
-                i++;
-                separated = true;
-                continue;
-            }
-            if (c is '/' or '-')
-            {
-                // A date separator between two parts, against both — never first, last or doubled.
-                if (separated || i + 1 >= text.Length || !char.IsAsciiLetterOrDigit(text[i + 1])) return false;
-                i++;
-                separated = true;
-                continue;
-            }
-            if (!separated) return false;
-            separated = false;
-
-            if (char.IsAsciiDigit(c))
-            {
-                if (!TryNumber(text, ref i, out int number)) return false;
-                if (i < text.Length && text[i] == ':')
-                {
-                    // A clock time: h:m or h:m:s, then an optional AM/PM.
-                    if (time is not null) return false;
-                    i++;
-                    if (!TryNumber(text, ref i, out int minute)) return false;
-                    int second = 0;
-                    if (i < text.Length && text[i] == ':')
-                    {
-                        i++;
-                        if (!TryNumber(text, ref i, out second)) return false;
-                    }
-                    if (minute > 59 || second > 59) return false;
-                    if (!TryClock(text, ref i, number, hourOnly: false, out int hour)) return false;
-                    time = new TimeSpan(hour, minute, second);
+                case Kind.Number when IsTimeStart(tokens, i):
+                    // A time follows spacing or starts the text; an explicit date separator cannot lead into one.
+                    if (time is not null || separator is { Value: not Spacing } || ReadTime(tokens, ref i) is not { } read)
+                        return false;
+                    time = read;
+                    separator = null;
+                    afterTime = true;
                     continue;
-                }
-                int at = i;
-                SkipSpaces(text, ref at);
-                if (TryMarker(text, at, out _))
-                {
-                    // An hour and AM/PM, with no minutes.
-                    if (time is not null) return false;
-                    if (!TryClock(text, ref i, number, hourOnly: true, out int hour)) return false;
-                    time = new TimeSpan(hour, 0, 0);
-                    continue;
-                }
-                numbers.Add(number);
-                continue;
+                case Kind.Number:
+                    dateNumbers.Add(token.Value);
+                    separator = null;
+                    break;
+                case Kind.Month:
+                    if (month is not null)
+                        return false;
+                    month = token.Value;
+                    separator = null;
+                    break;
+                case Kind.DateSeparator:
+                    // Between two parts only: not first, not doubled, not last — and only spacing after a time.
+                    if (separator is not null || i == 0 || i == tokens.Count - 1 || afterTime && token.Value != Spacing)
+                        return false;
+                    separator = token;
+                    break;
+                default:
+                    return false;
             }
+            afterTime = false;
+        }
 
-            if (char.IsAsciiLetter(c))
-            {
-                int start = i;
-                while (i < text.Length && char.IsAsciiLetter(text[i])) i++;
-                int named = MonthNamed(text.AsSpan(start, i - start));
-                if (named == 0 || month != 0) return false;   // a marker with no time, a day name, a second month
-                month = named;
-                continue;
-            }
-
+        DateTime date;
+        if (month is null && dateNumbers.Count == 0)
+        {
+            if (time is null)
+                return false;
+            date = new DateTime(1899, 12, 30);
+        }
+        else if (DateOf(dateNumbers, month, culture) is { } parsed)
+        {
+            date = parsed;
+        }
+        else
+        {
             return false;
         }
 
-        if (numbers.Count == 0 && month == 0)
-        {
-            if (time is not { } clock) return false;
-            value = DayZero + clock;
-            return true;
-        }
-        if (!TryDate(numbers, month, today.Year, out DateTime date)) return false;
         value = date + (time ?? TimeSpan.Zero);
         return true;
     }
 
-    /// <summary>The first reading of the date parts that names a real day (see the class remarks).</summary>
-    private static bool TryDate(List<int> n, int month, int currentYear, out DateTime date)
+    /// <summary>The words, numbers and separators of the text, or null when it holds anything else.</summary>
+    private static List<Token>? Tokenize(string text, CultureInfo culture, bool literal)
     {
-        date = default;
-        if (month != 0)
-            return n.Count switch
+        DateTimeFormatInfo format = culture.DateTimeFormat;
+        bool dotIsDate = format.DateSeparator == ".";
+        var tokens = new List<Token>();
+        int i = 0;
+        while (i < text.Length)
+        {
+            char c = text[i];
+            if (char.IsWhiteSpace(c))
             {
-                0 => false,
-                1 => Day(currentYear, month, n[0], out date) || Day(Year(n[0]), month, 1, out date),
-                2 => Day(Year(n[1]), month, n[0], out date) || Day(Year(n[0]), month, n[1], out date),
-                _ => false,
+                // Spacing separates only two parts with nothing else between them.
+                int end = i;
+                while (end < text.Length && char.IsWhiteSpace(text[end])) end++;
+                if (tokens.Count > 0 && tokens[^1].Kind is Kind.Number or Kind.Month or Kind.Meridiem
+                    && end < text.Length && char.IsLetterOrDigit(text[end]))
+                    tokens.Add(new Token(Kind.DateSeparator, Spacing));
+                i = end;
+            }
+            // ASCII digits only: text with any other digit is no date (verified vs ACE: IsDate of full-width 1/2/2024,
+            // and of 1/2/ with an Arabic-Indic two in the year, is False).
+            else if (char.IsAsciiDigit(c))
+            {
+                int start = i;
+                while (i < text.Length && char.IsAsciiDigit(text[i])) i++;
+                if (i - start > 9)
+                    return null;
+                tokens.Add(new Token(Kind.Number, int.Parse(text.AsSpan(start, i - start), CultureInfo.InvariantCulture), i - start));
+            }
+            else if (char.IsLetter(c))
+            {
+                int start = i;
+                while (i < text.Length && char.IsLetter(text[i])) i++;
+                string word = text[start..i];
+                if (Meridiem(word, format) is { } pm)
+                    tokens.Add(new Token(Kind.Meridiem, pm ? 1 : 0));
+                else if (MonthOf(word, format) is { } m)
+                    tokens.Add(new Token(Kind.Month, m));
+                else
+                    return null;
+            }
+            else if (c == '.' && (!dotIsDate || AfterSeconds(tokens))
+                || c == ':' || format.TimeSeparator.Length == 1 && c == format.TimeSeparator[0])
+            {
+                DropSpacing(tokens);
+                tokens.Add(new Token(Kind.TimeSeparator, c == '.' ? Dot : 0));
+                i++;
+                SkipSpacing(text, ref i);
+            }
+            else if (c is '/' or '-' || c == ',' && !literal
+                || format.DateSeparator.Length == 1 && c == format.DateSeparator[0])
+            {
+                DropSpacing(tokens);
+                tokens.Add(new Token(Kind.DateSeparator, 0));
+                i++;
+                SkipSpacing(text, ref i);
+            }
+            else
+            {
+                return null;
+            }
+        }
+        return tokens;
+    }
+
+    /// <summary>Whether the tokens so far end in hours, minutes and seconds written with colons, so a period can only
+    /// start their fraction.</summary>
+    private static bool AfterSeconds(List<Token> tokens) =>
+        tokens.Count >= 5
+        && tokens[^1].Kind == Kind.Number && tokens[^2] is { Kind: Kind.TimeSeparator, Value: not Dot }
+        && tokens[^3].Kind == Kind.Number && tokens[^4] is { Kind: Kind.TimeSeparator, Value: not Dot }
+        && tokens[^5].Kind == Kind.Number;
+
+    /// <summary>An explicit separator absorbs the spacing before it.</summary>
+    private static void DropSpacing(List<Token> tokens)
+    {
+        if (tokens.Count > 0 && tokens[^1] is { Kind: Kind.DateSeparator, Value: Spacing })
+            tokens.RemoveAt(tokens.Count - 1);
+    }
+
+    private static void SkipSpacing(string text, ref int i)
+    {
+        while (i < text.Length && char.IsWhiteSpace(text[i])) i++;
+    }
+
+    /// <summary>Whether the number at <paramref name="i"/> starts a time: a time separator or AM/PM follows it.</summary>
+    private static bool IsTimeStart(List<Token> tokens, int i)
+    {
+        int next = i + 1;
+        if (next < tokens.Count && tokens[next].Kind == Kind.DateSeparator && next + 1 < tokens.Count
+            && tokens[next + 1].Kind == Kind.Meridiem)
+            next++;   // "3 PM": the spacing before the designator
+        return next < tokens.Count && tokens[next].Kind is Kind.TimeSeparator or Kind.Meridiem;
+    }
+
+    /// <summary>The time starting at <paramref name="i"/>, leaving <paramref name="i"/> on its last token; null when
+    /// it is not a valid time.</summary>
+    private static TimeSpan? ReadTime(List<Token> tokens, ref int i)
+    {
+        var parts = new List<int> { tokens[i].Value };
+        long fraction = 0;
+        bool dotted = false;
+        while (i + 2 < tokens.Count && tokens[i + 1].Kind == Kind.TimeSeparator && tokens[i + 2].Kind == Kind.Number)
+        {
+            // LibRed's extension: after hours, minutes and seconds written with colons, a period and up to seven digits
+            // are a fraction of a second, as LibRed's own SQL writes a time with milliseconds
+            // (TIMEVALUE('12:30:45.123'), #2020-01-01 21:05:19.940#). ACE refuses a fourth part.
+            if (parts.Count == 3 && !dotted && tokens[i + 1].Value == Dot && tokens[i + 2].Digits <= 7)
+            {
+                fraction = tokens[i + 2].Value * (long)Math.Pow(10, 7 - tokens[i + 2].Digits);
+                i += 2;
+                break;
+            }
+            dotted |= tokens[i + 1].Value == Dot;
+            parts.Add(tokens[i + 2].Value);
+            i += 2;
+        }
+        if (i + 1 < tokens.Count && tokens[i + 1].Kind == Kind.TimeSeparator)
+            return null;   // a separator with no number after it
+
+        bool? pm = null;
+        int next = i + 1;
+        if (next < tokens.Count && tokens[next].Kind == Kind.DateSeparator && next + 1 < tokens.Count
+            && tokens[next + 1].Kind == Kind.Meridiem)
+            next++;
+        if (next < tokens.Count && tokens[next].Kind == Kind.Meridiem)
+        {
+            pm = tokens[next].Value == 1;
+            i = next;
+        }
+
+        if (parts.Count > 3 || parts.Count == 1 && pm is null)
+            return null;
+        int hour = parts[0], minute = parts.Count > 1 ? parts[1] : 0, second = parts.Count > 2 ? parts[2] : 0;
+        if (hour > 23 || minute > 59 || second > 59)
+            return null;
+        if (pm is { } afternoon && hour <= 12)
+            hour = afternoon ? (hour == 12 ? 12 : hour + 12) : (hour == 12 ? 0 : hour);
+        return new TimeSpan(hour, minute, second) + TimeSpan.FromTicks(fraction);
+    }
+
+    private static DateTime? DateOf(List<int> numbers, int? month, CultureInfo culture)
+    {
+        int currentYear = DateTime.Today.Year;
+        if (month is { } m)
+        {
+            return numbers.Count switch
+            {
+                1 => Make(currentYear, m, numbers[0]) ?? Make(Year(numbers[0], culture), m, 1),
+                2 => Make(Year(numbers[1], culture), m, numbers[0]) ?? Make(Year(numbers[0], culture), m, numbers[1]),
+                _ => null,
             };
-        return n.Count switch
-        {
-            2 => Day(currentYear, n[0], n[1], out date) || Day(currentYear, n[1], n[0], out date)
-                || Day(Year(n[1]), n[0], 1, out date) || Day(Year(n[0]), n[1], 1, out date),
-            3 => Day(Year(n[2]), n[0], n[1], out date) || Day(Year(n[0]), n[1], n[2], out date)
-                || Day(Year(n[2]), n[1], n[0], out date),
-            _ => false,
-        };
-    }
-
-    /// <summary>A year as written, a two-digit one placed in the fixed window 1950–2049.</summary>
-    private static int Year(int written) => written >= 100 ? written : written < 50 ? 2000 + written : 1900 + written;
-
-    private static bool Day(int year, int month, int day, out DateTime date)
-    {
-        date = default;
-        if (year is < 1 or > 9999 || month is < 1 or > 12 || day < 1 || day > DateTime.DaysInMonth(year, month)) return false;
-        date = new DateTime(year, month, day);
-        return true;
-    }
-
-    /// <summary>The hour a clock time names once its AM/PM, if any, is applied.</summary>
-    private static bool TryClock(string text, ref int i, int written, bool hourOnly, out int hour)
-    {
-        hour = written;
-        int at = i;
-        SkipSpaces(text, ref at);
-        if (TryMarker(text, at, out int length))
-        {
-            bool pm = char.ToUpperInvariant(text[at]) == 'P';
-            i = at + length;
-            if (written < 12 && pm) hour = written + 12;
-            else if (written == 12 && !pm) hour = 0;
         }
-        else if (hourOnly) return false;
-        return hour <= 23;
-    }
 
-    /// <summary>True when an AM/PM marker — AM, PM, A or P, in any case — stands alone at <paramref name="at"/>.</summary>
-    private static bool TryMarker(string text, int at, out int length)
-    {
-        length = 0;
-        if (at >= text.Length || char.ToUpperInvariant(text[at]) is not ('A' or 'P')) return false;
-        int end = at + 1;
-        if (end < text.Length && char.ToUpperInvariant(text[end]) == 'M') end++;
-        if (end < text.Length && char.IsAsciiLetter(text[end])) return false;
-        length = end - at;
-        return true;
-    }
-
-    /// <summary>The month a word names — 1 to 12 — or 0.</summary>
-    private static int MonthNamed(ReadOnlySpan<char> word)
-    {
-        if (word.Length < 3) return 0;
-        for (int m = 0; m < MonthNames.Length; m++)
-            if (MonthNames[m].AsSpan().StartsWith(word, StringComparison.OrdinalIgnoreCase)) return m + 1;
-        return 0;
-    }
-
-    /// <summary>A run of digits, leading zeros allowed; false past any value a date part can hold.</summary>
-    private static bool TryNumber(string text, ref int i, out int number)
-    {
-        number = 0;
-        int start = i;
-        while (i < text.Length && char.IsAsciiDigit(text[i]))
+        bool dayFirst = DayBeforeMonth(culture.DateTimeFormat.ShortDatePattern);
+        switch (numbers.Count)
         {
-            if (number > 99_999) return false;
-            number = number * 10 + (text[i] - '0');
-            i++;
+            case 2:
+                {
+                    (int day, int mon) = dayFirst ? (numbers[0], numbers[1]) : (numbers[1], numbers[0]);
+                    return Make(currentYear, mon, day)
+                        ?? Make(currentYear, day, mon)
+                        ?? Make(Year(numbers[1], culture), numbers[0], 1)
+                        ?? Make(Year(numbers[0], culture), numbers[1], 1);
+                }
+            case 3:
+                {
+                    (int day, int mon, int year) = YearFirst(culture.DateTimeFormat.ShortDatePattern)
+                        ? (numbers[2], numbers[1], numbers[0])
+                        : dayFirst ? (numbers[0], numbers[1], numbers[2]) : (numbers[1], numbers[0], numbers[2]);
+                    int y = Year(year, culture);
+                    return Make(y, mon, day)
+                        ?? Make(Year(numbers[0], culture), numbers[1], numbers[2])
+                        ?? Make(y, day, mon);
+                }
+            default:
+                return null;
         }
-        return i > start;
     }
 
-    private static void SkipSpaces(string text, ref int i)
+    private static int Year(int year, CultureInfo culture) =>
+        year < 100 ? culture.Calendar.ToFourDigitYear(year) : year;
+
+    private static DateTime? Make(int year, int month, int day) =>
+        year is >= 1 and <= 9999 && month is >= 1 and <= 12 && day >= 1 && day <= DateTime.DaysInMonth(year, month)
+            ? new DateTime(year, month, day)
+            : null;
+
+    private static bool DayBeforeMonth(string pattern)
     {
-        while (i < text.Length && text[i] == ' ') i++;
+        int d = pattern.IndexOf('d'), m = pattern.IndexOf('M');
+        return d >= 0 && m >= 0 && d < m;
     }
+
+    private static bool YearFirst(string pattern)
+    {
+        int y = pattern.IndexOf('y'), m = pattern.IndexOf('M');
+        return y >= 0 && m >= 0 && y < m;
+    }
+
+    private static bool? Meridiem(string word, DateTimeFormatInfo format) =>
+        Is(word, format.AMDesignator) || Is(word, "AM") || Is(word, "A") ? false
+        : Is(word, format.PMDesignator) || Is(word, "PM") || Is(word, "P") ? true
+        : null;
+
+    private static int? MonthOf(string word, DateTimeFormatInfo format)
+    {
+        for (int i = 0; i < 12; i++)
+        {
+            if (Prefix(word, format.MonthNames[i]) || Prefix(word, format.MonthGenitiveNames[i])
+                || Is(word, format.AbbreviatedMonthNames[i]) || Is(word, format.AbbreviatedMonthGenitiveNames[i]))
+                return i + 1;
+        }
+        return null;
+    }
+
+    private static bool Is(string word, string name) =>
+        name.Length > 0 && string.Equals(word, name.TrimEnd('.'), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether the word is a month's name or a prefix of it of three letters or more (<c>Sept</c>, <c>Janu</c>).</summary>
+    private static bool Prefix(string word, string name) =>
+        word.Length >= 3 && name.StartsWith(word, StringComparison.OrdinalIgnoreCase);
 }

@@ -174,7 +174,7 @@ public class LibRedDataReaderMetadataTests
         Assert.True(key.IsKey);
         Assert.True(key.IsAutoIncrement);
         Assert.True(key.IsIdentity);
-        Assert.True(key.AllowDBNull);
+        Assert.False(key.AllowDBNull);
         Assert.False(key.IsAliased);
 
         DbColumn aliased = columns[1];
@@ -223,7 +223,7 @@ public class LibRedDataReaderMetadataTests
         Assert.Equal("Long", key["DataTypeName"]);
         Assert.True((bool)key[SchemaTableColumn.IsKey]);
         Assert.True((bool)key[SchemaTableOptionalColumn.IsAutoIncrement]);
-        Assert.True((bool)key[SchemaTableColumn.AllowDBNull]);
+        Assert.False((bool)key[SchemaTableColumn.AllowDBNull]);
 
         // A Jet file has no server, catalog or schema, no row versions, and hides no column.
         Assert.Equal(DBNull.Value, key[SchemaTableOptionalColumn.BaseServerName]);
@@ -235,6 +235,76 @@ public class LibRedDataReaderMetadataTests
         DataRow computed = schema.Rows[3];
         Assert.True((bool)computed[SchemaTableColumn.IsExpression]);
         Assert.Equal(DBNull.Value, computed[SchemaTableColumn.BaseTableName]);
+    }
+
+    // DELIBERATE DIVERGENCE FROM ACE (owner's decision, 2026-12-02; src/LibRed/README.md): a reader's AllowDBNull is the
+    // column's declared nullability whatever the CommandBehavior - a stored column's own (Required, an AutoNumber, a
+    // Yes/No), a computed one's type's - and nullable wherever an outer join pads the column. ACE's reader calls every
+    // column nullable without KeyInfo, and with it only a single table's primary key not nullable.
+    [Theory]
+    [InlineData("SELECT F, FR, FD FROM YS", "F:R FR:R FD:R")]
+    [InlineData("SELECT F, FR, FD FROM VY", "F:R FR:R FD:R")]
+    [InlineData("SELECT * FROM YS", "ID:N F:R FR:R FD:R T:N TR:R C:R")]
+    [InlineData("SELECT * FROM VY", "ID:N F:R FR:R FD:R T:N TR:R")]
+    [InlineData("SELECT F, FR, NOT F AS NF, (ID = 1) AS E, IIF(F, 1, 0) AS I, T, TR FROM YS", "F:R FR:R NF:R E:R I:N T:N TR:R")]
+    [InlineData("SELECT ID, 1 AS K, 'x' AS S, (1 = 1) AS B, NULL AS Z, ID + 1 AS P, -ID AS NI, ID & '' AS Q, (ID = C) AS EC, C + 1 AS PC, IIF(ID = 1, 1, 0) AS I1 FROM YS",
+        "ID:N K:N S:N B:R Z:N P:N NI:N Q:N EC:R PC:N I1:N")]
+    [InlineData("SELECT ID, COUNT(*) AS N, MAX(ID) AS M FROM YS GROUP BY ID", "ID:N N:N M:N")]
+    [InlineData("SELECT DISTINCT ID FROM YS", "ID:N")]
+    [InlineData("SELECT A, B, U, V, A + B AS AB FROM K2", "A:N B:N U:R V:N AB:N")]
+    [InlineData("SELECT U, V FROM K3", "U:R V:N")]
+    [InlineData("SELECT YS.ID, L.ID FROM L INNER JOIN YS ON L.ID = YS.ID", "YS.ID:N L.ID:N")]
+    [InlineData("SELECT YS.ID, L.ID FROM L LEFT JOIN YS ON L.ID = YS.ID", "YS.ID:N L.ID:N")]
+    [InlineData("SELECT YS.C, L.ID FROM L LEFT JOIN YS ON L.ID = YS.ID", "C:N ID:N")]
+    [InlineData("SELECT YS.F, YS.TR, NOT YS.F AS NF FROM L LEFT JOIN YS ON L.ID = YS.ID", "F:N TR:N NF:N")]
+    [InlineData("SELECT D.ID FROM (SELECT ID FROM YS) AS D", "ID:N")]
+    [InlineData("SELECT o.OrderID, o.CustomerID AS Cust, c.CompanyName, o.Freight * 2 AS Doubled FROM Orders AS o INNER JOIN Customers AS c ON o.CustomerID = c.CustomerID",
+        "OrderID:R Cust:N CompanyName:R Doubled:N")]
+    [InlineData("SELECT (ID = 1) AS E FROM YS", "E:R")]
+    [InlineData("SELECT (ID = 1) AS E, ID FROM YS", "E:R ID:N")]
+    [InlineData("SELECT ID, (ID = 1) AS E FROM YS", "ID:N E:R")]
+    [InlineData("SELECT ID + 1 AS P FROM YS", "P:N")]
+    [InlineData("SELECT (ID = C) AS EC FROM YS", "EC:R")]
+    [InlineData("SELECT (C = ID) AS CE FROM YS", "CE:R")]
+    [InlineData("SELECT A + 1 AS A1 FROM K2", "A1:N")]
+    [InlineData("SELECT ID AS A1, ID AS A2 FROM YS", "A1:N A2:N")]
+    [InlineData("SELECT YS.ID FROM L INNER JOIN YS ON L.ID = YS.ID", "ID:N")]
+    [InlineData("SELECT ID FROM YS UNION SELECT ID FROM YS", "ID:N")]
+    [InlineData("SELECT ID FROM YS WHERE EXISTS (SELECT 1 FROM L WHERE L.ID = YS.ID)", "ID:N")]
+    [InlineData("SELECT Id, B, L, X FROM T", "Id:N B:R L:N X:N")]
+    public void A_readers_AllowDBNull_is_the_columns_declared_nullability(string sql, string expected)
+    {
+        string path = TemporaryDatabase.CopyPath(Northwind, "rdr-nullable-");
+        try
+        {
+            using var connection = new LibRedConnection($"Data Source={path}");
+            connection.Open();
+            foreach (string statement in (string[])
+                [
+                    "CREATE TABLE YS (ID LONG PRIMARY KEY, F YESNO, FR YESNO NOT NULL, FD YESNO DEFAULT True, T TEXT(10), TR TEXT(10) NOT NULL, C COUNTER)",
+                    "CREATE VIEW VY AS SELECT ID, F, FR, FD, T, TR FROM YS",
+                    "CREATE TABLE L (ID LONG PRIMARY KEY)",
+                    "CREATE TABLE K2 (A LONG, B LONG, U LONG NOT NULL, V LONG, CONSTRAINT PK_K2 PRIMARY KEY (A, B))",
+                    "CREATE TABLE K3 (U LONG NOT NULL, V LONG)",
+                    "CREATE TABLE T (Id LONG PRIMARY KEY, A LONG, B YESNO AS ([A] > 0), L LONG AS ([A]*2), X TEXT(20) AS (\"n\" & [A]))",
+                ])
+            {
+                using var create = connection.CreateCommand();
+                create.CommandText = statement;
+                create.ExecuteNonQuery();
+            }
+
+            foreach (CommandBehavior behavior in (CommandBehavior[])[CommandBehavior.Default, CommandBehavior.SchemaOnly,
+                CommandBehavior.KeyInfo, CommandBehavior.SchemaOnly | CommandBehavior.KeyInfo])
+            {
+                using var command = connection.CreateCommand();
+                command.CommandText = sql;
+                using DbDataReader reader = command.ExecuteReader(behavior);
+                Assert.Equal(expected, string.Join(" ", reader.GetSchemaTable()!.Rows.Cast<DataRow>()
+                    .Select(row => $"{row[SchemaTableColumn.ColumnName]}:{((bool)row[SchemaTableColumn.AllowDBNull] ? "N" : "R")}")));
+            }
+        }
+        finally { TemporaryDatabase.Delete(path); }
     }
 
     [Fact]

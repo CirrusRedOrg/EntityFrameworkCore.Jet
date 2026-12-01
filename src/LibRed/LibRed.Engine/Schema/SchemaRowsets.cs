@@ -419,23 +419,23 @@ public static class SchemaRowsets
 
     /// <summary>Describes a query's output columns for the ADO layer's <c>GetSchemaTable</c> /
     /// <c>GetColumnSchema</c>: each column's type and, where a stored column stands behind it, that column's
-    /// table, declared facets and constraints, by the same rules as the <c>Columns</c> collection. Nullability is
-    /// ACE's reader's under KeyInfo instead (verified): when every column reads stored columns of one table only,
-    /// and the columns that read exactly one stored column cover that table's whole primary key, the first such
-    /// column for each key column is not nullable; every other column is.</summary>
+    /// table, declared facets and constraints, by the same rules as the <c>Columns</c> collection — nullability
+    /// included, so a column passed through keeps its declared nullability and a computed one is as nullable as its
+    /// type, either way nullable where an outer join pads it. DELIBERATE DIVERGENCE FROM ACE (owner's decision,
+    /// 2026-12-02; src/LibRed/README.md): ACE's reader calls every column nullable without KeyInfo, and with it only
+    /// a primary key's columns not nullable.</summary>
     internal static IReadOnlyList<Execution.ResultColumn> Describe(IReadOnlyList<Execution.OutputColumn> columns)
     {
         var described = new List<Execution.ResultColumn>(columns.Count);
-        HashSet<int> marked = KeyColumns(columns);
 
-        for (int i = 0; i < columns.Count; i++)
+        foreach (Execution.OutputColumn column in columns)
         {
-            Execution.OutputColumn column = columns[i];
             Type clrType = column.ClrType ?? typeof(object);
             if (column.Source is not (var owner, var c))
             {
                 described.Add(new Execution.ResultColumn(
-                    column.Name, clrType, AllowNull: !marked.Contains(i), IsExpression: true, IsReadOnly: true,
+                    column.Name, clrType, AllowNull: JetStoreType.ClrTypeHoldsNull(column.ClrType) || column.Padded,
+                    IsExpression: true, IsReadOnly: true,
                     Size: (int?)ComputedTextLength(column.ClrType, column.Origin),
                     // A Decimal's own precision (verified vs ACE: DECIMAL(10,2) * 2 reports 12, see NumberTypeOf).
                     Precision: column.Precision ?? ComputedPrecision(column.ClrType, column.Currency), Scale: column.Scale,
@@ -446,7 +446,7 @@ public static class SchemaRowsets
 
             described.Add(new Execution.ResultColumn(
                 column.Name, clrType, owner.Name, c.Name,
-                AllowNull: !marked.Contains(i),
+                AllowNull: JetStoreType.IsNullable(c) || column.Padded,
                 IsExpression: false,
                 IsAutoIncrement: c.IsAutoNumber,
                 IsKey: PrimaryKey(owner) is { } pk && Covers(pk, c),
@@ -468,31 +468,6 @@ public static class SchemaRowsets
 
         // A table has one primary key at most: ACE refuses a second, as SchemaEditor does.
         static IndexDef? PrimaryKey(TableDefinition table) => table.Indexes.FirstOrDefault(ix => ix.IsPrimaryKey);
-
-        // The columns ACE's reader calls not nullable. A column whose reads are unknown marks nothing; a bare
-        // aggregate reads nothing and is never marked itself, where a grouping key passes its column through.
-        static HashSet<int> KeyColumns(IReadOnlyList<Execution.OutputColumn> columns)
-        {
-            // A column with a Source reads that stored column alone.
-            if (columns.Any(c => c.Source is null && c.Reads is null)) return [];
-            var tables = columns.SelectMany(c => c.Source is { } source ? new[] { source } : c.Reads!)
-                .Select(r => r.Table).Distinct<TableDefinition>(ReferenceEqualityComparer.Instance).ToList();
-            if (tables is not [var table] || PrimaryKey(table) is not { } pk)
-                return [];
-
-            var marked = new HashSet<int>();
-            foreach (var key in pk.Columns)
-            {
-                int first = Enumerable.Range(0, columns.Count).FirstOrDefault(
-                    i => columns[i].Source is { } source ? ReferenceEquals(source.Column, key.Column)
-                        : columns[i].Origin == Execution.ColumnOrigin.Expression
-                            && columns[i].Reads is [var only] && ReferenceEquals(only.Column, key.Column),
-                    -1);
-                if (first < 0) return [];
-                marked.Add(first);
-            }
-            return marked;
-        }
     }
 
     /// <summary>The provider's name for a column's type, as the DataTypes collection spells it — which for text

@@ -244,6 +244,10 @@ Treat the number as of its date — an EF Core version bump moves it.
   sorts them first, as Nulls, and `GROUP BY t.F` gives them a Null group of their own, where ACE refuses the query
   with "No current record." (`JoinQueryTests`). A view's Yes/No column from that side, or computed from one, is reported nullable in the
   Columns rowset and scaffolds as `bool?`, where ACE reports it not nullable (`ScaffoldingTests`).
+  **A reader's `AllowDBNull` deliberately keeps the column's declared nullability** (owner's decision, 2026-12-02),
+  whatever the `CommandBehavior`: a stored column's own (its `Required` property, an AutoNumber, a Yes/No), a computed
+  one's type's, and nullable wherever an outer join pads the column. ACE's reader calls every column nullable without
+  `KeyInfo`, and with it only a single table's primary key not nullable (`LibRedDataReaderMetadataTests`).
   **A CURRENCY zero deliberately differs from ACE's in scale:** a column defaulting to `0` reads as the Decimal
   `0` from LibRed and `0.0000` from ACE. The values are equal.
   **A DateTime parameter is deliberately a date**, where ACE, under the OLE DB client's default binding

@@ -28,9 +28,6 @@ internal enum ColumnOrigin { Expression, Aggregate, SetOperation }
 /// <param name="Variant">Marks a column of Variants (<c>CVar</c> and what keeps one): its values keep their own types
 /// until a result, a scalar subquery or a set operation writes them out as text; <paramref name="ClrType"/> is that
 /// text.</param>
-/// <param name="Reads">The stored columns a computed value is computed from, as ACE's reader reports a base column
-/// under KeyInfo. A column with a <paramref name="Source"/> reads that column alone, and leaves this null. Otherwise
-/// null where it is not known, which keeps any column of the result from being reported as a key.</param>
 /// <param name="Projected">The select-list item that computes the column, where a projection or a grouping made it and
 /// nothing since has stood it apart (a DISTINCT, a set operation, the side an outer join pads). ACE takes a derived
 /// table's column as that expression, merged into the query around it: a Yes/No column compares it as it compares the
@@ -43,7 +40,6 @@ internal readonly record struct OutputColumn(
     int? Precision = null, bool Null = false,
     (LibRed.Catalog.TableDefinition Table, LibRed.Catalog.ColumnDef Column)? Source = null,
     ColumnOrigin Origin = ColumnOrigin.Expression, bool Variant = false,
-    IReadOnlyList<(LibRed.Catalog.TableDefinition Table, LibRed.Catalog.ColumnDef Column)>? Reads = null,
     Expression? Projected = null, bool Padded = false)
 {
     /// <summary>The output of <paramref name="table"/>'s stored <paramref name="column"/>.</summary>
@@ -817,7 +813,7 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
         }
 
         OutputColumn valueColumn = cells.Columns[^1];
-        List<OutputColumn> columns = [.. rows.Columns.Take(width), .. names.Select(n => valueColumn with { Qualifier = null, Name = n, Source = null, Reads = null })];
+        List<OutputColumn> columns = [.. rows.Columns.Take(width), .. names.Select(n => valueColumn with { Qualifier = null, Name = n, Source = null })];
         var output = new List<object?[]>();
         foreach (object?[] row in rows.Rows)
         {
@@ -1231,7 +1227,7 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
         // source: a caller describing the query sees a computed column, which is what it is. Nor is it either arm's
         // select-list item (OutputColumn.Projected).
         if (right.Null)
-            return left with { Source = null, Reads = null, Origin = ColumnOrigin.SetOperation, Variant = false, Projected = null };
+            return left with { Source = null, Origin = ColumnOrigin.SetOperation, Variant = false, Projected = null };
         if (left.Null)
             return left with
             {
@@ -1241,7 +1237,6 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
                 Precision = right.Precision,
                 Null = false,
                 Source = null,
-                Reads = null,
                 Origin = ColumnOrigin.SetOperation,
                 Variant = false,
                 Projected = null,
@@ -1268,7 +1263,6 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
             Scale = scaled?.Scale,
             Precision = scaled?.Precision,
             Source = null,
-            Reads = null,
             Origin = ColumnOrigin.SetOperation,
             Variant = false,
             Projected = null,
@@ -1434,7 +1428,6 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
                         with
                     {
                         Origin = referenced?.Origin ?? ColumnOrigin.Expression, Variant = variant,
-                        Reads = referenced is { } passed ? passed.Reads : ReadsOf(item.Value, columns),
                         Projected = Composed(item.Value, columns),
                         Padded = ReadsPadded(item.Value, columns),
                     });
@@ -2500,36 +2493,6 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
         return [.. inner.Select((c, i) => c with { Qualifier = alias, Name = names?[i] ?? c.Name })];
     }
 
-    /// <summary>The stored columns <paramref name="expression"/> is computed from: those its column references read in
-    /// <paramref name="columns"/>, each once. Null where that is not known: a referenced column whose own reads are not,
-    /// or a subquery or window function inside, which ACE's reader has not been measured on.</summary>
-    private List<(LibRed.Catalog.TableDefinition Table, LibRed.Catalog.ColumnDef Column)>? ReadsOf(
-        Expression expression, IReadOnlyList<OutputColumn> columns)
-    {
-        var reads = new List<(LibRed.Catalog.TableDefinition Table, LibRed.Catalog.ColumnDef Column)>();
-        foreach (Expression e in References(expression))
-        {
-            switch (e)
-            {
-                case ColumnReference reference:
-                    if (OutputColumn.Find(columns, reference, _database.Catalog.Names) is not { } found) return null;
-                    if (found.Source is { } source) { Add(source); break; }
-                    if (found.Reads is not { } read) return null;
-                    foreach (var stored in read) Add(stored);
-                    break;
-                case ScalarSubquery or ExistsExpression or InSubqueryExpression or WindowFunction:
-                    return null;
-            }
-        }
-        return reads;
-
-        void Add((LibRed.Catalog.TableDefinition Table, LibRed.Catalog.ColumnDef Column) stored)
-        {
-            if (!reads.Exists(r => ReferenceEquals(r.Column, stored.Column)))
-                reads.Add(stored);
-        }
-    }
-
     /// <summary>Compares two rows' already-evaluated ORDER BY key values, honouring each key's direction, with
     /// text in <paramref name="text"/>'s collation.</summary>
     private static int CompareEvaluatedKeys(
@@ -2802,11 +2765,6 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
                         ? ColumnOrigin.Aggregate
                         : ColumnOrigin.Expression,
                 Variant = conversions[i].Variant,
-                // A grouping key passes its column through; an aggregate reads nothing a key could stand for, and
-                // contributes no table; any other expression over the groups reads the columns it names.
-                Reads = item.Value is ColumnReference key ? OutputColumn.Find(columns, key, _database.Catalog.Names)?.Reads
-                    : Aggregates(item.Value).Any() ? []
-                    : ReadsOf(item.Value, columns),
                 Padded = ReadsPadded(item.Value, columns),
             })
             .ToList());

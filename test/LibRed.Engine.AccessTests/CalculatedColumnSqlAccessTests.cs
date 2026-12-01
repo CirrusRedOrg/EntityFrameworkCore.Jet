@@ -91,10 +91,11 @@ public class CalculatedColumnSqlAccessTests(ITestOutputHelper output) : TempData
 
     // A calculated column's nullability, against ACE's own answer on the same file: its Columns rowset (IS_NULLABLE),
     // which INFORMATION_SCHEMA.COLUMNS, JetStoreType.IsNullable (the scaffolder's source) and LibRed's Columns rowset
-    // must all give, and a reader's schema without KeyInfo, where ACE calls every column nullable. A Yes/No result is
-    // stored in two bytes, so the descriptor's type is not the one the column reports.
+    // must all give. A Yes/No result is stored in two bytes, so the descriptor's type is not the one the column reports.
+    // A reader's schema deliberately differs from ACE's - it keeps the declared nullability (README) - and is pinned in
+    // LibRedDataReaderMetadataTests.
     [Fact]
-    public void A_calculated_YesNo_column_is_as_nullable_on_every_schema_surface_as_ACE_reports_it()
+    public void A_calculated_YesNo_column_is_as_nullable_on_the_catalog_schema_surfaces_as_ACE_reports_it()
     {
         string path = TemporaryDatabase.CreatePath("calc-nullable-");
         try
@@ -114,32 +115,16 @@ public class CalculatedColumnSqlAccessTests(ITestOutputHelper output) : TempData
                     .OrderBy(r => Convert.ToInt64(r["ORDINAL_POSITION"], System.Globalization.CultureInfo.InvariantCulture))
                     .Select(r => $"{r["COLUMN_NAME"]}:{((bool)r["IS_NULLABLE"] ? "N" : "R")}"));
 
-            // Each column of a reader's schema: its name, and N (AllowDBNull) or R (not).
-            static string ReaderSchema(System.Data.Common.DbConnection c, System.Data.CommandBehavior behavior)
-            {
-                using var command = c.CreateCommand();
-                command.CommandText = "SELECT Id, B, L, X FROM T";
-                using var reader = command.ExecuteReader(behavior);
-                return string.Join(" ", reader.GetSchemaTable()!.Rows.Cast<System.Data.DataRow>()
-                    .Select(row => $"{row["ColumnName"]}:{((bool)row["AllowDBNull"] ? "N" : "R")}"));
-            }
-
-            string aceRowset, aceDefault, aceKeyInfo;
+            string aceRowset;
             using (var ace = AceTestDatabase.Open(path))
-            {
                 aceRowset = ColumnsRowset(ace);
-                aceDefault = ReaderSchema(ace, System.Data.CommandBehavior.Default);
-                aceKeyInfo = ReaderSchema(ace, System.Data.CommandBehavior.KeyInfo);
-            }
             System.Data.OleDb.OleDbConnection.ReleaseObjectPool();
 
-            string libredRowset, libredInformationSchema, libredStoreType, libredDefault, libredKeyInfo;
+            string libredRowset, libredInformationSchema, libredStoreType;
             using (var libred = new LibRed.Data.LibRedConnection($"Data Source={path}"))
             {
                 libred.Open();
                 libredRowset = ColumnsRowset(libred);
-                libredDefault = ReaderSchema(libred, System.Data.CommandBehavior.Default);
-                libredKeyInfo = ReaderSchema(libred, System.Data.CommandBehavior.KeyInfo);
                 using var command = libred.CreateCommand();
                 command.CommandText =
                     "SELECT COLUMN_NAME, IS_NULLABLE FROM `INFORMATION_SCHEMA.COLUMNS` WHERE TABLE_NAME = 'T' ORDER BY ORDINAL_POSITION";
@@ -153,19 +138,13 @@ public class CalculatedColumnSqlAccessTests(ITestOutputHelper output) : TempData
                     .Select(c => c.Name + ":" + (Schema.JetStoreType.IsNullable(c) ? "N" : "R")));
 
             output.WriteLine($"  ACE Columns rowset      : {aceRowset}");
-            output.WriteLine($"  ACE reader, Default     : {aceDefault}");
-            output.WriteLine($"  ACE reader, KeyInfo     : {aceKeyInfo}");
             output.WriteLine($"  LibRed Columns rowset   : {libredRowset}");
             output.WriteLine($"  LibRed INFORMATION_SCHEMA: {libredInformationSchema}");
             output.WriteLine($"  LibRed JetStoreType     : {libredStoreType}");
-            output.WriteLine($"  LibRed reader, Default  : {libredDefault}");
-            output.WriteLine($"  LibRed reader, KeyInfo  : {libredKeyInfo}");
 
             Assert.Equal(aceRowset, libredRowset);
             Assert.Equal(aceRowset, libredInformationSchema);
             Assert.Equal(aceRowset, libredStoreType);
-            Assert.Equal(aceDefault, libredDefault);
-            Assert.Equal(aceKeyInfo, libredKeyInfo);
         }
         finally { TemporaryDatabase.Delete(path); }
     }

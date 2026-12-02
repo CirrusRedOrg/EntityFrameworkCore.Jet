@@ -64,7 +64,7 @@ Status: **draft / accepted direction** · Date: 2026-07-18
 This is the ground-up design for LibRed's transaction support and the concurrency
 infrastructure it sits on. It replaced the ad-hoc page-level undo log that used to be in
 `PageChannel`, and is written so the localized atomicity gaps the production audit
-found (`LIBRED_AUDIT_REPORT.md`, the P0s) are closed by *one* model rather than
+found (its P0s) are closed by *one* model rather than
 patched site by site.
 
 ## 1. Goals and non-goals

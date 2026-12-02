@@ -74,9 +74,9 @@ specification suites on Linux, Windows, macOS, ubuntu-arm and windows-arm, with 
 any of them. The suites that *do* install ACE exist to cross-check LibRed's output against the real engine,
 which is a different job.
 
-**Suite snapshot** — 2026-09-11, EF Core 11 RC1. `EFCore.LibRed.Extended.FunctionalTests` is the broadest of
-them, exercising the whole feature surface: of **38,476** tests, **37,885 passed, 201 failed, 390 skipped** —
-99.5% of everything it attempted. Both LibRed functional suites are `continue-on-error` in CI, so this is a
+**Suite snapshot** — 2026-12-02, EF Core 11.0. `EFCore.LibRed.Extended.FunctionalTests` is the broadest of
+them, exercising the whole feature surface: of **38,900** tests, **38,136 passed, 372 failed, 392 skipped** —
+99.0% of everything it attempted. Both LibRed functional suites are `continue-on-error` in CI, so this is a
 measurement rather than a gate; what gates a change is whether something that passed before stopped passing.
 Treat the number as of its date — an EF Core version bump moves it.
 
@@ -375,6 +375,7 @@ Format-level detail on each on-disk gap lives in `docs/format/`.
 - **Jet 3** format; strict **DAO Compact & Repair** compatibility (checklist captured — only relevant if
   targeting DAO C&R rather than "ACE opens + queries").
 - **`CREATE TEMPORARY TABLE`** — parsed only to throw `NotSupportedException`.
+- **Linked tables** — a linked table's name is recognised as taken, but its rows are not read or written.
 
 *SQL surface / engine gaps:*
 

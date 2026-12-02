@@ -4,16 +4,18 @@
 
 `EntityFrameworkCore.Jet` is an Entity Framework Core provider for Microsoft Jet/ACE databases (supporting the Microsoft Access database file formats `MDB` and `ACCDB`).
 
+**[Website and documentation](https://cirrusredorg.github.io/EntityFrameworkCore.Jet/)** | **[Try LibRed in your browser](https://cirrusredorg.github.io/EntityFrameworkCore.Jet/play/)**
+
 ## Compatibility Matrix
 
 | EntityFrameworkCore.Jet Version | Entity Framework Core Version | .NET | Notes |
 | ------------- | ------------- | ------------- | ------------- |
-| 11.0.x | 11.0.x | 11.0+ | Current development line |
+| 11.0.x | 11.0.x | 11.0+ | Current development line (pre-release) |
 | 10.0.x | 10.0.x | 10.0+ | Supported |
 | 9.0.x | 9.0.x | 9.0+ | Supported |
 | 8.0.x | 8.0.x | 8.0+ | Alpha 2 onwards is compatible with EF Core RTM |
-| 7.0.x | 7.0.x | 6.0+ |
-| 6.0.x | 6.0.x | 6.0+ |
+| 7.0.x | 7.0.x | 6.0+ | |
+| 6.0.x | 6.0.x | 6.0+ | |
 
 The major version corresponds to the major version of EF Core (i.e. EFCore.Jet `3.x` is compatible with EF Core `3.y`).
 It runs on Windows operating systems only and can be used with either ODBC or OLE DB together with their respective Access Database driver/provider.
@@ -44,6 +46,10 @@ end, and an EF Core `DbContext` round-trips through it. The on-disk format it de
 verified in
 [`src/LibRed/docs/format/`](https://github.com/CirrusRedOrg/EntityFrameworkCore.Jet/blob/master/src/LibRed/docs/format/README.md).
 
+You can try it without installing anything: the
+[LibRed SQL playground](https://cirrusredorg.github.io/EntityFrameworkCore.Jet/play/) runs the engine as WebAssembly
+in your browser, on a copy of the Northwind sample database.
+
 ```csharp
 optionsBuilder.UseLibRed(@"C:\Data\Blogging.accdb");
 ```
@@ -72,15 +78,18 @@ The Jet provider (Windows, ACE driver required):
 
 Shared by both providers:
 
-* `EntityFrameworkCore.Jet.Common` - the Jet-dialect EF Core services (query pipeline and translators, migrations SQL generation, conventions, annotations, value generation). Cross-platform, and it does not reference the ACE-bound data layer, which is what lets LibRed sit on it.
+* [EntityFrameworkCore.Jet.Common](https://www.nuget.org/packages/EntityFrameworkCore.Jet.Common/) - the Jet-dialect EF Core services (query pipeline and translators, migrations SQL generation, conventions, annotations, value generation). Cross-platform, and it does not reference the ACE-bound data layer, which is what lets LibRed sit on it.
 
 LibRed, the native managed engine (cross-platform, no driver):
 
-* `LibRed.Core` - the `MDB`/`ACCDB` file format reader/writer.
-* `LibRed.Sql` - the SQL front end (ANTLR grammar, AST, binder).
-* `LibRed.Engine` - the query planner and executor.
-* `LibRed.Ado` - the ADO.NET surface.
-* `EntityFrameworkCore.LibRed` - the EF Core provider, including `UseLibRed`.
+* [LibRed.Core](https://www.nuget.org/packages/LibRed.Core/) - the `MDB`/`ACCDB` file format reader/writer.
+* [LibRed.Sql](https://www.nuget.org/packages/LibRed.Sql/) - the SQL front end (ANTLR grammar, AST, binder).
+* [LibRed.Engine](https://www.nuget.org/packages/LibRed.Engine/) - the query planner and executor.
+* [LibRed.Ado](https://www.nuget.org/packages/LibRed.Ado/) - the ADO.NET surface.
+* [EntityFrameworkCore.LibRed](https://www.nuget.org/packages/EntityFrameworkCore.LibRed/) - the EF Core provider, including `UseLibRed`.
+
+`LibRed.Core`, `LibRed.Sql`, `LibRed.Engine` and `LibRed.Ado` target .NET 10 and .NET 11; every other package here
+targets .NET 11 only.
 
 ## Getting Started
 
@@ -148,7 +157,7 @@ Examples are:
 
 ## Further information
 
-More information can be found on our [Wiki](https://www.github.com/CirrusRedOrg/EntityFrameworkCore.Jet/wiki).
+More information can be found on our [website](https://cirrusredorg.github.io/EntityFrameworkCore.Jet/) and our [Wiki](https://www.github.com/CirrusRedOrg/EntityFrameworkCore.Jet/wiki).
 
 ## Questions
 

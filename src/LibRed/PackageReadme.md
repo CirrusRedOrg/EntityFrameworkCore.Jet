@@ -11,6 +11,10 @@ LibRed's output against the real Access engine, and runs where that engine is in
 
 It ships with an Entity Framework Core provider.
 
+**[Website and documentation](https://cirrusredorg.github.io/EntityFrameworkCore.Jet/libred/)** |
+**[Try it in your browser](https://cirrusredorg.github.io/EntityFrameworkCore.Jet/play/)** — the playground runs the
+engine as WebAssembly on a copy of the Northwind sample database, with nothing to install.
+
 ## Getting started
 
 ```
@@ -30,7 +34,11 @@ public class BloggingContext : DbContext
 ```
 
 The connection string is the path to the database file — nothing else to configure, and no driver to match.
-If the file does not exist, `EnsureCreated()` / `Migrate()` will create it.
+If the file does not exist, `EnsureCreated()` / `Migrate()` will create it. For a password-protected database,
+use the keyed form: `Data Source=data/Blogging.accdb;Password=…`.
+
+The EF Core provider needs .NET 11 and EF Core 11. The packages beneath it (`LibRed.Ado` and below) also target
+.NET 10.
 
 ## SQL modes
 
@@ -50,7 +58,7 @@ generates, not what the engine accepts.
 
 Reading and writing every page type, full B-tree index maintenance, `CREATE`/`ALTER`/`DROP TABLE`, primary
 and foreign keys with referential integrity and cascade actions, `DEFAULT` and table-level `CHECK`
-constraints, calculated
+constraints, validation rules set in Access (enforced, not settable through SQL), calculated
 columns (they map to EF Core's `ComputedColumnSql`, and scaffold back out of an existing database), views and
 stored procedures written the way Access writes them, transactions with real commit and rollback, and text
 index keys for both sort-order versions across the whole Basic Multilingual Plane plus the locale sort
@@ -68,7 +76,7 @@ AES-256 and RC4, and the legacy Jet page encoding, plus setting, changing and re
 
 ## Status and limitations
 
-This is an **alpha**. It is used against Entity Framework Core's own specification suite, but it has not
+This is a **pre-release**. It is run against Entity Framework Core's own specification suite, but it has not
 been through production use.
 
 - **Single writer.** LibRed tolerates extra open handles, but implements no multi-user concurrency control:
@@ -76,10 +84,9 @@ been through production use.
   Safe for any number of readers with no writer, or one writer with serialized access. Two concurrent writers
   will corrupt the file, so this is not the library for a shared network database.
 - Jet 3 (Access 97) files are not supported.
-- **Validation rules authored in the Access UI are not enforced**: LibRed will accept a row that Access would
-  have rejected.
-- **A column-level `CHECK`** (`Col LONG CHECK (Col > 0)`) is dropped — neither stored nor enforced. Declare it
-  at table level instead.
+- A column-level `CHECK` (`Col LONG CHECK (Col > 0)`) is refused, as Access refuses it. Declare it at table
+  level instead.
+- Linked tables are not followed, and `CREATE TEMPORARY TABLE` and `ON UPDATE SET NULL` are refused.
 
 ## Packages
 
@@ -95,6 +102,8 @@ been through production use.
 
 ## Links
 
+- [Website](https://cirrusredorg.github.io/EntityFrameworkCore.Jet/)
+- [SQL playground](https://cirrusredorg.github.io/EntityFrameworkCore.Jet/play/)
 - [Source and issues](https://github.com/CirrusRedOrg/EntityFrameworkCore.Jet)
 - [LibRed documentation](https://github.com/CirrusRedOrg/EntityFrameworkCore.Jet/blob/master/src/LibRed/README.md)
 - [On-disk format specification](https://github.com/CirrusRedOrg/EntityFrameworkCore.Jet/blob/master/src/LibRed/docs/format/README.md)

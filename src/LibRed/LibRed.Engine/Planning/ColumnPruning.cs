@@ -157,12 +157,12 @@ internal static class ColumnPruning
         Type type = value.GetType();
         if (type.IsPrimitive || type.IsEnum || type.Namespace == "LibRed.Catalog")
             return true;
-        if (type.Namespace is not ("LibRed.Sql.Ast" or "LibRed.Engine.Plan"))
+        if (value is not SqlNode node)
             return false;
         if (!visit(value))
             return true;
 
-        foreach (Func<object, object?> property in Getters.GetOrAdd(type, ReadableProperties))
+        foreach (Func<object, object?> property in Getters.GetOrAdd(type, static (_, n) => ReadableProperties(n), node))
         {
             object? child;
 #pragma warning disable CA1031 // Whatever a computed property throws, it means the walk cannot see into it.
@@ -186,13 +186,14 @@ internal static class ColumnPruning
     // reflective reads made it several microseconds — a fifth of a primary-key lookup.
     private static readonly ConcurrentDictionary<Type, Func<object, object?>[]> Getters = new();
 
-    // PlanNode.Children repeats the inputs its own properties already hold.
-    private static Func<object, object?>[] ReadableProperties(Type type) =>
-        [.. type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
+    // Takes the node rather than its Type: GetType() on a parameter declared SqlNode is what carries that
+    // type's annotation to the trimmer. PlanNode.Children repeats the inputs its own properties already hold.
+    private static Func<object, object?>[] ReadableProperties(SqlNode node) =>
+        [.. node.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance)
             .Where(p =>
             {
                 if (!p.CanRead || p.GetIndexParameters().Length != 0
-                    || p.Name == nameof(PlanNode.Children) && typeof(PlanNode).IsAssignableFrom(type)) return false;
+                    || p.Name == nameof(PlanNode.Children) && node is PlanNode) return false;
                 // Walk ignores these values unconditionally. They cannot contain an AST/plan child, so
                 // don't compile a getter or recursively visit them on every statement either.
                 Type value = Nullable.GetUnderlyingType(p.PropertyType) ?? p.PropertyType;

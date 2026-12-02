@@ -157,11 +157,11 @@ public sealed record AggregateNode(
 /// a percentage of them all, ceil, when <paramref name="Percent"/> — and then every further row whose keys equal the
 /// last one's. It takes the place of a <see cref="LimitNode"/>.
 /// </summary>
-public sealed record TieCut(Expression Count, bool Percent, Expression? Offset);
+public sealed record TieCut(Expression Count, bool Percent, Expression? Offset) : SqlNode;
 
 /// <summary>One window function and the name of the column <see cref="WindowNode"/> publishes its value under.
 /// The planner mints the name and rewrites the call in the projection into a reference to it.</summary>
-public sealed record WindowOutput(string Name, WindowFunction Function);
+public sealed record WindowOutput(string Name, WindowFunction Function) : SqlNode;
 
 /// <summary>
 /// Computes window functions over its input, appending one column per <see cref="WindowOutput"/> and passing

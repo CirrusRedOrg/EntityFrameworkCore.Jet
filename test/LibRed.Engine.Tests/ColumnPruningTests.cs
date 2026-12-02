@@ -61,6 +61,14 @@ public class ColumnPruningTests : TempDatabaseTest
         Assert.Equal([(4, "L4"), (7, "L7"), (10, "L10"), (13, "new")], Execute(1));
     }
 
+    /// <summary>The walk stops at a type that is not a <c>SqlNode</c>, and that base is what keeps a node's properties under trimming and Native AOT.</summary>
+    [Fact]
+    public void Every_ast_and_plan_type_is_one_the_walk_descends_into()
+        => Assert.Empty(new[] { typeof(LibRed.Sql.Ast.SqlNode), typeof(PlanNode) }
+            .SelectMany(root => root.Assembly.GetTypes().Where(t => t.Namespace == root.Namespace))
+            .Where(t => t is { IsClass: true, IsNested: false } and not { IsAbstract: true, IsSealed: true })
+            .Where(t => !t.IsAssignableTo(typeof(LibRed.Sql.Ast.SqlNode))));
+
     // --- every place a column can be read from, each the only place that names it -----------------------
 
     [Fact]

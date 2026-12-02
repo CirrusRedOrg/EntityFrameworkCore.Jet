@@ -4,6 +4,7 @@ using System.Collections;
 using System.Collections.ObjectModel;
 using System.Data;
 using System.Data.Common;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 
 namespace LibRed.Data;
@@ -121,6 +122,16 @@ public sealed class LibRedDataReader : DbDataReader, IDbColumnSchemaGenerator
 
     public override bool IsDBNull(int ordinal) => _current[ordinal] is null;
 
+    // DbDataReader.GetFieldType promises the public fields and properties of the type it returns. An annotation could not
+    // prove that here: the type is the engine's declared one or value.GetType(), and neither flows from a typeof.
+    [UnconditionalSuppressMessage("Trimming", "IL2093",
+        Justification = "A type LibRed itself produces is a framework type Jet stores as: bool, byte, short, int, long, "
+            + "float, double, decimal, string, byte[], DateTime or Guid, or object where none is known. No LibRed type and "
+            + "no user type is among them, and the fields and properties are promised for System.Data, which looks on a "
+            + "column's type only for an INullable's Null member; none of these is one. LibRed itself reads no member of "
+            + "the result, only its Name. The one other source is a parameter value selected straight back (SELECT @p): "
+            + "the type is then the application's own, LibRed still reads no member of it, and an application that "
+            + "reflects on it must keep those members itself, as for any value.GetType().")]
     public override Type GetFieldType(int ordinal)
     {
         Type declared = _result.ColumnTypes[ordinal];
@@ -148,6 +159,10 @@ public sealed class LibRedDataReader : DbDataReader, IDbColumnSchemaGenerator
 
     /// <summary>The same description in the older <c>DataTable</c> form, with the column set ADO.NET
     /// defines for it.</summary>
+    [UnconditionalSuppressMessage("Trimming", "IL2077",
+        Justification = "The tuples are an array literal in this method, and every type in it is a typeof of string, int, "
+            + "short, bool or Type. DataColumn asks for public fields and properties only to find the Null member of an "
+            + "INullable type, and none of these is one.")]
     public override DataTable GetSchemaTable()
     {
         var table = new DataTable("SchemaTable") { Locale = System.Globalization.CultureInfo.InvariantCulture };

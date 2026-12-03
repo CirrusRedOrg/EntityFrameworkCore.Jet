@@ -13,11 +13,16 @@ namespace LibRed.Storage;
 /// stores any long values, maintains every index B-tree, and enforces unique keys. The page's slot
 /// directory grows forward while row data is packed from the page end backward (see <see cref="DataPage"/>).
 /// </summary>
-internal sealed class RowInserter(PageChannel channel, TableDefinition table)
+internal sealed class RowInserter(PageChannel channel, TableDefinition table, Collation? databaseCollation)
 {
     private readonly PageChannel _channel = channel;
     private readonly UsageMap _usageMaps = new(channel);
     private readonly TableDefinition _table = table;
+
+    // The database's collation, which a calculated column's text compares in, and its InStr under — its locale ID,
+    // the sort ID included — when it names no comparison (verified vs ACE). A writer of rows that hold no such
+    // column needs none.
+    private readonly Collation? _databaseCollation = databaseCollation;
 
     private bool HasCalculatedColumns => _table.Columns.Any(c => c.IsCalculated);
 
@@ -35,8 +40,10 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table)
     /// <param name="defaults">The table's all-defaults record — each column's evaluated default, null where it has
     /// none — that ACE writes a new row over; with <paramref name="order"/> it decides the record's slack (spec §5).
     /// Null for a row written with no defaults.</param>
-    /// <param name="order">The columns the statement names, in the order it names them.</param>
-    /// <param name="validate">The caller's checks of the row, run once its ids are drawn (see <see cref="Table.Insert"/>).</param>
+    /// <param name="order">The columns the statement names, in the order it names them, which alone are held to their
+    /// declared width (see <see cref="Table.Insert"/>); null for every column.</param>
+    /// <param name="validate">The caller's checks of the row, run once its ids are drawn and its long values stored (see
+    /// <see cref="Table.Insert"/>).</param>
     /// <param name="reference">The caller's check of the row's references (see <see cref="Table.Insert"/>).</param>
     public void Insert(object?[] values, bool updateIndexes, object?[]? defaults = null, IReadOnlyList<int>? order = null,
         Action<object?[]>? validate = null, Action<object?[]>? reference = null)
@@ -54,8 +61,6 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table)
         // nothing between here and UpdateTdefCounters writes that page.
         byte[] tdef = _channel.ReadPageShared(_table.DefinitionPage).Span.ToArray();
         bool[]? generatedAutoNumbers = AssignAutoNumbers(format, values, tdef);
-        validate?.Invoke(values);
-        if (updateIndexes) EnforceNonNullKeys(values);   // after AssignAutoNumbers, so a counter key has its value
 
         // From here the row exists in two forms, and they are two ARRAYS. `values` stays as the caller gave
         // it — the logical row — and `storage` is the copy long values are materialised into, where a memo
@@ -65,11 +70,25 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table)
         bool calculated = HasCalculatedColumns;
         object?[] storage = ToStorageValues(values);
 
+        // Checked once the long values are on their pages, as ACE checks a Required column, a ValidationRule and an
+        // index that disallows Null: the pages a refused row took stay held for the rest of the session (measured).
+        validate?.Invoke(values);
+        if (updateIndexes) EnforceNonNullKeys(values);   // after AssignAutoNumbers, so a counter key has its value
+
         // Encode first, to know how much room the record needs.
         var encoder = new RowCodec(_table.Columns, format,
-            _table.VariableColumnCount, SpillCalculated, _table.ColumnIdHighWater);
-        byte[] record = encoder.Encode(storage, null, calculated ? values : null,
-            slackOf: defaults is null || order is null ? null : InsertSlack(format, defaults, order));
+            _table.VariableColumnCount, SpillCalculated, _table.ColumnIdHighWater, databaseCollation: _databaseCollation);
+        // A calculated result too long to inline goes to a page as it is encoded, so the encodes that only measure
+        // the record — the first, and one after each long value moved for room — stand a descriptor in for it.
+        RowCodec measure = calculated
+            ? new RowCodec(_table.Columns, format, _table.VariableColumnCount,
+                (_, _) => new byte[format.LongValueDescriptorSize], _table.ColumnIdHighWater, databaseCollation: _databaseCollation)
+            : encoder;
+        byte[] Encode(RowCodec codec) => codec.Encode(storage, null, calculated ? values : null,
+            slackOf: defaults is null || order is null ? null : InsertSlack(format, defaults, order), written: order);
+        byte[] record = Encode(measure);
+        while (record.Length > format.MaxRecordSize && SpillLongValue(storage)) record = Encode(measure);
+        if (calculated) record = Encode(encoder);
 
         EnsureRecordFits(format, record);
 
@@ -95,14 +114,17 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table)
 
     /// <summary>
     /// Rewrites an existing row in place at its slot (page + row index preserved, matching Access, so
-    /// index rowid pointers stay valid). Any changed memo/OLE value is re-materialized onto LVAL pages;
+    /// index rowid pointers stay valid). Any written memo/OLE value is re-materialized onto LVAL pages;
     /// the page is repacked to absorb a size change (slot order = physical order, as Access keeps it).
     /// A row that no longer fits its page is <b>relocated</b> — the slot becomes a 4-byte forward pointer and
     /// the row moves to a page with room, as Access does — and one that outgrows its new page moves again.
     /// Index-key maintenance for a changed indexed column is the caller's responsibility. <c>buffer</c> is the one
     /// the statement builds its updated rows in (see RowCodec's <c>Encode</c>), or null for a row rewritten on its own.
+    /// <c>written</c> are the columns the statement writes besides those it changes (see
+    /// <see cref="Table.Update(RowId, object?[], IReadOnlySet{int}, IReadOnlySet{int}?)"/>); null for none.
     /// </summary>
-    public void Update(RowId id, object?[] values, IReadOnlySet<int> changedColumns, byte[]? buffer = null)
+    public void Update(RowId id, object?[] values, IReadOnlySet<int> changedColumns, byte[]? buffer = null,
+        IReadOnlySet<int>? written = null, Action<object?[]>? validate = null)
     {
         // An update is several writes — the old long values are freed, the new ones materialised onto pages,
         // then the row itself — and the row is the last of them, so it is the last thing that can fail (a
@@ -115,7 +137,10 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table)
         if (ownTransaction) _channel.BeginTransaction();
         try
         {
-            UpdateCore(id, values, changedColumns, buffer);
+            // A changed column is always written, whatever the caller named.
+            UpdateCore(id, values, changedColumns, buffer,
+                written is null || changedColumns.IsSubsetOf(written) ? written ?? changedColumns : new HashSet<int>(written.Concat(changedColumns)),
+                validate);
             if (ownTransaction) _channel.CommitTransaction(flush: false);
         }
         catch when (ownTransaction)
@@ -125,22 +150,23 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table)
         }
     }
 
-    private void UpdateCore(RowId id, object?[] values, IReadOnlySet<int> changedColumns, byte[]? buffer)
+    private void UpdateCore(RowId id, object?[] values, IReadOnlySet<int> changedColumns, byte[]? buffer,
+        IReadOnlySet<int> written, Action<object?[]>? validate)
     {
         JetFormatBase format = _channel.Format;
         RejectExplicitCalculatedValues(values, changedColumns);
         WrapBytes(values);
-        EnforceNonNullKeys(values, changedColumns);
-        EnforceUniqueIndexes(values, id.Packed, changedColumns);
 
         // Two arrays, as on the insert path: `values` stays the logical row the caller gave, and `storage` is
         // where the long values become descriptors. The caller keeps the values it passed — an index entry
         // this update moves has to be keyed off them, and a descriptor is not a key.
         object?[] storage = (object?[])values.Clone();
 
-        // Long-value (memo/OLE) columns: keep an unchanged column's on-disk descriptor verbatim (so it is not
-        // needlessly re-materialised onto fresh LVAL pages), and free a changed column's old chained pages —
-        // after the new values are written, as ACE does: the UPDATE that frees them never reuses them.
+        // Long-value (memo/OLE) columns: keep the on-disk descriptor of a column the statement does not write verbatim
+        // (so it is not needlessly re-materialised onto fresh LVAL pages), and free a written column's old chained
+        // pages — after the new values are written, as ACE does: the UPDATE that frees them never reuses them. A
+        // column written with the value it already had is re-materialised too (verified vs ACE: SET M = M writes a
+        // 3000-character memo's chain again, with a fresh stamp).
         byte[] oldRow = ReadRowBytes(id);
         // One layout for both: the trailer arithmetic is the same for either selection off this row.
         RowCodec.Layout oldLayout = RowCodec.ParseLayout(_table, format, oldRow);
@@ -151,7 +177,7 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table)
         {
             if (column.Type is not (JetDataType.Memo or JetDataType.Ole)) continue;
             if (!oldDescriptors.TryGetValue(column.Index, out byte[]? oldDescriptor)) continue; // old value was null
-            if (changedColumns.Contains(column.Index)) replaced.Add((column, oldDescriptor));
+            if (written.Contains(column.Index)) replaced.Add((column, oldDescriptor));
             else storage[column.Index] = new LongValueStore.DescriptorValue(oldDescriptor);
         }
 
@@ -164,7 +190,7 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table)
         foreach (ColumnDef column in _table.Columns)
         {
             if (!column.IsCalculated) continue;
-            if (CalculatedValue.ReferencedIndexes(column, _table.Columns).Overlaps(changedColumns)) continue;
+            if (CalculatedValue.ReferencedIndexes(column, _table.Columns).Overlaps(written)) continue;
             if (!oldCalculated.TryGetValue(column.Index, out byte[]? kept)) continue;
             (preservedCalculated ??= [])[column.Index] = kept;
         }
@@ -185,6 +211,11 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table)
         List<int> unwritten = MaterializeLongValues(storage, [.. replaced
             .Where(r => LongValueStore.Read(r.Descriptor, format).Storage == LongValueStore.StorageKind.Chained)
             .Select(r => r.Column.Index)]);
+
+        // Checked once the new long values are on their pages, as on the insert path (see Insert).
+        validate?.Invoke(values);
+        EnforceNonNullKeys(values, changedColumns);
+        EnforceUniqueIndexes(values, id.Packed, changedColumns);
         // A chain goes back at once; a single-page value's page this empties is held, as a delete holds it (measured).
         foreach ((ColumnDef column, byte[] descriptor) in replaced)
             FreeLongValue(column, descriptor, releaseAtClose: true);
@@ -194,9 +225,9 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table)
         // Written over the old row, as ACE writes it: its fixed bytes, its dropped columns' chunks and their bits
         // stay wherever the new values do not land.
         var encoder = new RowCodec(_table.Columns, format,
-            _table.VariableColumnCount, SpillCalculated, _table.ColumnIdHighWater);
+            _table.VariableColumnCount, SpillCalculated, _table.ColumnIdHighWater, databaseCollation: _databaseCollation);
         byte[] record = encoder.Encode(storage, preservedCalculated, HasCalculatedColumns ? values : null, oldLayout,
-            UpdateSlack(oldLayout, changedColumns), buffer);
+            UpdateSlack(oldLayout, changedColumns), buffer, written);
 
         // Here as well as on the insert path, and before the in-place rewrite rather than beside the
         // page-search: a row that grows past the cap but still fits its current page is rewritten where it
@@ -526,8 +557,8 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table)
 
     /// <summary>
     /// The real-index ordinals for which the row at <paramref name="id"/> holds the only copy of its key, so
-    /// removing the row also removes a distinct key. An index the row is excluded from (IgnoreNulls with a
-    /// null key) never counted it, so it is never counted down either — the mirror of the insert side.
+    /// removing the row also removes a distinct key. An index the row is excluded from (IgnoreNulls with an
+    /// all-null key) never counted it, so it is never counted down either — the mirror of the insert side.
     /// </summary>
     private HashSet<int> IndexesLosingTheirLastKey(JetFormatBase format, byte[] rowBytes, RowId id)
     {
@@ -544,7 +575,7 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table)
         foreach (IndexDef index in _table.Indexes.GroupBy(i => i.RealIndexOrdinal).Select(g => g.First()))
         {
             if (index.RootPage <= 0) continue;
-            if (index.IgnoreNulls && HasNullKey(index, values)) continue;
+            if (IndexTree.LeavesOut(index, values)) continue;
             if (!writer.KeyExists(index, values, id.Packed))
                 lost.Add(index.RealIndexOrdinal);
         }
@@ -843,7 +874,7 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table)
         foreach (IndexDef index in _table.RealIndexes.Where(i => i.IsUnique))
         {
             if (changedColumns is not null && !index.Columns.Any(c => changedColumns.Contains(c.Column.Index))) continue;
-            if (HasNullKey(index, values)) continue; // nulls are distinct — multiple allowed
+            if (IndexTree.HasNullKey(index, values)) continue; // nulls are distinct — multiple allowed
             writer ??= new IndexTree(_channel, _table);
             if (!writer.KeyExists(index, values, excludePointer)) continue;
             if (excludePointer is null) CountKeysBeforeRefusal(index, values);
@@ -862,8 +893,8 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table)
         var writer = new IndexTree(_channel, _table);
         foreach (IndexDef index in _table.RealIndexes)
         {
-            // WITH IGNORE NULL: a row with a null in any indexed column is not added to this index.
-            if (index.IgnoreNulls && HasNullKey(index, values)) continue;
+            // WITH IGNORE NULL: a row whose every indexed column is null is not added to this index.
+            if (IndexTree.LeavesOut(index, values)) continue;
             writer.AddEntry(index, values, rowId);
         }
     }
@@ -872,8 +903,8 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table)
     /// The root pages of the indexes the row brings a key they do not hold yet — the ones whose unique-entry count
     /// advances (verified vs ACE: a key equal to one already in the index, collation included, adds nothing; a key
     /// whose last row was deleted counts again; a Null key counts like any other, except in an IGNORE NULL index,
-    /// which does not hold it). A unique index is no exception: it may hold a key with a Null in it more than
-    /// once, and a repeat adds nothing (measured, whole-file diff — WholeFileParityProbeTest: two more rows with a
+    /// which does not hold a key whose every column is Null). A unique index is no exception: it may hold a key
+    /// with a Null in it more than once, and a repeat adds nothing (measured, whole-file diff — WholeFileParityProbeTest: two more rows with a
     /// Null in a unique index's column left its count at 1). A unique key without a Null cannot be there already,
     /// so only one with a Null is looked up — unless the row is <paramref name="refusedAt"/> an index: then only the
     /// indexes ACE gives the key before refusing it count, the real indexes taken in order up to that one, or to an
@@ -887,11 +918,11 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table)
         IndexTree? writer = null;
         foreach (IndexDef index in refusedAt is null ? _table.RealIndexes : _table.RealIndexes.OrderBy(i => i.RealIndexOrdinal))
         {
-            bool nullKey = HasNullKey(index, values);
+            bool nullKey = IndexTree.HasNullKey(index, values);
             if (refusedAt is not null
                 && (index.RealIndexOrdinal >= refusedAt.RealIndexOrdinal || nullKey && (index.IsPrimaryKey || index.Required)))
                 break;
-            if (index.IgnoreNulls && nullKey) continue;
+            if (IndexTree.LeavesOut(index, values)) continue;
             if (index.IsUnique && !nullKey && refusedAt is null)
             {
                 gaining.Add(index.RootPage);
@@ -904,16 +935,6 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table)
         return gaining;
     }
 
-    private static bool HasNullKey(IndexDef index, object?[] values) =>
-        index.Columns.Any(c => values[c.Column.Index] is null or DBNull);
-
-    /// <summary>Finds a data page with room for a row of the needed size, growing the table if none has.</summary>
-    /// <remarks>
-    /// Consults the <i>free</i>-pages map, not the owned-pages map. The two agree only while a table is
-    /// small: once a page fills, Access clears its free bit (see <see cref="AllocateDataPage"/>), so the free
-    /// map is normally just the page currently being appended to. Scanning the owned map instead would read
-    /// every already-full page from disk on every insert — O(pages) per row, i.e. quadratic over a bulk load.
-    /// </remarks>
     /// <summary>Rejects a record ACE would refuse to store, before any page is touched. Without this
     /// <see cref="FindPageWithRoom"/> finds nothing with room, allocates a fresh page that cannot hold it
     /// either, and the offset arithmetic then throws an ArgumentOutOfRangeException that says nothing about
@@ -927,6 +948,13 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table)
                 + "bytes excluding long values. Move the large columns to Memo/OLE, which live on their own pages.");
     }
 
+    /// <summary>Finds a data page with room for a row of the needed size, growing the table if none has.</summary>
+    /// <remarks>
+    /// Consults the <i>free</i>-pages map, not the owned-pages map. The two agree only while a table is
+    /// small: once a page fills, Access clears its free bit (see <see cref="AllocateDataPage"/>), so the free
+    /// map is normally just the page currently being appended to. Scanning the owned map instead would read
+    /// every already-full page from disk on every insert — O(pages) per row, i.e. quadratic over a bulk load.
+    /// </remarks>
     private (int PageNumber, byte[] Page) FindPageWithRoom(JetFormatBase format, int needed)
     {
         foreach (int pageNumber in new UsageMap(_channel, _table).FreeDataPages().ToList())
@@ -983,24 +1011,21 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table)
 
 
     /// <summary>
-    /// Access stores a memo/OLE value <b>inline</b> only up to 64 bytes (Jackcess
-    /// <c>MAX_INLINE_LONG_VALUE_SIZE</c>, the same for Jet3/Jet4); a larger value goes on its own LVAL
-    /// page. Inlining a long value works for LibRed's own reader but Access rejects it (e.g. it opens the
-    /// database yet fails to run a view whose subquery Expression is inlined). So for each memo/OLE column
-    /// whose value exceeds the inline limit, write it to an LVAL page and substitute the 12-byte reference
-    /// descriptor (short values, and pre-built descriptors from other callers, are left as-is to inline).
-    /// </summary>
-    /// <summary>
     /// The row as it is <b>stored</b>: a copy of the logical values in which every memo/OLE value too large to
     /// inline has become the descriptor naming its pages.
     /// </summary>
     /// <remarks>
+    /// Access stores a memo/OLE value <b>inline</b> only up to 64 bytes; a larger one goes on an LVAL page.
+    /// Inlining it works for LibRed's own reader but Access rejects it (e.g. it opens the database yet fails to
+    /// run a view whose subquery Expression is inlined). Short values, and descriptors other callers have
+    /// already built, are left as they are.
+    /// <para>
     /// The copy is the point. A row has two representations — the values a caller holds, and the descriptors
     /// the record carries — and they are indistinguishable at the type level, since both live in an
     /// <c>object?[]</c>. Materialising in place made the caller's array silently change meaning halfway
     /// through a write, and everything that then read it got the wrong one: a delete keyed an index off a
     /// <c>byte[]</c> descriptor, an update moved an index entry using a descriptor as a key, a caller was left
-    /// holding pages that had been freed. Two arrays makes the distinction one the code can state.
+    /// holding pages that had been freed. Two arrays makes the distinction one the code can state.</para>
     /// </remarks>
     private object?[] ToStorageValues(object?[] values)
     {
@@ -1039,16 +1064,18 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table)
         };
     }
 
-    /// <summary>The storage form of one Memo/OLE value: a value over 64 bytes is written to an LVAL page and
-    /// becomes its <see cref="LongValueStore.DescriptorValue"/>; anything else — a short value, null, a descriptor already
-    /// built — comes back as it was, for the row codec to inline. For a caller re-laying a single column.</summary>
-    internal object? MaterializeLongValue(ColumnDef column, object? value)
+    /// <summary>The storage form of one Memo/OLE value: a value over 64 bytes, or a shorter one with
+    /// <paramref name="spill"/> (SpillLongValue), is written to an LVAL page and becomes its
+    /// <see cref="LongValueStore.DescriptorValue"/>; anything else — a short value, null, a descriptor already built —
+    /// comes back as it was, for the row codec to inline. For a caller re-laying a single column.</summary>
+    internal object? MaterializeLongValue(ColumnDef column, object? value, bool spill = false)
     {
         LongValueStore? writer = null;
-        return MaterializeLongValue(column, value, ref writer);
+        return MaterializeLongValue(column, value, ref writer, spill);
     }
 
-    private object? MaterializeLongValue(ColumnDef column, object? value, ref LongValueStore? writer)
+    // spill: put a value short enough to inline on a page all the same, one the row has no room for (SpillLongValue).
+    private object? MaterializeLongValue(ColumnDef column, object? value, ref LongValueStore? writer, bool spill = false)
     {
         byte[]? payload = value switch
         {
@@ -1057,7 +1084,7 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table)
             _ => null,                                 // null, or an already-built LongValueStore.DescriptorValue
         };
         JetFormatBase format = _channel.Format;
-        if (payload is null || payload.Length <= format.LongValueMaxInline) return value;
+        if (payload is null || payload.Length <= format.LongValueMaxInline && !spill) return value;
 
         // Compress before storing, but AFTER the inline test above and using the uncompressed length for
         // the single-page test below: ACE decides the storage form on the uncompressed size and applies
@@ -1074,6 +1101,21 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table)
         definition.LongValueOwnedMaps.TryGetValue(column.ColumnId, out (int Row, int Page) owned);
         definition.LongValueFreeMaps.TryGetValue(column.ColumnId, out (int Row, int Page) free);
         return new LongValueStore.DescriptorValue(StoreLongValue(writer, payload, owned, free, uncompressed));
+    }
+
+    /// <summary>Moves the first memo/OLE value the record still carries inline, in column order, onto a page, for a
+    /// record too large to store: ACE does the same, one value at a time, until the record fits or none is left to
+    /// move, and never moves an empty one (measured, long-values.md). An UPDATE moves none: ACE refuses the grown row
+    /// instead. False when none is left.</summary>
+    private bool SpillLongValue(object?[] storage)
+    {
+        foreach (ColumnDef column in _table.Columns)
+            if (column.Type is JetDataType.Memo or JetDataType.Ole && storage[column.Index] is string { Length: > 0 } or byte[] { Length: > 0 })
+            {
+                storage[column.Index] = MaterializeLongValue(column, storage[column.Index], spill: true);
+                return true;
+            }
+        return false;
     }
 
     // A page is dropped from the free-pages map once it cannot hold a 256-byte value and its row-directory entry
@@ -1110,15 +1152,27 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table)
     }
 
     /// <summary>A Byte written to a row takes the whole number's low byte, rounded half to even first, rather than
-    /// refusing one past its range (verified vs ACE, for numbers and text alike: 256 stores 0, -1 255, 300 44 and
-    /// 255.5 0). Done to the row's values before anything is encoded, so the row and every index key carry the
-    /// same byte — and only on a write: a seek for 300 finds nothing, not the 44 a write of 300 stores.</summary>
+    /// refusing one past its range (verified vs ACE, for numbers, text and a Boolean alike: 256 stores 0, -1 and True
+    /// 255, 300 44 and 255.5 0). Done to the row's values before anything is encoded, so the row and every index key
+    /// carry the same byte — and only on a write: a seek for 300 finds nothing, not the 44 a write of 300 stores.
+    /// <para>A Null written to a Yes/No column is the False its row stores, here for the same reason: a required
+    /// column, every index — unique, DISALLOW NULL or IGNORE NULL — and a CHECK all see False, never a Null
+    /// (verified vs ACE: a second Null is a duplicate key, and <c>CHECK (F IS NULL)</c> refuses it).</para></summary>
     private void WrapBytes(object?[] values)
     {
         foreach (ColumnDef column in _table.Columns)
-            if (column.Type == JetDataType.Byte && values[column.Index] is { } value and not (byte or bool))
-                values[column.Index] = unchecked((byte)Convert.ToInt64(
-                    Types.JetTypeCodec.NumberFromText(JetDataType.Byte, value), CultureInfo.InvariantCulture));
+            if (column.Type == JetDataType.Byte && values[column.Index] is { } value and not byte)
+                values[column.Index] = Types.JetTypeCodec.LowByte(Types.JetTypeCodec.NumberFromText(JetDataType.Byte, value));
+        NullFlagsAsFalse(_table, values);
+    }
+
+    /// <summary>A Null written to a Yes/No column (<see cref="ColumnDef.IsBitFlag"/>) as the False its row stores — see
+    /// <see cref="WrapBytes"/>. An UPDATE applies it before its own rules too, so they see the False.</summary>
+    internal static void NullFlagsAsFalse(TableDefinition table, object?[] values)
+    {
+        foreach (ColumnDef column in table.Columns)
+            if (column.IsBitFlag && values[column.Index] is null or DBNull)
+                values[column.Index] = false;
     }
 
     /// <summary>Writes an oversized calculated result to an LVAL page and returns its in-row descriptor.
@@ -1174,9 +1228,12 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table)
             return chained.Descriptor;
         }
 
-        // Pack onto the first free page that has room for the value plus its directory entry.
+        // Pack onto a free page that has room for the value plus its directory entry. Every page the free map offers has
+        // room for a MinLvalValue-byte value, so one no larger takes the first; a larger one is offered only the map's last
+        // page, and takes a fresh page when that has no room, though an earlier page has (measured: beside 2,278 and 478
+        // bytes free, a 256-byte value goes to the first, 258 to 400 bytes to the last, 600 to a new page).
         if (free.Page != 0)
-            foreach (int page in freePages)
+            foreach (int page in (uncompressed ?? payload).Length <= MinLvalValue ? freePages : freePages.TakeLast(1))
                 if (writer.TryAppend(page, payload, uncompressed) is (int row, int remaining))
                 {
                     if (remaining < MinLvalValue + format.DataRowDirectoryEntrySize)
@@ -1314,7 +1371,8 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table)
     /// reject the insert as a duplicate primary key.)</item>
     /// <item>Per-index **unique-entry count** (`0x3F + ordinal×12`, `+4`) — incremented by one for
     /// each index in <paramref name="newKeys"/> (the row brings a key it does not hold yet). Access advances it on insert only,
-    /// once per real index, and never decrements it. The sibling **total-entry count**
+    /// once per real index; a delete or a key change can lower it (<see cref="Delete"/>, <see cref="CountKeyMoved"/>).
+    /// The sibling **total-entry count**
     /// (`+0`) is deliberately left untouched **on insert**: Access does not raise it there — it is written
     /// when the index is built (to its entries, in <c>SchemaEditor</c>'s back-fill) or the file compacted
     /// (verified: an index created on an empty table reads total `0` through any number of inserts).

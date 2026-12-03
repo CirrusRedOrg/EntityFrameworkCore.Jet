@@ -17,10 +17,9 @@ namespace LibRed.Engine.Planning;
 /// </summary>
 /// <remarks>
 /// <para>The recursion carries the set of views currently being expanded, so a view that reaches itself is
-/// reported instead of expanded forever. Nothing stops such a view being created — the binder never
-/// validates a <c>CREATE VIEW</c> body's sources, so <c>CREATE VIEW V AS SELECT * FROM V</c> is accepted
-/// and stored — and the failure without this guard is <see cref="StackOverflowException"/>, which .NET
-/// cannot catch: it takes the host process down rather than failing the statement.</para>
+/// reported instead of expanded forever. CREATE VIEW cannot make one, binding its body first as ACE does (so
+/// <c>CREATE VIEW V AS SELECT * FROM V</c> is refused for want of V), but a file another writer stored can carry
+/// one, and the failure without this guard is <see cref="StackOverflowException"/>, which .NET cannot catch: it takes the host process down rather than failing the statement.</para>
 /// <para>It also carries the database names resolve in. A table whose FROM has an IN externaldatabase is looked up
 /// in that file — as a table, or as a query of that file's, which is expanded there — and everything inside such a
 /// query belongs to that file too, its subqueries included. Anywhere else is the statement's own database, a
@@ -35,10 +34,10 @@ internal static class ViewExpander
         JetDatabase Home, JetCatalog Catalog, ExternalDatabase? Database, ISqlParser Parser, HashSet<string> Active);
 
     // IDE0028's only fix here is `[]`, which would silently drop the comparer and let a view expand
-    // itself recursively when the cycle guard's names differ only by case.
+    // itself recursively when the cycle guard's names differ only as the catalog's names do not tell apart.
 #pragma warning disable IDE0028
     public static SqlStatement Expand(SqlStatement statement, JetDatabase database, ISqlParser parser) =>
-        Rewrite(statement, new Scope(database, database.Catalog, null, parser, new HashSet<string>(StringComparer.OrdinalIgnoreCase)));
+        Rewrite(statement, new Scope(database, database.Catalog, null, parser, new HashSet<string>(database.Catalog.Names)));
 #pragma warning restore IDE0028
 
     private static SqlStatement Rewrite(SqlStatement statement, Scope scope) => statement switch
@@ -69,6 +68,10 @@ internal static class ViewExpander
             Where = u.Where is { } updateWhere ? RewriteExpression(updateWhere, scope) : null,
         },
         DeleteStatement d => d with { Where = d.Where is { } deleteWhere ? RewriteExpression(deleteWhere, scope) : null },
+        // A view's query is bound before it is stored, through the views it reads like any query.
+        CreateViewStatement v => v with { Query = Rewrite(v.Query, scope) },
+        // A guarded statement and its condition read through views as they would standing alone.
+        IfThenStatement ifThen => ifThen with { Condition = Rewrite(ifThen.Condition, scope), Then = Rewrite(ifThen.Then, scope) },
         _ => statement,
     };
 

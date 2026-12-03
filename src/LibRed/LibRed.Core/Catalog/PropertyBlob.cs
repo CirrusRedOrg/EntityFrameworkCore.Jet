@@ -1,4 +1,5 @@
 using EntityFrameworkCore.Jet.Data;
+using LibRed.Storage;
 using LibRed.Storage.Types;
 using System.Buffers.Binary;
 using System.Text;
@@ -14,7 +15,7 @@ namespace LibRed.Catalog;
 /// <c>KKD\0</c> for older MDB) followed by blocks. Each block is <c>[int length][short type][body]</c>,
 /// the length covering the whole block. Type <c>0x80</c> is the property-name pool
 /// (<c>[short len][UTF-16 name]</c> repeated); other blocks are a per-owner value map, whose type says what
-/// owns it — <c>0x0000</c> the table, <c>0x0001</c> a column, and by mdbtools' account <c>0x0002</c> an index:
+/// owns it — <c>0x0000</c> the table, <c>0x0001</c> a column, <c>0x0002</c> an index, under the index's own name:
 /// <c>[short ownerRecLen][short 0][short nameLen][owner name]</c> then property entries
 /// <c>[short entryLen][byte flags][byte dataType][short nameIndex][short valueLen][UTF-16 value]</c>.
 /// </remarks>
@@ -32,10 +33,11 @@ public static class PropertyBlob
     internal const int BlockHeaderSize = 6;
 
     /// <summary>The block types: the property-name pool, and the value blocks owned by the table (empty owner
-    /// name) and by a column. By mdbtools' account an index's block is <c>0x0002</c>.</summary>
+    /// name), by a column, and by an index, under the index's own name (kept as read: <see cref="Property.Block"/>).</summary>
     internal const ushort NameListBlock = 0x0080;
     internal const ushort TableBlock = 0x0000;
     internal const ushort ColumnBlock = 0x0001;
+    internal const ushort IndexBlock = 0x0002;
 
     /// <summary>A name-pool entry's, and an owner's, UTF-16 byte length ahead of the text.</summary>
     internal const int NameLengthSize = 2;
@@ -92,8 +94,8 @@ public static class PropertyBlob
     /// <c>0x80</c> on its own account (seen on stored queries). It defaults to <c>0x01</c> because the properties
     /// LibRed creates are schema properties such as <c>DefaultValue</c>, <c>Required</c> and
     /// <c>CheckConstraints</c>.</para>
-    /// <para><see cref="Block"/> is the type of the value block the property was read from — by mdbtools' account an
-    /// index's properties sit in a block of their own, under the index's name, which is usually its column's — and
+    /// <para><see cref="Block"/> is the type of the value block the property was read from — an index's properties
+    /// sit in a block of their own, under the index's name, which is usually its column's — and
     /// is written back as that type. It is null for a property LibRed constructs, which goes in the table's block or its column's.</para></summary>
 #pragma warning disable CA1716 // "Property" is the format's own name for this record, and it is nested in PropertyBlob.
     public readonly record struct Property(
@@ -106,10 +108,12 @@ public static class PropertyBlob
         public ushort? Block { get; init; }
 
         /// <summary>Whether this is a property of the column named <paramref name="owner"/>, or of the table for
-        /// <c>""</c> — and not of an index that shares the name.</summary>
+        /// <c>""</c> — and not of an index that shares the name. The owner is matched to the column's stored name by
+        /// ACE's case table, as ACE finds a calculated column's <c>Expression</c> and as its DDL finds the properties
+        /// it changes (verified: an owner in another case is found, one in long s or full width is not); a row
+        /// write's properties are found by the database's collation instead (<see cref="ReadColumnDefaults"/>).</summary>
         public bool IsOwnedBy(string owner) =>
-            BlockType == (owner.Length == 0 ? TableBlock : ColumnBlock)
-            && string.Equals(Owner, owner, StringComparison.OrdinalIgnoreCase);
+            BlockType == (owner.Length == 0 ? TableBlock : ColumnBlock) && TextFold.SameName(Owner, owner);
 
         internal ushort BlockType => Block ?? (Owner.Length == 0 ? TableBlock : ColumnBlock);
 
@@ -281,13 +285,13 @@ public static class PropertyBlob
     }
 
     /// <summary>
-    /// Removes the property-value block owned by <paramref name="owner"/> (a column being dropped), keeping
-    /// every other block — including the name pool — verbatim. The name pool is deliberately left untouched
-    /// so the surviving blocks' name indexes stay valid (an unreferenced pooled name is harmless). Returns
-    /// the blob unchanged if the owner has no block. This is what ACE does on DROP COLUMN (verified: a dropped
-    /// column's DefaultValue/Required entry disappears from the blob).
+    /// Removes the property-value block of type <paramref name="type"/> owned by <paramref name="owner"/> (a column
+    /// or an index being dropped), keeping every other block — including the name pool — verbatim. The name pool is
+    /// deliberately left untouched so the surviving blocks' name indexes stay valid (an unreferenced pooled name is
+    /// harmless). Returns the blob unchanged if the owner has no block. This is what ACE does on DROP COLUMN and
+    /// DROP INDEX (verified: the dropped column's or index's entries disappear from the blob, the pool stays).
     /// </summary>
-    public static byte[] RemoveOwner(ReadOnlySpan<byte> blob, string owner)
+    public static byte[] RemoveOwner(ReadOnlySpan<byte> blob, string owner, ushort type = ColumnBlock)
     {
         if (blob.Length == 0) return [];
 
@@ -297,22 +301,21 @@ public static class PropertyBlob
         result.AddRange(blob[..SignatureSize]);
         foreach (ParsedBlock block in parsed.Blocks)
         {
-            // Only the column's own block: an index's can carry the same name.
-            bool drop = block.Type == ColumnBlock
-                && string.Equals(ReadOwner(block.Body), owner, StringComparison.OrdinalIgnoreCase);
+            // Only the owner's block of that type: a column's and an index's can carry the same name.
+            bool drop = block.Type == type && TextFold.SameName(ReadOwner(block.Body), owner);
             if (!drop) result.AddRange(block.Raw);
         }
         return [.. result];
     }
 
     /// <summary>
-    /// Renames the owner of a property block (a column being renamed), keeping the block's property entries —
-    /// and every other block, including the name pool — byte-for-byte. Only the owner record's name and the two
-    /// lengths that describe it change; the unmodelled field at +2 is carried through. Returns the blob
-    /// unchanged if the owner has no block. This is what ACE does on a column rename: the column keeps its
-    /// DefaultValue/Required (verified — <c>RenameFanOutProbeTest</c>).
+    /// Renames the owner of a property block of type <paramref name="type"/> (a column or an index being renamed),
+    /// keeping the block's property entries — and every other block, including the name pool — byte-for-byte. Only
+    /// the owner record's name and the two lengths that describe it change; the unmodelled field at +2 is carried
+    /// through. Returns the blob unchanged if the owner has no block. This is what ACE does on a column rename, and
+    /// on DAO's index rename: the column keeps its DefaultValue/Required, the index its properties (verified).
     /// </summary>
-    public static byte[] RenameOwner(ReadOnlySpan<byte> blob, string oldOwner, string newOwner)
+    public static byte[] RenameOwner(ReadOnlySpan<byte> blob, string oldOwner, string newOwner, ushort type = ColumnBlock)
     {
         if (blob.Length == 0) return [];
 
@@ -322,8 +325,7 @@ public static class PropertyBlob
         result.AddRange(blob[..SignatureSize]);
         foreach (ParsedBlock block in parsed.Blocks)
         {
-            if (block.Type != ColumnBlock
-                || !string.Equals(ReadOwner(block.Body), oldOwner, StringComparison.OrdinalIgnoreCase))
+            if (block.Type != type || !TextFold.SameName(ReadOwner(block.Body), oldOwner))
             {
                 result.AddRange(block.Raw);
                 continue;
@@ -343,8 +345,8 @@ public static class PropertyBlob
         return [.. result];
     }
 
-    /// <summary>Parses every property (owner, name, value) from a blob. Empty owner = a table property.</summary>
-    /// <summary>Every property in the blob. The accessors below select from the result rather than taking the
+    /// <summary>Every property (owner, name, value) in the blob; an empty owner is the table's. The accessors
+    /// below select from the result rather than taking the
     /// blob themselves, so a caller wanting several of them parses once — <see cref="Catalog.JetCatalog"/>
     /// wants five per table, two of them per column.</summary>
     public static IReadOnlyList<Property> Read(ReadOnlySpan<byte> blob)
@@ -353,11 +355,13 @@ public static class PropertyBlob
         return Parse(blob).Properties;
     }
 
-    /// <summary>Extracts each column's <c>DefaultValue</c> (column name → value text). An entry without the DDL flag
-    /// is not a default: ACE ignores it (verified).</summary>
-    public static IReadOnlyDictionary<string, string> ReadColumnDefaults(IReadOnlyList<Property> properties)
+    /// <summary>Extracts each column's <c>DefaultValue</c> (column name → value text), its owners matched as
+    /// <see cref="RowWriteOwners"/> matches them, the later of two for one column winning (verified vs ACE for two
+    /// blocks differing in case). An entry without the DDL flag is not a default: ACE ignores it (verified).</summary>
+    public static IReadOnlyDictionary<string, string> ReadColumnDefaults(
+        IReadOnlyList<Property> properties, IEqualityComparer<string> names)
     {
-        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var result = new Dictionary<string, string>(new RowWriteOwners(names));
         foreach (Property p in properties)
             if (p.BlockType == ColumnBlock && p.Name == DefaultValueProperty && (p.Flags & DdlFlag) != 0)
                 result[p.Owner] = p.Value;
@@ -368,15 +372,31 @@ public static class PropertyBlob
     /// <c>Required</c> set (NOT NULL — Access omits the property for a nullable column), or <c>AllowZeroLength</c>
     /// cleared (DAO writes it on every text field it creates, 0 unless asked; a column SQL DDL creates carries none and
     /// takes a zero-length string — measured). An entry without the DDL flag is not enforced: ACE ignores it (verified
-    /// for <c>Required</c>).</summary>
-    public static IReadOnlySet<string> ReadColumnsWith(IReadOnlyList<Property> properties, string name, bool value)
+    /// for <c>Required</c>). Owners are matched as <see cref="RowWriteOwners"/> matches them, and a column is in the
+    /// set when any block naming it says so (verified vs ACE: a block's Required applies beside another block's
+    /// DefaultValue).</summary>
+    public static IReadOnlySet<string> ReadColumnsWith(
+        IReadOnlyList<Property> properties, string name, bool value, IEqualityComparer<string> names)
     {
-        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var result = new HashSet<string>(new RowWriteOwners(names));
         string text = value ? "1" : "0";
         foreach (Property p in properties)
             if (p.BlockType == ColumnBlock && p.Name == name && p.Value == text && (p.Flags & DdlFlag) != 0)
                 result.Add(p.Owner);
         return result;
+    }
+
+    /// <summary>An owner and a column's name as a row write matches them, finding the column's <c>DefaultValue</c>,
+    /// <c>Required</c> and <c>AllowZeroLength</c>: equal in the database's collation (<paramref name="names"/>), and
+    /// ending in as many spaces, which the collation does not weigh (verified vs ACE: case, width, kana type and
+    /// <c>ß</c> for <c>ss</c> fold; a long s, a soft hyphen and a space more or fewer at the end do not).</summary>
+    private sealed class RowWriteOwners(IEqualityComparer<string> names) : IEqualityComparer<string>
+    {
+        public bool Equals(string? x, string? y) =>
+            x is null || y is null ? x is null && y is null
+                : JetTextComparer.TrailingSpaces(x) == JetTextComparer.TrailingSpaces(y) && names.Equals(x, y);
+
+        public int GetHashCode(string text) => names.GetHashCode(text);
     }
 
     /// <summary>Extracts the <c>ValidationRule</c>/<c>ValidationText</c> designer properties for the given

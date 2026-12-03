@@ -13,7 +13,7 @@ public sealed record NamedTable(string Name, string? Alias, ExternalDatabase? Da
 /// a database type such as <c>MS Access;</c>, or a whole connect string such as <c>;DATABASE=C:\db.accdb</c>.
 /// These are the two values ACE stores for it (Name1 and Expression of the query's <c>0x04</c> row, verified).
 /// </summary>
-public sealed record ExternalDatabase(string? Path, string? Connect)
+public sealed record ExternalDatabase(string? Path, string? Connect) : SqlNode
 {
     /// <summary>The database type: the connect string's first part, empty for an Access database, which is what
     /// ACE assumes when none is named.</summary>

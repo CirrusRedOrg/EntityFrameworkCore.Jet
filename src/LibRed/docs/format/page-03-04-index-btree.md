@@ -45,9 +45,11 @@ Each entry ends with a **4-byte big-endian** trailing pointer:
 > 4-byte trailer *after reconstruction* (§10.3), and requires the compressed prefix to fit the first
 > entry. Node child/tail, leaf
 > previous/next, and indexed-row page pointers are checked against the file's page range; optional leaf
-> links must be zero or name an in-file page. Point/range seeks track every
-> descent and leaf-chain page and reject repeats; the full index cursor uses an iterative ordered walk
-> with the same repeated-page check, avoiding recursive stack exhaustion. A followed leaf link must
+> links must be zero or name an in-file page. Point/range seeks bound the walk by counting rather than by
+> remembering pages: a descent deeper than any real tree, or a leaf chain longer than the file has pages, is a
+> cycle. The full index cursor uses an iterative ordered walk that rejects a repeated page, avoiding recursive
+> stack exhaustion. Keys must not descend wherever they are decoded — every page a seek reads and every leaf
+> the cursor walks. A followed leaf link must
 > resolve to another leaf of the same owner. Insert, delete, split propagation, and leaf-link mutation
 > revalidate the target page at the final read-modify-write boundary, including its expected leaf/node
 > role; this avoids relying on an earlier descent check if the file changed between reads. Violations
@@ -372,6 +374,14 @@ to `n` bytes, as page-01 stores it. LibRed builds the row and every key from one
   > `£-` puts the hyphen at `0x0B` (`0x07 + 4×1`) although `£` is `34 A7`, and `©`, `½`, `Ω`, `б` all behave
   > the same, while `£A-` is `0x0F`. So both the secondary section and this one index by weight.
   >
+  > **A combining mark with nothing before it takes no position.** Its secondary goes to the first weight in
+  > place of that weight's default — U+0301 + `a` is `7F 4A 01 0C`, U+0301 twice + `a` is `… 01 18`, and U+0301
+  > alone `7F 01 0C 00`. A first letter with an accent of its own keeps it, and the marks' secondary stands before
+  > it as a slot of its own: U+0301 + `á` is `… 01 0C 0E`, U+0301 + `ä` `… 01 0C 13`, U+0308 twice + `á`
+  > `… 01 22 0E`. Either way an apostrophe or hyphen after U+0301 + `a` sits at `0x0B`, as after `a` alone
+  > (measured, both orders). A mark after a base folds into it and takes none either (`x`+U+0301+`a'b` puts the apostrophe
+  > at `0x0F`).
+  >
   > **Except a version-1 Han character, which counts twice here.** Its four-byte `FD FF AW DW` primary takes
   > two positions — `人-` puts the hyphen at `0x0F`, `人人-` at `0x17` — though it takes a single secondary
   > slot. It is not a byte count halved: a one-byte version-1 primary (a Lao vowel) still counts once, and a
@@ -543,7 +553,12 @@ to `n` bytes, as page-01 stores it. LibRed builds the row and every key from one
   >   iteration marks, the lone prolonged mark and the double hyphen, which are not kana letters at all and
   >   which ACE gives the unweighted `FF FF` primary and no kana section when they stand alone.
   >
-  > What `02 80 FF 80` denotes is still not established; it never varies, so it is emitted as a literal.
+  > **The closing `02 80 FF 80` grows with the kana** (measured to 44 kana, both orders): `02`, then one `80`
+  > for every seven kana or part of seven, `FF`, and the same `80`s again — `02 80 FF 80` up to seven kana,
+  > `02 8080 FF 8080` up to fourteen, `02 808080 FF 808080` up to 21. The count is of the kana entries alone, a
+  > prolonged `ー` among them (`(かー)×8` is 16 entries and three `80`s), whatever else the string holds
+  > (`a` + seven kana keeps one). Each `80` reads as seven one-bit codes under the `10` marker, all clear in every
+  > string measured — hiragana, katakana, halfwidth, small and voiced alike; what they record is not established.
   >
   > Three categories that the Latin-1 range does not show:
   > - **Ignorable** — ACE stores *nothing at all* (key `7F 01 00`): no primary, not even a secondary slot.
@@ -587,12 +602,9 @@ to `n` bytes, as page-01 stores it. LibRed builds the row and every key from one
   `Œ`→`OE`. **Own primaries**: `ſ` `6C 06`, `ŋ` `63 05`, `ŧ` `6E 06`+`0x1E`, `ı` `59`+`0x03`, and
   NBSP `08 02` (against the ordinary space's `0x07`).
 
-  **Accented Latin-1 letters** sort with their **base letter's primary weight** and record the
-  accent in a **secondary section**. Each character has a secondary weight (default `0x02`); an
-  accented letter carries the weight of its diacritic instead (verified against ACE, and the weight
-  depends only on the accent, not the base letter): **acute `0x0E`, grave `0x0F`, circumflex `0x12`,
-  diaeresis/umlaut `0x13`, tilde `0x19`, ring `0x1A`, cedilla `0x1C`**; plus atomic `Ø`→base `O`+`0x21`,
-  `Ð`→base `D`+`0x68`, and the ligature `Æ`→primaries `A E` (no accent).
+  **Accented letters** sort with their **base letter's primary weight** and record the accent in a
+  **secondary section**. Each character has a secondary weight (default `0x02`); an accented letter carries
+  the weight of its diacritic instead — the weights above (verified against ACE).
 
   > **The secondary section has one entry per primary *weight*, not per primary *byte*.** A weight may be
   > one byte or two, and a two-byte weight still takes a single slot — Norwegian `ö` is
@@ -695,7 +707,10 @@ to `n` bytes, as page-01 stores it. LibRed builds the row and every key from one
       other case mix falls to a shorter match: `cS`, `sZ`, `gY`, `cH`, `lL`, `lJ` and `dŽ` are two letters each,
       Hungarian `dzS` is `dz`+`S`, `dZs` is `d`+`zs` and `DZs` is `DZ`+`s` — while `Cs`, `CS`, `Ch`, `Lj`, `Dž`,
       `Dzs` and `DZS` contract, and so does a doubled `cCs`; a doubled `dDZs` is `dz`+`dz`+`s` (verified in every
-      case mix of every contraction). A contraction can carry a secondary of its own: Croatian `dž` is
+      case mix of every contraction). Case is matched by ACE's own case table — the one `UCase` and `LIKE` use —
+      except that a titlecase letter matches its uppercase: a long s `ſ` is a letter of its own, so Hungarian
+      `ſz` is `ſ` (`6C 06`) then `z` (`78`), never `sz` (`6C 08`), and `ſsz` is `ſ`+`sz`; Croatian `ǅ`, `ǈ` and
+      `ǋ` weigh as `Ǆ`, `Ǉ` and `Ǌ` (verified). A contraction can carry a secondary of its own: Croatian `dž` is
       `50 04` with secondary `04`, Danish `aa` is `å`'s primary with secondary `03`.
     - **Expansion** — one character, several primaries. German Phone Book: `ä` = `7F 4A 51 01 00`, primaries
       `a`+`e` (General has `a` + umlaut secondary); likewise `ö`→`o`+`e`, `ü`→`u`+`e`. Same primitive as
@@ -759,8 +774,8 @@ to `n` bytes, as page-01 stores it. LibRed builds the row and every key from one
 
   **LibRed implements the tailorings below** — `JetLocaleTailoring`, a per-locale override from a character
   or a character sequence (digraph, contraction) to primaries, matched longest-first ahead of the General
-  tables and looked up by the *original* character before the uppercased one (which is what lets Turkish disagree with invariant casing, where `I`
-  is the dotless letter). (Verified.)
+  tables and looked up by the *original* character before the uppercased one, uppercased by the rule above
+  (which is what lets Turkish disagree with that casing, where `I` is the dotless letter). (Verified.)
 
   | order | tailoring |
   |---|---|
@@ -792,8 +807,8 @@ to `n` bytes, as page-01 stores it. LibRed builds the row and every key from one
 
   **One order can wear several LCIDs.** Further orders need no tailoring of their own, because their keys are
   byte-identical, verified against ACE, to one already listed. They live in `JetLocaleTailoring.Aliases`,
-  which points each at the entry already built **by reference**, so the weights exist once and two LCIDs
-  cannot drift apart:
+  and an alias is looked up as the order it names — a tailoring or a CJK table alike — so the weights exist
+  once and two LCIDs cannot drift apart:
 
   | is | LCIDs |
   |---|---|
@@ -803,6 +818,8 @@ to `n` bytes, as page-01 stores it. LibRed builds the row and every key from one
   | Spanish **Traditional** (1034) | 2058 Mexico, neutral `es` (10) |
   | Spanish **Modern** (3082) | seventeen Latin-American locales, 4106 Guatemala through 20490 Puerto Rico |
   | its own language's order | the neutral `cs` `hr` `hu` `is` `pl` `ro` `sk` `sl` `et` `lv` `lt` `vi` `th` `tr` `uk` `mk` |
+  | Chinese Traditional stroke count (1028) | neutral `zh-Hans` (4) — Traditional's order, not Simplified's |
+  | Japanese (1041), Korean (1042) | neutral `ja` (17), neutral `ko` (18) |
 
   > **Mexico is the warning against reasoning from names.** It takes Spanish *Traditional* while seventeen of
   > its siblings take *Modern* and three take neither; Modern is 14 departures away from it, not a near tie.
@@ -839,7 +856,9 @@ to `n` bytes, as page-01 stores it. LibRed builds the row and every key from one
   > **Neutral LANGIDs are real orders.** `0x0001`–`0x0091`, and the script-neutral `0x64xx`–`0x7Cxx` forms,
   > are all accepted and stored verbatim as collating orders `1`–`145` and `25626`–`31847` — numbers no
   > locale picker will ever show. Each resolves to *its language's own order*, not to General: `cs` (5) is
-  > Czech, `hr` (26) is Croatian, `th` (30) is Thai. The opposite of what "neutral" suggests.
+  > Czech, `hr` (26) is Croatian, `th` (30) is Thai. The opposite of what "neutral" suggests. Chinese is the
+  > exception both ways: `zh-Hans` (4) takes Chinese *Traditional*'s stroke order, and `zh` (30724) and `zh-Hant`
+  > (31748) take no ideograph order at all — General v0.
   >
   > **Sublanguages do not inherit.** **Spanish splits three ways**: `es` and es-MX take Traditional, seventeen Latin-American locales take Modern, and
   > es-US, es-419 and es-CU take no tailoring at all. **French splits two ways**: fr-CH, fr-LU and fr-MC take
@@ -1073,9 +1092,6 @@ is refused**; every key past the cap is truncated the way ACE truncates it. (Ver
 > two readings part company the moment the last key column is numeric. See
 > [`docs/design/index-key-checksum.md`](../design/index-key-checksum.md).
 
-The cap is on the **whole entry, not per column**: two 200-character text columns weigh about 404 bytes of
-key each, comfortably under the cap individually, and ACE stores their combined entry hashed at 510.
-
 Because it limits **weights** rather than characters, the text it buys depends on collation and script — and
 this is the practical cost of General over General Legacy, invisible in the schema:
 
@@ -1204,8 +1220,14 @@ The split mechanics:
 > **Indexable types — coverage vs ACE (§10.4).** `IndexKeyCodec` encodes **every type ACE lets you
 > index**, all byte-verified: Boolean, Byte, Int16, Int32, Currency, Single, Double, DateTime, Text, GUID,
 > Binary, FixedPoint, Memo (its first 255 chars), **`Int64`/BIGINT** (`0x13`) and
-> **`DateTimeExtended`/DATETIME2** (`0x14`). ACE correctly **refuses** to index `OLE` (`0x0B`) and `Complex`
-> (`0x12`).
+> **`DateTimeExtended`/DATETIME2** (`0x14`). ACE **refuses** to index `OLE` (`0x0B`) and BigBinary (`0x11`).
+> A `Complex` (`0x12`) column it does index (verified, on attachment, multi-value Long and multi-value Text
+> columns): `CREATE INDEX` and `CREATE UNIQUE INDEX` over one, a composite including one, `ADD CONSTRAINT …
+> UNIQUE`, a foreign key from one complex column to another and DAO's `CreateIndex` are all accepted, through
+> DAO and OLE DB alike, and rows insert with those indexes in place. LibRed takes the same statements and
+> gives each index the same flags and a data block of its own, and ACE reads and writes the result. Every complex column already has the index Access gives it when the column is made
+> ([page-02d §3.5](page-02d-constraints.md), flags `0x0289`), keyed on the row's Int32 complex id exactly as an
+> Int32 is (verified).
 >
 > `Int64`/BIGINT keys exactly as Currency does — an int64, sign bit flipped, big-endian — verified against ACE
 > including both extremes, ascending and descending. Note its **variable-length storage does not change

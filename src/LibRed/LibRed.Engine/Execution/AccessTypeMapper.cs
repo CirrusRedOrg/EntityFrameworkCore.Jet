@@ -20,6 +20,7 @@ internal static class AccessTypeMapper
         ColumnSpec spec = WithIdentity(MapType(column), column.Identity) with
         {
             IsNullable = !column.NotNull,
+            RequiredFirst = column.RequiredFirst,
             // WITH COMPRESSION is only meaningful on the two types ACE accepts it for; Access rejects it
             // elsewhere rather than ignoring it, so refuse rather than silently dropping the request.
             SupportsCompressedUnicode = column.Compressed
@@ -114,7 +115,8 @@ internal static class AccessTypeMapper
             "DATETIME" or "DATE" or "TIME" or "TIMESTAMP" or "SMALLDATETIME"
                 => Fixed(column, JetDataType.DateTime, 8),
             // Date/Time Extended: a fixed 42-byte ASCII triple, not the 8-byte OA double (see JetTypeCodec).
-            // Version-gated to ACE 17 above. ACE's own DDL accepts only this bare spelling - DATETIME2(7),
+            // It needs the ACE 17 format, which Core raises the file to (see ToColumnSpec). ACE's own DDL accepts
+            // only this bare spelling - DATETIME2(7),
             // DATETIMEEXTENDED and DATE/TIME EXTENDED are all syntax errors - so there are no aliases to fold
             // in, and the declared precision is always 7.
             "DATETIME2"
@@ -179,15 +181,14 @@ internal static class AccessTypeMapper
     // openable by Access (an over-long fixed column produces an unreadable file).
     private const int MaxTextCharacters = 255;
     private const int MaxBinaryBytes = 510;
-    internal const int MaxDecimalPrecision = 28;
 
     private static ColumnSpec Decimal(ColumnDefinition column)
     {
         int precision = column.Size ?? 18;
         int scale = column.Scale ?? 0;
-        if (precision is < 1 or > MaxDecimalPrecision)
+        if (precision is < 1 or > Storage.Types.JetTypeCodec.MaxNumericPrecision)
             throw new InvalidOperationException(
-                $"Precision of field '{column.Name}' must be from 1 through {MaxDecimalPrecision} (got {precision}).");
+                $"Precision of field '{column.Name}' must be from 1 through {Storage.Types.JetTypeCodec.MaxNumericPrecision} (got {precision}).");
         if (scale < 0 || scale > precision)
             throw new InvalidOperationException(
                 $"Scale of field '{column.Name}' must be from 0 through its precision {precision} (got {scale}).");

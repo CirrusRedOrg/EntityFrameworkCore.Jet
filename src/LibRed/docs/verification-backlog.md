@@ -83,13 +83,15 @@ location, and four mdbtools-TODO entries (`0x1C`, v1 collation, the index header
 
 ## 1. Affects what LibRed writes — probe first
 
-Nothing open.
+| Claim (doc:line) | What is open | How to settle |
+|---|---|---|
+| system-catalog (owner matching) | Which pairs of LvProp blocks naming one column make ACE refuse every insert ("Invalid argument."), where others merge. LibRed merges every pair. | Respell owners in an ACE-built file and vary each block's properties one at a time: full width against case, and DefaultValue, Required and AllowZeroLength in either block. |
 
 ## 2. Engine/catalog surface — ACE answers in one statement each
 
 | where | claim | instrument | probe |
 |---|---|---|---|
-| page-02c:151 | Create-time DEFAULT validation (LibRed rejects at INSERT). | measured, not yet implemented | ACE at CREATE / ADD COLUMN: `[A]` → "The database engine does not recognize either the field 'A' in a validation expression, or the default value in the table 'T'."; bare `A` into a LONG → "Type mismatch"; `Sum(1)`, `Count(*)`, `Foo()` (and `DCount(…)` in ADD COLUMN) → "Unknown function 'Sum' in validation expression or default value on 'T.C'."; a subquery, and `DCount('*','X')` in CREATE (its comma, inferred), → "Syntax error in CREATE/ALTER TABLE statement." Needs the evaluator to answer "is this function known" without running it. |
+| page-02c ("Rejection timing") | Create-time DEFAULT validation: LibRed refuses at declaration a default it can evaluate and its column cannot take, and the rest at INSERT. | measured, partly implemented | ACE at CREATE / ADD COLUMN: `[A]` → "The database engine does not recognize either the field 'A' in a validation expression, or the default value in the table 'T'."; bare `A` into a LONG → "Type mismatch"; `Sum(1)`, `Count(*)`, `Foo()` (and `DCount(…)` in ADD COLUMN) → "Unknown function 'Sum' in validation expression or default value on 'T.C'."; a subquery, and `DCount('*','X')` in CREATE (its comma, inferred), → "Syntax error in CREATE/ALTER TABLE statement." Needs the evaluator to answer "is this function known" without running it. |
 | transactions:347 | `.laccdb` lifecycle (create on first open, delete on last close). | ACE OLE DB | `File.Exists` before/during/after two overlapping connections, and after a killed child process. |
 
 ## 3. Reserved / undecoded fields — one parameterised poke probe

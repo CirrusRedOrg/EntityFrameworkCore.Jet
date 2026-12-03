@@ -1,12 +1,14 @@
+using LibRed.Catalog;
 using LibRed.Engine;
 using Xunit;
 
 namespace LibRed.Engine.Tests;
 
-// A view whose definition reaches itself, directly or round a longer loop. Nothing stops one being stored —
-// the body's sources are resolved when the view is USED, and a file can carry a cycle that Access wrote or
-// that a DROP + CREATE left behind — so the expansion is where it has to be caught. Expanding blind is not a
-// failed statement but a StackOverflowException, which .NET cannot catch: it takes the process down.
+// A view whose definition reaches itself, directly or round a longer loop. CREATE VIEW cannot store one — it binds
+// its body first, and ACE refuses both statements below that would close a loop (verified: "cannot find the input
+// table or query 'V'" / "'V1'") — but a file another writer stored can carry one, so the expansion is where it has to
+// be caught. The loops are stored here through the catalog, as such a writer would. Expanding blind is not a failed
+// statement but a StackOverflowException, which .NET cannot catch: it takes the process down.
 public class RecursiveViewTests : TempDatabaseTest
 {
     private static QueryEngine Fresh()
@@ -18,13 +20,20 @@ public class RecursiveViewTests : TempDatabaseTest
         return e;
     }
 
+    /// <summary>Stores <c>SELECT * FROM <paramref name="source"/></c> as the view <paramref name="name"/>, without
+    /// binding it.</summary>
+    private static void StoreView(QueryEngine e, string name, string source) =>
+        e.Database.CreateView(name, new ViewSpec(Distinct: false, Columns: [], Tables: [new ViewTableSpec(source, null)],
+            Joins: [], Where: null, AllFields: true));
+
     [Fact]
     public void A_view_defined_in_terms_of_itself_is_reported()
     {
         var e = Fresh();
         e.ExecuteNonQuery("CREATE VIEW V AS SELECT * FROM T");
         e.ExecuteNonQuery("DROP VIEW V");
-        e.ExecuteNonQuery("CREATE VIEW V AS SELECT * FROM V");
+        Assert.Throws<LibRed.Sql.Binding.SqlBindException>(() => e.ExecuteNonQuery("CREATE VIEW V AS SELECT * FROM V"));
+        StoreView(e, "V", "V");
 
         var error = Assert.Throws<InvalidOperationException>(() => e.ExecuteQuery("SELECT * FROM V"));
         Assert.Contains("defined in terms of itself", error.Message);
@@ -38,7 +47,8 @@ public class RecursiveViewTests : TempDatabaseTest
         e.ExecuteNonQuery("CREATE VIEW V1 AS SELECT * FROM T");
         e.ExecuteNonQuery("CREATE VIEW V2 AS SELECT * FROM V1");
         e.ExecuteNonQuery("DROP VIEW V1");
-        e.ExecuteNonQuery("CREATE VIEW V1 AS SELECT * FROM V2");
+        Assert.Throws<LibRed.Sql.Binding.SqlBindException>(() => e.ExecuteNonQuery("CREATE VIEW V1 AS SELECT * FROM V2"));
+        StoreView(e, "V1", "V2");
 
         Assert.Throws<InvalidOperationException>(() => e.ExecuteQuery("SELECT * FROM V1"));
     }

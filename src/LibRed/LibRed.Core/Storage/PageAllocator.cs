@@ -31,24 +31,32 @@ internal sealed class PageAllocator
     private Dictionary<(int Row, int Page), int> _otherGroups = [];
     private Dictionary<(int Row, int Page), (int Page, int Held)> _dataGroups = [];
     private List<int> _heldUntilCommit = [];
+    private List<int> _singleValuePages = [];
 
-    /// <summary>Session allocation state captured with a transaction or savepoint's page images.</summary>
+    /// <summary>Session allocation state captured with a transaction or savepoint's page images.
+    /// <paramref name="SingleValuePages"/> is how many pages single-page long values had taken by then.</summary>
     internal sealed record AllocationState(int Start, uint Bits, int BitmapSlot, Dictionary<(int Row, int Page), int> Owners,
         Dictionary<(int Row, int Page), (int Start, byte Bits)> Groups, Dictionary<(int Row, int Page), int> OtherGroups,
-        Dictionary<(int Row, int Page), (int Page, int Held)> DataGroups, List<int> HeldUntilCommit);
+        Dictionary<(int Row, int Page), (int Page, int Held)> DataGroups, List<int> HeldUntilCommit, int SingleValuePages);
 
     internal AllocationState State =>
         new(_reservationStart, _reservationBits, _bitmapSlot, new(_owners), new(_groups), new(_otherGroups), new(_dataGroups),
-            [.. _heldUntilCommit]);
+            [.. _heldUntilCommit], _singleValuePages.Count);
+
+    /// <summary>Notes that <paramref name="page"/>, just allocated, holds a single-page long value (see
+    /// <see cref="RollBackTo"/>).</summary>
+    internal void TookForSingleValue(int page) => _singleValuePages.Add(page);
 
     /// <summary>
     /// Rolls the session's allocation back to <paramref name="state"/>, as ACE rolls back a transaction: all of it
     /// but the shared reservation, which a rollback does not give back. The pages the undone writes took from the
     /// reservation go to the global free map rather than back into it, and what it still holds stays held, its bits
-    /// clear (measured). Called once the undone writes are discarded, so the global map is again the one
-    /// <paramref name="state"/> was taken with.
+    /// clear (measured). A statement that <paramref name="failed"/> is the exception for the pages its single-page long
+    /// values took: those go back into the reservation, and the session's next request takes them again — where a
+    /// chained value's pages, a ROLLBACK's and a row's stay taken (measured). Called once the undone writes are
+    /// discarded, so the global map is again the one <paramref name="state"/> was taken with.
     /// </summary>
-    internal void RollBackTo(AllocationState state)
+    internal void RollBackTo(AllocationState state, bool failed)
     {
         int start = _reservationStart;
         uint bits = _reservationBits, before = state.Start == start ? state.Bits : 0;
@@ -57,6 +65,11 @@ internal sealed class PageAllocator
         // the rollback undid, and goes with it.
         if (Enumerable.Range(0, 32).Any(bit => (bits & 1u << bit) != 0 && FreeBit(start + bit, free) is null))
             (start, bits, before) = (state.Start, state.Bits, state.Bits);
+        int noted = Math.Min(state.SingleValuePages, _singleValuePages.Count);
+        if (failed)
+            foreach (int page in _singleValuePages.Skip(noted))
+                if (page >= start && page < start + 32) bits |= 1u << (page - start);
+        _singleValuePages.RemoveRange(noted, _singleValuePages.Count - noted);
         _reservationStart = start;
         _reservationBits = bits;
         _bitmapSlot = state.BitmapSlot;
@@ -341,6 +354,7 @@ internal sealed class PageAllocator
         _dataGroups.Clear();
         foreach (int page in _heldUntilCommit) Free(page);
         _heldUntilCommit.Clear();
+        _singleValuePages.Clear();
     }
 
     /// <summary>Returns an owner group's held pages to the free map — or, with <paramref name="toReservation"/>, to
@@ -493,10 +507,11 @@ internal sealed class PageAllocator
 
     /// <summary>
     /// Sizes the released-pages map for <paramref name="pages"/> the way ACE's close does, before they are merged.
-    /// An inline record that already covers them is left alone. Otherwise it is lengthened, keeping its start
-    /// page, to the shortest that covers the highest page — the header, then the bitmap in whole growth steps —
-    /// as long as its holder keeps <see cref="JetFormatBase.UsageMapHolderReserve"/> bytes free. When that is too
-    /// long, the window moves instead: the start becomes the lowest page released rounded down to a byte, and the
+    /// An inline record that already covers them is left alone. Otherwise, when its window reaches the lowest page
+    /// released, it is lengthened, keeping its start page, to the shortest that covers the highest page — the
+    /// header, then the bitmap in whole growth steps — as long as its holder keeps
+    /// <see cref="JetFormatBase.UsageMapHolderReserve"/> bytes free. When it does not, or that is too long, the
+    /// window moves instead: the start becomes the lowest page released rounded down to a byte, and the
     /// record is sized from there. When even that is too long, the record is grown at its old start to cover the
     /// highest released page it can reach, the released pages it covers are marked in it, and it is converted to
     /// reference form: a bitmap page is allocated for each range holding a released page, in range order, and a
@@ -533,7 +548,10 @@ internal sealed class PageAllocator
         int growth = format.UsageMapInlineGrowthSize;
         int longest = Math.Max(released.Slot.Length, headerSize + (room - headerSize) / growth * growth);
 
-        if (lowest >= start && Covering(start) <= longest)
+        // Lengthened only when its window already reaches the lowest page released; past it, the window moves
+        // (verified vs ACE: pages 664-669 released into a 69-byte record at page 0 move it to 664, where pages
+        // below 512 released with pages near 1968 lengthen it to 253 bytes).
+        if (lowest >= start && lowest < start + (released.Slot.Length - headerSize) * 8 && Covering(start) <= longest)
         {
             LayMapRecord(released, UsageMap.NewInlineRecord(format, start, Covering(start) - headerSize));
             return;
@@ -781,8 +799,8 @@ internal sealed class PageAllocator
     }
 
     /// <summary>Sets a page's bit in a reference-type global free map, on the bitmap page for its range, to
-    /// <paramref name="isFree"/>. If that range has no bitmap page (e.g. a page grown past the map's coverage), the
-    /// page is left unrecorded — it simply won't be reused, matching the pre-existing inline-window behaviour.</summary>
+    /// <paramref name="isFree"/>. If that range has no bitmap page, the page is left unrecorded — it won't be
+    /// reused — where an inline map refuses a page it has no bit for (<see cref="WriteFreeBit"/>).</summary>
     private void WriteReferenceFreeBit(MapRecord free, MapRecord released, int page, bool isFree)
     {
         JetFormatBase format = _channel.Format;

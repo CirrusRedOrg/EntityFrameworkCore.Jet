@@ -13,7 +13,7 @@
 | `0x07` | 2 | Variable-table index. For a **fixed** column it is the running count of variable columns with a smaller id (**not** `0`), dropped ones included — ACE's own `ADD COLUMN` writes `2` for a LONG added to `(K LONG, A TEXT, B TEXT)`, and still `2` when `B` was dropped first: an added column's count is the `0x2B` high-water. For a **variable** column it is that column's own slot index, which is the `0x2B` **high-water** and *not* the count of live variable columns: after a variable column is dropped the next one goes above the abandoned slot, so the two part company. Verified byte-for-byte vs DAO and ACE. |
 | `0x09` | 2 | Ordinal position — DAO's `Field.OrdinalPosition`. The engine presents columns in descriptor order, not by this; DAO keeps the two in step by moving the descriptor when it sets it. At creation a second copy of the column id `0x05` on a **user** table, but **zero** on the tables the engine writes for itself (see the note below). It **diverges** after an `ALTER COLUMN` type change, which burns a new id into `0x05` yet leaves `0x09` alone (§3.8), after a `DROP COLUMN`, whose gap the next `ADD COLUMN` closes by ranking the values, and whenever DAO sets it |
 | `0x0B` | 1 | Numeric **precision** (Decimal/Numeric columns); otherwise the low byte of the collation's LANGID (the database default, e.g. `0x09` for en-US). On a **Complex** column `0x0B`–`0x0E` are instead the Int32 `MSysComplexColumns.ComplexID` (see below) |
-| `0x0C` | 1 | Numeric **scale** (Decimal/Numeric columns); otherwise the high byte of the LANGID (`0x04` for en-US) |
+| `0x0C` | 1 | Numeric **scale** (Decimal/Numeric columns); the **fractional precision** on a Date/Time Extended column (see below); otherwise the high byte of the LANGID (`0x04` for en-US) |
 | `0x0D` | 1 | Collation **sort id** — the LCID's high word; `0` except for an alternate sort order (see the note below) |
 | `0x0E` | 1 | Collation **sort-order version**: `0` = General Legacy (Access 2000–2007), `1` = the "General" order Access 2010+ made default (a different key encoding, §10.4) |
 | `0x0F` | 1 | Flags (see below) |
@@ -26,6 +26,15 @@
 `0x10` system-catalog column, `0x20` security-identifier column, `0x40` auto-number GUID, `0x80` hyperlink
 (on a Memo column). `0x08` is set on no column seen, and must not be: ACE reads and writes such a table
 normally, but a compact drops the column, every column after it and every row of the table (verified).
+
+> **`0x40` marks a Replication ID AutoNumber, and generates nothing itself** (verified on a table made in Access's
+> designer). Access writes the column — type `0x0F` GUID — with `0x40`, with a column `DefaultValue` of
+> `GenGUID()`, and with a table property `ColIsGuid` naming it. It is the default that fills the column: a row
+> inserted without it gets a new GUID, an explicit value is kept, and an explicit Null is refused by the primary
+> key. With the default cleared (DAO's `Field.DefaultValue = ""`) the flag stays, and an insert without the column
+> stores Null — refused by the primary key, *"Index or primary key cannot contain a Null value."* Neither DAO
+> (`dbAutoIncrField` on a `dbGUID` field is *"Invalid argument"*) nor SQL (`GUID DEFAULT GenGUID()`) sets `0x40`.
+> LibRed generates through the default as ACE does, and keeps the flag as read.
 
 > **`0x10` and `0x20` mark the engine's own catalog (verified).** `0x10` is set on every column of
 > `MSysObjects`, `MSysACEs`, `MSysQueries`, `MSysRelationships` and `MSysComplexColumns`, and on no other —
@@ -148,12 +157,17 @@ normally, but a compact drops the column, every column after it and every row of
 > (id 1). Row decoding is unaffected, since it goes by id (`0x05`), variable slot (`0x07`) and fixed offset,
 > never by descriptor position.
 
-> **Date/Time Extended carries only the primary language id.** For a `DATETIME2` column ACE writes the
-> **low byte** of the database's LANGID at `0x0B`/`0x0C` — the primary language with the sublanguage half
-> cleared — and zero at `0x0D`/`0x0E`, where every other type carries the whole LANGID. The value is 42
-> bytes of ASCII (§6), so there is nothing to collate.
+> **Date/Time Extended: the primary language id at `0x0B`, the fractional precision at `0x0C`.** For a
+> `DATETIME2` column `0x0B` is the **low byte** of the database's LANGID — the primary language — and
+> `0x0D`/`0x0E` are zero, where every other type carries the whole LANGID; the value is 42 bytes of ASCII (§6),
+> so there is nothing to collate. `0x0C` is the column's **fractional precision**, the number of decimal places
+> an `UPDATE` stores the value in (§6): an `INSERT` stores seven whatever it holds, an `UPDATE` truncates to
+> this. **Access's table designer writes 7; ACE's SQL DDL writes 0**, and DAO's `CreateField` writes `00 00` at
+> `0x0B`/`0x0C` (verified, each read off the file it made; ACE's `UPDATE` then honoured 0, 3 and 7 poked into a
+> DDL-made column). LibRed writes Access's 7 on every column it creates and keeps the byte it reads.
 >
-> Verified across collating orders, with a `TEXT` column in the same table for comparison:
+> `0x0B` verified across collating orders on DDL-made columns, with a `TEXT` column in the same table for
+> comparison:
 >
 > | database LANGID | `TEXT` `0x0B`/`0x0C` | `DATETIME2` `0x0B`/`0x0C` |
 > | --- | --- | --- |
@@ -163,18 +177,20 @@ normally, but a compact drops the column, every column after it and every row of
 > | `0x040E` Hungarian | `0E 04` | `0E 00` |
 > | `0x041D` Swedish | `1D 04` | `1D 00` |
 >
-> On an en-US database alone this reads as the constant `0x0009`, but it is not a constant: en-GB gives the
-> same value only because it shares en-US's primary id.
-> Every sort order Access offers has a primary id below `0xFF`, so "low byte" and Windows' `PRIMARYLANGID`
-> (mask `0x3FF`) cannot be told apart here.
+> On an en-US database alone `0x0B` reads as a constant `0x09`, but it is not one: en-GB gives the same value
+> only because it shares en-US's primary id. Every sort order Access offers has a primary id below `0xFF`, so
+> "low byte" and Windows' `PRIMARYLANGID` (mask `0x3FF`) cannot be told apart here.
 
 > **Every flag a user column carries is modelled; the rest ride through raw.** LibRed reads the user-column
 > bits of `0x0F` and `0x10` into `ColumnDef` (`IsUpdatable`/`IsGuidAutoNumber`/`IsHyperlink`,
-> `SupportsCompressedUnicode`/`IsCalculated`) and composes them back on write, so they round-trip explicitly.
-> It writes the catalog bits `0x10`/`0x20` on the system tables it creates. Everything else — the reserved
-> words at `0x03` and `0x11`, the catalog bits of an existing column, and the `0x10` bits it does not model,
-> which the complex columns' flat tables set — survives because every ALTER edits the existing descriptor in
-> place, as ACE does, rather than re-emitting it.
+> `SupportsCompressedUnicode`/`IsCalculated`) and composes them onto a column it creates — a calculated one as
+> `0xC0`. `EvaluatesExpression`, `IsVersionHistory` and the write-once bit of `0x11` (`IsWriteOnce`) it only
+> reads. It writes the catalog bits `0x10`/`0x20` on the system tables it creates. Everything else — the
+> catalog bits of an existing column, and the `0x10` bits it does not model, which the complex columns' flat
+> tables set — survives because every ALTER edits the existing descriptor in place, as ACE does, rather than
+> re-emitting it. Two fields are the exception, rewritten whenever a design change rewrites the definition, as
+> ACE rewrites them: the minimum build at `0x01`–`0x04` and the write-once field at `0x11`, reduced to its one
+> bit (table above).
 
 > **Nullability, defaults and checks are *not* in the descriptor.** The column's *Required* (NOT NULL)
 > property is **not** encoded anywhere in the 25-byte descriptor — verified: a nullable column and a
@@ -208,6 +224,8 @@ variable-length**, and its slot holds a fixed envelope around the result ACE las
 > | `[Qty]/3` over Null (propagates) | all 23 bytes zero — a zero-length payload, i.e. Null |
 > | `CDbl([Qty])/3` over Null | starts `5E 00 00 00`, 39 bytes — **94**, VBA "Invalid use of Null" |
 > | `CDbl([A])` over `'hello'` | starts `0D 00 00 00`, 39 bytes — **13**, VBA "Type mismatch" |
+> | `[Qty]/0` over 7 | starts `0B 00 00 00`, 39 bytes — **11**, VBA "Division by zero" |
+> | `[Qty]/0` over 0 | starts `06 00 00 00`, 39 bytes — **6**, VBA "Overflow" (0/0, as VBA raises it) |
 >
 > So the leading field is the VBA runtime error number. **An error envelope fills the column's declared
 > length** — 39 bytes, the constant every value-type result declares (below), whatever the result type and
@@ -221,7 +239,26 @@ variable-length**, and its slot holds a fixed envelope around the result ACE las
 > e.g. *"Invalid use of Null"*).
 
 so a stored value occupies *n* + 23 bytes. The payload is encoded as the same value would be in an ordinary
-column, with one measured exception: **text compression follows the declared type, not the payload.** A
+column, with two measured exceptions.
+
+**A Decimal result is OLE Automation's 16-byte `DECIMAL`, not the 17 bytes a Decimal column stores** (§6). It is
+tagged as a VARIANT holds one: `0E 00` (`VT_DECIMAL`, in the struct's reserved word), then the scale, the sign
+(`0x80` negative), the high 32 bits of the 96-bit magnitude and its low 64 bits, all little-endian. The scale is
+the value's own — the column declares precision and scale 0, which also leaves ACE's OLE DB provider unable to
+hand the column back (*"…overflowed the type specified for the Decimal value part in the consumer's buffer"*).
+Verified on columns DAO created with type 20:
+
+| expression, over | payload |
+| --- | --- |
+| `[Qty]*1.5`, 3 | `0E 00 01 00 00000000 2D00000000000000` — 4.5 |
+| `[Qty]*1.5`, -7 | `0E 00 01 80 00000000 6900000000000000` — -10.5 |
+| `[Qty]/7`, 3 | `0E 00 0F 00 00000000 25C9C28FC8850100` — 0.428571428571429, a Double to 15 digits |
+| `[Price]*1.25`, Currency 2.5 | `0E 00 06 00 00000000 08AF2F0000000000` — 3.125000, scale 4 + 2 |
+
+The descriptor's type is the expression's promoted type (Double for `[Qty]/7`, Int32 for `[Qty]*2`) and the
+`ResultType` property says Decimal, as for every result type (below).
+
+**Text compression follows the declared type, not the payload.** A
 calculated **Text** payload takes the usual compressed (`FF FE` prefix) form, and takes it even though the
 column's extended flags carry `0xC0` and not `0x01` — so the compressed-capable flag does not gate it here,
 the same exemption inline long values get. A calculated **Memo** payload is **never** compressed, at any
@@ -255,8 +292,10 @@ as 20 bytes of raw UTF-16LE.
 > every type DAO will create: `0` for a Memo result, `509` for Text at *any* requested size (10, 60 and 255
 > all give 509), `510` for Binary, and `39` for everything else including GUID — which, like Memo and Binary,
 > takes descriptor type `0x0A` Text, so only the length tells the three apart. Nothing moves these: not the
-> size requested, not the length of the expression. Because the requested size is discarded, ACE does **not**
-> truncate — a `Text(5)` calculated column stores and returns a much longer result in full.
+> size requested, not the length of the expression. The requested size is discarded — a `Text(5)` calculated
+> column stores a much longer result — but a Text result is cut to the 243 characters 509 bytes hold as UTF-16
+> past the 23-byte envelope, before compression ([page-02e](page-02e-calculated-columns.md)). A Memo result
+> is not cut.
 >
 > **A calculated Memo arrives through the long-value machinery.** ACE declares it `0x0A` Text with a
 > declared length of `0`, gives it a **long-value map entry**, and stores a long-value descriptor in the
@@ -376,7 +415,7 @@ column's rank among the variable columns ordered by ascending id.
 
 Two limits bind a declaration, both enforced by ACE when it **opens the file**, so writing past either
 damages the database rather than just the table. Verified vs ACE 16; LibRed applies both in
-`Catalog/RowCodec.cs`, on create and on every incremental path.
+`RowCodec` (`ValidateFieldWidth`, `ValidateRecordFits`), on create and on every incremental path.
 
 **Per field: 510 bytes** — 255 Text characters, or 510 bytes of Binary, fixed or variable alike. ACE
 refuses a wider column through its own DDL identically on `CREATE TABLE`, `ALTER COLUMN` and `ADD COLUMN`

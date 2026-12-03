@@ -10,16 +10,20 @@ namespace LibRed.Storage;
 /// </summary>
 public sealed class Table
 {
-    internal Table(PageChannel channel, TableDefinition definition, JetCatalog catalog)
+    // databaseCollation: the database's collation — a calculated column's text compares in it (see RowInserter).
+    // Required, so a writer cannot leave it out by accident; null only for a system table.
+    internal Table(PageChannel channel, TableDefinition definition, JetCatalog catalog, Collation? databaseCollation)
     {
         Channel = channel;
         _catalog = catalog;
+        _databaseCollation = databaseCollation;
         Definition = definition;
         UsageMap = new UsageMap(channel, definition);
     }
 
     internal PageChannel Channel { get; }
     private readonly JetCatalog _catalog;
+    private readonly Collation? _databaseCollation;
     public TableDefinition Definition { get; }
     internal UsageMap UsageMap { get; }
 
@@ -187,15 +191,18 @@ public sealed class Table
     /// <param name="defaults">The table's all-defaults record, which a statement's row is written over, and
     /// <paramref name="order"/>, the columns the statement names in its own order — together what decides the
     /// record's slack (spec §5). Both null for a row written with no defaults.</param>
-    /// <param name="order">See <paramref name="defaults"/>.</param>
-    /// <param name="validate">The caller's own checks of the row, run once its ids are drawn and before anything is
-    /// written — so a row they refuse still uses up its AutoNumber, as ACE's does (measured).</param>
+    /// <param name="order">See <paramref name="defaults"/>. Only these columns are held to their declared width: a
+    /// column the statement does not name holds its default, which a BIGBINARY column stores whole past its width
+    /// (verified vs ACE). Null holds every column to it.</param>
+    /// <param name="validate">The caller's own checks of the row, run once its ids are drawn and its long values are on
+    /// their pages, before the row is written — so a row they refuse still uses up its AutoNumber, and the pages its long
+    /// values took stay held for the session, as ACE's do (measured).</param>
     /// <param name="reference">The caller's check of the row's references to other tables' rows, run once the row is
     /// written and before its keys go into the indexes, where ACE refuses a missing parent (measured: the refused row
     /// has taken its page).</param>
     public void Insert(object?[] values, object?[]? defaults = null, IReadOnlyList<int>? order = null,
         Action<object?[]>? validate = null, Action<object?[]>? reference = null) =>
-        Write(() => new RowInserter(Channel, Definition).Insert(values, updateIndexes: true, defaults, order, validate, reference));
+        Write(() => new RowInserter(Channel, Definition, _databaseCollation).Insert(values, updateIndexes: true, defaults, order, validate, reference));
 
     /// <summary>Every column but the calculated ones — what rewriting or deleting a row reads of it. A calculated
     /// result is never a key and never the caller's to change, and the rewrite carries it over or recomputes it
@@ -206,11 +213,16 @@ public sealed class Table
     private bool[] StoredColumns => field ??= DecodeOnly(Definition.Columns.Where(c => !c.IsCalculated).Select(c => c.Index));
 
     /// <summary>Rewrites the row at <paramref name="id"/> in place with new values (row id preserved).
-    /// <paramref name="changedColumns"/> are the columns that actually changed — an unchanged memo/OLE column
-    /// keeps its stored descriptor (no re-materialise), a changed one has its old LVAL pages reclaimed. Every row
-    /// this table object updates is built in one buffer, as ACE builds a statement's (RowCodec's <c>Encode</c>); a
-    /// statement opens its own.</summary>
-    public void Update(RowId id, object?[] values, IReadOnlySet<int> changedColumns)
+    /// <paramref name="changedColumns"/> are the columns that actually changed, which move their index entries. The
+    /// columns written — those, and any in <paramref name="writtenColumns"/>, which the statement sets to the value
+    /// they already had — are held to their declared width, refresh a calculated column that reads them, and have a
+    /// memo/OLE value re-materialised with its old LVAL pages reclaimed; a memo/OLE column not written keeps its stored
+    /// descriptor. Every row this table object updates is built in one buffer, as ACE builds a statement's
+    /// (RowCodec's <c>Encode</c>); a statement opens its own. <paramref name="validate"/> is the caller's checks of the
+    /// row, run as <see cref="Insert"/> runs its own: once the written long values are on their pages, before the row is
+    /// rewritten.</summary>
+    public void Update(RowId id, object?[] values, IReadOnlySet<int> changedColumns, IReadOnlySet<int>? writtenColumns = null,
+        Action<object?[]>? validate = null)
     {
         Write(() =>
         {
@@ -223,8 +235,8 @@ public sealed class Table
                     ? !oldBytes.AsSpan().SequenceEqual(newBytes) : !Equals(original[i], values[i]))
                     changed.Add(i);
 
-            new RowInserter(Channel, Definition).Update(id, values, changed,
-                _updateBuffer ??= new byte[Channel.Format.PageSize]);
+            new RowInserter(Channel, Definition, _databaseCollation).Update(id, values, changed,
+                _updateBuffer ??= new byte[Channel.Format.PageSize], writtenColumns, validate);
             foreach (IndexDef index in Definition.RealIndexes
                 .Where(i => i.Columns.Any(c => changed.Contains(c.Column.Index))))
                 MoveIndexEntry(index, original, values, id);
@@ -242,8 +254,8 @@ public sealed class Table
     {
         new IndexTree(Channel, Definition).MoveEntry(index, oldValues, newValues, id);
         // An IGNORE NULL index the row was absent from never counted it, so has nothing to count out.
-        if (!(index.IgnoreNulls && IndexTree.HasNullKey(index, oldValues)))
-            new RowInserter(Channel, Definition).CountKeyMoved(index);
+        if (!IndexTree.LeavesOut(index, oldValues))
+            new RowInserter(Channel, Definition, _databaseCollation).CountKeyMoved(index);
     }
 
     /// <summary>Whether <paramref name="values"/>' key already exists in <paramref name="index"/> for a row
@@ -266,7 +278,7 @@ public sealed class Table
             {
                 if (values[complex.OwnerTable.RequireColumn(complex.ColumnName).Index] is not { } raw) continue;
                 int recordId = Convert.ToInt32(raw, System.Globalization.CultureInfo.InvariantCulture);
-                var flat = new Table(Channel, complex.FlatTable, _catalog);
+                var flat = new Table(Channel, complex.FlatTable, _catalog, _databaseCollation);
                 int linkColumn = complex.OwnerLink.Index;
                 foreach ((RowId flatId, _) in flat.RowsWithKey([linkColumn], [recordId], row =>
                     row[linkColumn] is { } link
@@ -275,7 +287,7 @@ public sealed class Table
             }
             foreach (IndexDef index in Definition.RealIndexes)
                 RemoveIndexEntry(index, values, id);
-            new RowInserter(Channel, Definition).Delete(id);
+            new RowInserter(Channel, Definition, _databaseCollation).Delete(id);
         });
     }
 
@@ -283,11 +295,11 @@ public sealed class Table
     /// <see cref="RowInserter.Truncate"/>. Rows are not visited, so nothing a row reaches is followed — a complex
     /// column's flat rows included, which ACE leaves too: the caller keeps to tables that no relationship names as
     /// its parent and that hold no CHECK constraint.</summary>
-    public void Truncate() => Write(() => new RowInserter(Channel, Definition).Truncate());
+    public void Truncate() => Write(() => new RowInserter(Channel, Definition, _databaseCollation).Truncate());
 
     /// <inheritdoc cref="RowInserter.CountKeysBeforeRefusal"/>
     public void CountKeysBeforeRefusal(IndexDef refusing, object?[] values) =>
-        new RowInserter(Channel, Definition).CountKeysBeforeRefusal(refusing, values);
+        new RowInserter(Channel, Definition, _databaseCollation).CountKeysBeforeRefusal(refusing, values);
 
     private void Write(Action action)
     {

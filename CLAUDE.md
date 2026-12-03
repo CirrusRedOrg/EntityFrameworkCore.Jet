@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 EntityFrameworkCore.Jet is an EF Core provider for Microsoft Jet/ACE databases (Microsoft Access `.mdb`/`.accdb` files). The **Jet** provider runs **Windows only** and bridges EF Core to the Access database engine via either ODBC or OLE DB. Alongside it, **LibRed** (also in this repo, on `master`) is a from-scratch managed engine that reads/writes the file format directly and is **cross-platform** — see the LibRed section below.
 
-Current version: `11.0.0-beta.1` (`Version.props`) targeting EF Core 11 and `net11.0`; `global.json` pins the 11.0.100 SDK with `rollForward: latestFeature`. The test projects use **xunit v3**, except `EFCore.Jet.Data.Tests` and `EFCore.Jet.IntegrationTests`, which use MSTest.
+Current version: `11.0.0-rc.1` (`Version.props`) targeting EF Core 11 and `net11.0`; `global.json` pins the 11.0.100 SDK with `rollForward: latestFeature`. The test projects use **xunit v3**, except `EFCore.Jet.Data.Tests` and `EFCore.Jet.IntegrationTests`, which use MSTest.
 
 **One exception to `net11.0`:** `LibRed.Core`, `LibRed.Sql`, `LibRed.Engine` and `LibRed.Ado` multi-target
 `$(LibRedTargetFrameworks)` = `net10.0;net11.0`, because none of them depends on an EF Core package. `LibRed.EFCore`
@@ -184,6 +184,8 @@ test/
   LibRed.Core.Fuzz/               SharpFuzz + libFuzzer harness over LibRed.Core: damaged databases
                                   and blob decoders, held to the sweep's leak contract. Not in CI;
                                   needs third-party tools. See its README.md       [cross-platform]
+  EfHeadToHead/                   Per-stage timings of the same LINQ queries through EFCore.Jet over ACE and
+                                  both LibRed modes. Not in EFCore.Jet.sln             [Windows + ACE]
   Shared/                         For the EF functional suites: ModuleInitializer.cs (locks culture to
                                   en-US) and TestUtilities/ (test orderers, crash detection, conditions)
 
@@ -194,8 +196,7 @@ tools/
 ```
 
 Sibling instruction files: `AGENTS.md` (Codex) and `.github/copilot-instructions.md` mirror parts of this file —
-when you change guidance here, check whether they need the same edit. `LIBRED_AUDIT_REPORT.md` (2026-07-18) records
-a security/robustness audit of the LibRed production code and the fixes made from it.
+when you change guidance here, check whether they need the same edit.
 
 ## Architecture: Two-Layer Design
 
@@ -335,7 +336,8 @@ Jet 4 / ACE format, **split one file per page type** (plus cross-cutting topics)
 the `appendix-structures.md` bare field-layout reference. It is the source of truth — keep it
 updated as the format understanding grows. (`docs/jet-ace-file-format.md` is now just a redirect
 stub to that folder.) Alongside it: `docs/functions.md` catalogs the supported VBA/Access function surface,
-`docs/design/transactions.md` covers the deferred-write page overlay,
+`docs/design/transactions.md` covers the deferred-write page overlay, `docs/design/catalog-cache.md` what of the
+catalog is cached and what is read live, `docs/design/page-allocation.md` the page-allocation measurements,
 `docs/design/index-key-checksum.md` records how the index-key truncation checksum was pinned down (and why the
 rule it replaced looked verified for years), and `docs/verification-backlog.md` lists every claim the docs
 still call unverified, with how to settle each.
@@ -383,14 +385,50 @@ of one field that disagreed, a merged path that lost a check only one copy had, 
 a pointer, test helpers re-implementing Core and drifting from it. A genuinely new member is fine when nothing
 existing does the job; say what you checked.
 
+**A duplicate is removed, never noted.** When a change adds a method, local function, overload, wrapper, type,
+field, parameter, flag, constant or list of types, either the existing code that does that job is made to serve
+and the addition goes, or the concrete input for which the existing code and the addition give different results is
+stated, with file:line for both. "Accepted", "left for later", "pre-existing", "that is the pattern here", "not a
+pure wrapper" and "they answer different questions" are not reasons. A duplicate found in review is removed in the
+same turn or handed to an agent in the same turn; it is never carried forward as a list. A reviewer — an
+orchestrating session included — confirms a claimed difference by reading both sites, not from a report.
+
+**One copy of every function — a hard rule.** The VBA/Access and SQL functions live once, in Core's
+`LibRed.Core/Storage/Types/ExpressionFunctions.cs` (and its `.Format.cs` partial), an abstract
+`ExpressionFunctions<TExpression>` that both evaluators derive from: LibRed.Engine's `Execution/ExpressionEvaluator.cs`
+over the SQL AST, and `LibRed.Core/Storage/Calculated/CalculatedEvaluator.cs` over a calculated column's expression.
+The engine's behaviour is the authority, Null propagation included. Neither evaluator implements a function:
+`ExpressionEvaluator` only resolves aggregates, checks FILTER and arity, and supplies `Evaluate`, `Text`,
+`IsCurrency`, `EvaluatePower` and `RandSeed`; `CalculatedEvaluator` only applies the calculated column's gates —
+ACE's whitelist, the nine `$` forms it accepts, its measured argument counts and the Null arguments whose cached error LibRed
+refuses to write — and then calls the shared function. A function change is made in `ExpressionFunctions` and
+nowhere else; adding function logic to either evaluator, or a second copy anywhere, is a hard failure. A
+`PostToolUse` hook reminds on every edit to either evaluator.
+
+Two things are kept twice **deliberately**, by the owner's decision (2026-11-23), and are marked `DELIBERATE
+DUPLICATE` at both sites — a review does not flag them, but a change to one is made to the other:
+- **The operator dispatch.** Each evaluator walks its own tree (`EvaluateBinary`/`EvaluateUnary`/`EvaluateInList`/
+  `CompareAsKinds` over the SQL AST, `Binary`/`Unary`/`In`/`CompareAsKinds` over `CalcNode`) and calls the shared
+  operator and value helpers in `ExpressionFunctions` (`Concat`, `And`, `Or`, `Not`, `Add`, `Arithmetic`,
+  `CompareValues`, `ComparedBooleans`, the Currency steps …). The order of those calls, and the text-column-beside-a-
+  computed-number rule, are written in both; the helpers are not. So is the predicate each hands `CompareInService`
+  for which operands count as written (`ServiceWritten` in the engine's `CompareAsKinds`, `CalculatedEvaluator.Written`;
+  2026-11-28). Where the two differ, ACE does, and the measured differences are listed at `CalculatedEvaluator.Unary`.
+- **Number literal typing and the signed-number rule.** `CalculatedExpression.ParseInteger`/`ParseNumber` copy
+  `AstBuilder`'s in LibRed.Sql, and `CalculatedExpression.ParsePower`/`IsSignedNumber`/`ParseOperand` copy its
+  `SignedNumber`/`PowerChain`/`BuildPower` (a minus written against a digit is part of the number; `^` is
+  left-associative), since LibRed.Core cannot reference LibRed.Sql — project references stay as they are.
+
 **Never change a test because a change makes it fail.** A failing test is evidence against the change, not a test
 to update. For every failing test, measure what ACE itself produces for that exact query, on that test's own schema
 and data — not a similar expression, another table, or a function ACE does not have. If ACE agrees with the test,
 the change is wrong: fix the code. Change the test only where it must change to match ACE's measured behaviour
 exactly, and say what was measured. A `PostToolUse` hook stops the turn after every edit under `test/` to enforce it.
 
-`.claude/settings.json` installs `PreToolUse` hooks that **deny** three things in `Bash`/`PowerShell`:
+`.claude/settings.json` installs `PreToolUse` hooks that **deny** four things in `Bash`/`PowerShell`:
 
+- **Changing directory** (`cd`, `chdir`, `pushd`, `Set-Location`) — the shell already starts in the repo root; use
+  full paths.
 - **Reading files through the shell** (`cat`, `head`, `grep`, `ls`, `find`, `Get-Content`, `Select-String`, …) —
   use `Read`, `Grep`, `Glob` instead. Shell text tools stay allowed on paths containing `scratchpad`, `.log`, `$log` or `/tmp/`.
   `git grep` and `git cat-file` are denied with them: read-only `git` is otherwise pre-allowed, which made them a

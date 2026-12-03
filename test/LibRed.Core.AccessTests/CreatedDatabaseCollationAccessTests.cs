@@ -64,6 +64,12 @@ public class CreatedDatabaseCollationAccessTests(ITestOutputHelper output)
         new(CollatingOrder.Japanese, 0, 0), // JapaneseLegacy
         new(CollatingOrder.Japanese, 1, 4), // JapaneseRadicalStrokeCount
         new(CollatingOrder.Korean, 0, 0), // Korean
+        // The neutral CJK LANGIDs, which DAO creates and ACE indexes in: three alias a CJK table, two are General.
+        new(CollatingOrder.ChineseSimplifiedNeutral, 0, 0),
+        new(CollatingOrder.JapaneseNeutral, 0, 0),
+        new(CollatingOrder.KoreanNeutral, 0, 0),
+        new(CollatingOrder.ChineseNeutral, 0, 0),
+        new(CollatingOrder.ChineseTraditionalNeutral, 0, 0),
     ];
 
     private static readonly string[] SmokeSamples =
@@ -179,6 +185,8 @@ public class CreatedDatabaseCollationAccessTests(ITestOutputHelper output)
             "ch", "cch", "chh", "ll", "lll", "llll", "cs", "dz", "dzs", "gy", "ly", "ny", "sz", "ty", "zs",
             "ccs", "ddz", "ggy", "lly", "nny", "ssz", "tty", "zzs", "gyy", "hc", "dzz",
             "lj", "nj", "dž", "ddž", "llj", "nnj", "aa", "aaa", "aab", "baa", "Aa", "AA",
+            // A long s is a letter of its own, no s of a digraph.
+            "ſz", "ſsz", "sſz", "zſ", "aſszony", "ſs",
             // Thai: each leading vowel before a consonant, the reverse order (which must NOT contract), the
             // vowel with nothing to attach to, and words where the contraction meets tone marks.
             "เก", "แก", "โก", "ใก", "ไก", "กเ", "กแ", "กโ", "กใ", "กไ", "เ", "เเ", "เ ", " เ",

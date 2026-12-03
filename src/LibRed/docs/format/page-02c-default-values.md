@@ -64,7 +64,15 @@ capabilities.
    (all verified).
 
 2. **The expression *service*** (used to *evaluate* a stored default at insert, and by field validation rules)
-   handles the full expression language.
+   handles the full expression language. It compares as it does in a calculated column, not as a query does
+   (verified, on a default ACE applies; the same text in an ACE `SELECT` gives the query's answer):
+   - `IIf(2 = True, 1, 0)` inserts 0: `= True` compares with -1, where a query tests the truth and gives 1.
+   - `IIf(IsNull(2 IN (1, NULL)), 1, 0)` inserts 0: the IN list skips the Null item.
+   - Written text beside a written number or `False` is "Type mismatch": `IIf('abc' <> False, 1, 0)`,
+     `IIf('0' <> False, 1, 0)` and `IIf('5' = 5, 1, 0)` fail the insert, where a query gives 1 and 0 for the first
+     two. ACE's DDL evaluates the default when it is declared, and refuses these there with the same error.
+   - `IIf(Trim('10') > 5, 1, 0)` inserts 1 and `IIf(5 + 0 = '5.0', 1, 0)` inserts 0, as in a query: text a
+     function returns reads as a number, and a computed number beside text compares as its text.
 
 > **They do not even share a lexer.** ACE's SQL parser accepts `` `backtick` `` identifier quoting — it is
 > what EF Core's Jet provider emits for every identifier — and the expression service does **not**. It reads
@@ -92,6 +100,46 @@ The forbidden categories, by contrast, are enforced by the **expression service*
 cannot be smuggled past it: a column-ref default written to `LvProp` opens cleanly but is rejected on the insert
 (`[A]+2` → "does not recognize … the field 'A' … or the default value"), and no row is written.
 
+## Validation rules
+
+A column's and a table's `ValidationRule` (with an optional `ValidationText`) are text properties in the table's
+`LvProp` blob ([system-catalog](system-catalog.md)). ACE's SQL cannot set either; DAO's `Field.ValidationRule` and
+`TableDef.ValidationRule` do, as Access's designer does. DAO refuses a rule holding a subquery (*"Object invalid or no
+longer set"*) and a field rule naming another field (*"Could not find field 'W'"*) when it is set; it checks nothing
+against the rows already there. Everything below is verified against ACE over OLE DB, on rules DAO set.
+
+**A field rule may leave its column unwritten.** In the rule's And/Or/Not skeleton, a comparison, `Between`, `In`,
+`Like` or `Is` that starts a term with no left operand takes the column, and any other term is compared with it for
+equality: `>= 0`, `Between 1 And 10`, `In (1, 2, 3)`, `Is Not Null`, `=1 Or =2`, `>= 0 And <= 10`, `Not Between 1 And
+3`, `(> 5 Or < 0) And <> 7` read as written with the column in front; `5` is `= 5`, `Not 5` is `<> 5`, `True` is
+`= True` (so 1 is refused and -1 passes), `1 + 1` is `= 2`, `'a' Or 'b'` is `= 'a' Or = 'b'`, `IsNumeric([V])` is
+`= IsNumeric([V])` (so `'12'` is refused), `[V]` is `[V] = [V]`, and `Null` passes everything. A term naming its
+own left operand stands: `[V] >= 0`, `Len([V]) > 2`, `> 0 And [V] < 10`. Spacing is free (`  >  5 `). The text is
+stored as set, a field's rule with a trailing NUL character.
+
+**It is evaluated by the expression service**, as a CHECK that reads no table is: `= True` against -1, `'10' > 5`
+holds and `'x' > 5` is an error, `Like` takes ANSI-92 wildcards (`Like 'a*'` refuses `'abc'`, `Like 'a%'` takes it).
+It sees the row **as the columns store it**: `> 1.5` on a Currency column refuses 1.50001, stored as 1.5. Null, or
+any unknown, passes; only False refuses.
+
+**When it is checked.** On `INSERT` every column's rule, a column the statement omits included (its Null meets
+`Is Not Null`); on `UPDATE` only the rules of the columns it writes — a `SET V = V` included, a row that broke the
+rule before it was set passing while its column is not written — and the table's rule on every row it updates; on
+`DELETE` never, though a CHECK is evaluated then. The order is Required, the field rules, the table's rule, then a
+foreign key or a duplicate key, then a CHECK. A refused row uses up its AutoNumber, and its long values have been
+stored by then ([page-05](page-05-usage-maps.md), *rollback*); one refused row of an `INSERT … SELECT` takes back the
+whole statement.
+
+**What it says.** A refusal is the `ValidationText` where the rule has one. Otherwise it is *"One or more values are
+prohibited by the validation rule '`rule`' set for '`Table.Column`'. Enter a value that the expression for this field
+can accept."* — `'Table'` for a table's rule — the CHECK's message with the rule's text for its name. Under a
+cascade it is *"Cannot perform cascading operation:  '`text`'."* (two spaces) with a `ValidationText`, and *"Cannot
+perform cascading operation. The value entered is prohibited by the validation rule '`rule`' set for '`target`'."*
+without. A rule that cannot be evaluated is *"Error evaluating  CHECK constraint. "*, with no name. A rule naming a
+column the table no longer has refuses every row with *"Could not find field '`name`'."*: renaming a column leaves
+every rule's text as written, so a rule naming it by its old name stops every write, where one leaving its column
+implied follows it.
+
 ## The `DefaultValue` text itself
 
 - Stored **verbatim**: its spacing (`Left('abc', 2)`, `UCase( 'x' )`), its quote style (`'hello'` vs `"hello"`),
@@ -103,13 +151,42 @@ cannot be smuggled past it: a column-ref default written to `LvProp` opens clean
   ` =1` (a space first), `==1` and `=` alone fail the insert with "Syntax error (missing operator) in table-level
   validation expression" (all verified).
 - An **unquoted single word** is a literal string — `DEFAULT Unknown` inserts `"Unknown"`, `DEFAULT K` inserts `"K"`
-  even when `K` is a column — **except** the niladic `Now` and the constants: `Null` inserts NULL, and `True`,
+  even when `K` is a column — **except** the niladic `Now` and `Rnd` and the constants: `Null` inserts NULL, and `True`,
   `Yes`, `On` and `False`, `No`, `Off` insert -1 and 0 (verified; `TEXT DEFAULT Yes` stores `'-1'`, not `'Yes'`).
 - The value is converted to the column's type as any stored value is ([data-types.md](data-types.md)) — a date into
   a `LONG` is its serial, a number into a `DATETIME` the date at that serial — **except that text is cut to the
   column's width** rather than refused: `DEFAULT 'abcdefghijklmnopqrstuvwxyz'` on a `TEXT(20)` stores its first 20
   characters, and `DEFAULT Now()` the first 20 of the date's text, where the same value supplied by an `INSERT` is
   refused (verified, on `TEXT` and `CHAR` alike).
+- A `BINARY` or `VARBINARY` default is cut to the column's width the same way (verified):
+  - `DEFAULT 1.5` on a `BINARY(4)` or `VARBINARY(4)` stores `31 00 2E 00`;
+  - `'abc'` on a `BINARY(4)` stores `61 00 62 00`;
+  - `CCur(1)` on a `BINARY(4)` stores `10 27 00 00`.
+
+  A `BIGBINARY` default is stored whole, past its width: `'abcdefghij'` on a `BIGBINARY(10)` stores all 20 bytes, by
+  `CREATE TABLE`, `ADD COLUMN` and `ALTER COLUMN … SET DEFAULT` alike, where the same value supplied by an `INSERT`
+  or `UPDATE` is refused (verified). The row keeps it, and ACE reads all 20 bytes back: an `UPDATE` of another
+  column, an `ALTER COLUMN` of another column, an `ALTER COLUMN` of this one to `BIGBINARY(10)`, `BIGBINARY(20)` or
+  `LONGBINARY`, and an `ADD COLUMN` leave the 20 bytes as they are, while `UPDATE … SET V = V`, an `INSERT … SELECT`
+  of the value and an `ALTER COLUMN` to `BIGBINARY(15)`, `BINARY(10)` or `VARBINARY(10)` are refused
+  ([page-01 §3](page-01-data-and-rows.md)). A `LONGBINARY` default is stored whole too.
+- A `DECIMAL` default too wide for the column's precision stores Null, and the insert succeeds (verified):
+  - on a `DECIMAL(4,1)`, `1000`, `70000`, `3000000000`, `#1/1/2000#`, `Now()` and `12345.67` store Null;
+  - `999.9`, `-999.9`, `1.5` and `'12.5'` are stored, and `999.95` stores `999.9`.
+
+  The same values supplied by an `INSERT` are refused.
+- A Yes/No column's default is checked as an Integer (Int16) when it is declared, in `CREATE TABLE`,
+  `ADD COLUMN` and `ALTER COLUMN … SET DEFAULT` alike (verified):
+  - `32768`, `-32769`, `70000`, `CLng(70000)`, `CDbl(70000)`, `#1/1/2000#` and `Now()` fail the statement with
+    "Overflow", and `3000000000` with "Type mismatch";
+  - `32767`, `-32768`, `1.5`, `12345.67` and `'5'` are accepted.
+
+  Retyping a column to Yes/No makes no such check: a `LONG` (Int32) 70000 becomes True.
+- A GUID column's default is refused when it is declared only for a type the column refuses — a Currency
+  (`CCur(1)`), a Double or a Boolean fail the statement with "Type mismatch" — and not for bytes too few
+  for a GUID: `DEFAULT 1.5` and `DEFAULT 12345678.1` are declared, in `CREATE TABLE`, `ADD COLUMN` and
+  `ALTER COLUMN … SET DEFAULT` alike, and every insert that applies them fails, while `DEFAULT 1.234567`, whose text
+  is sixteen bytes, stores that GUID (verified).
 - The DAO **255-character** cap on `DefaultValue` is a **DAO-API limit, not an engine/file-format one**: ACE
   accepts and applies a 300-char default expression; LibRed round-trips 300+ char defaults. (A many-operator
   expression separately hits "Expression too complex" — an operator-count limit, unrelated to length.)
@@ -122,8 +199,11 @@ cannot be smuggled past it: a column-ref default written to `LvProp` opens clean
   AutoNumber is therefore an ordinary `Long` (AutoNumber or plain) column carrying `DEFAULT GenUniqueID()`, not a
   distinct field kind. LibRed reads, writes, and evaluates it (random non-zero Int32 per row); see
   [`system-catalog.md`](system-catalog.md).
-- **`Now` (bare)** — `Now` is a niladic function callable without parentheses (`DATETIME DEFAULT Now`). `Date`
-  and `Time` are **not** — they are reserved type keywords, so they require parentheses (`Date()`, `Time()`).
+- **`Now` and `Rnd` (bare)** — both are functions callable without parentheses (`DATETIME DEFAULT Now`,
+  `DOUBLE DEFAULT Rnd`, `DEFAULT Rnd*10`), and stored as written. A bare `Rnd` on a `TEXT` column stores the number
+  as text, not the word (verified, through `CREATE TABLE`, `ADD COLUMN` and `SET DEFAULT`). ACE's `Rnd` is seeded
+  afresh for each session, so the number a row takes differs from one ACE session to the next. `Date` and `Time` are
+  **not** callable bare — they are reserved type keywords, so they require parentheses (`Date()`, `Time()`).
 - **Date/time defaults** — `Now()` → timestamp, `Date()` → today midnight, `Time()` → current time on the Jet
   epoch (1899-12-30).
 - **Conditionals** — `IIf`, `Choose`, `Switch` all work as defaults (and anywhere else an expression is allowed).
@@ -136,19 +216,24 @@ two-services distinction, the `$`/`B`/`W` variants, and the aggregate set) lives
 serves `SELECT` / `WHERE` / `ORDER BY` / `CHECK`.
 
 Default-specific points: `GenUniqueID()` / `GenGUID()` are valid **only** as a default (ACE rejects them in a
-`SELECT`); the niladic `Now` works bare; and Access forbids a handful of categories in a default even though
+`SELECT`); the niladic `Now` and `Rnd` work bare; and Access forbids a handful of categories in a default even though
 they are otherwise valid expressions (see the table below).
 
 ## LibRed specifics
 
 - **One evaluator.** Defaults, `SELECT` projections, `WHERE`, and `ORDER BY` share `ExpressionEvaluator`. Adding
-  a function for defaults makes it available everywhere (and vice-versa).
+  a function for defaults makes it available everywhere (and vice-versa). A default is evaluated as a stored
+  expression (`ExpressionEvaluator.Stored.RowOnly`), so it compares as a calculated column does, as above.
 - **Row scope decides row-awareness.** A query evaluates against a **row scope** (so `IIf(N>10,…)` can read the
   column `N`); a default evaluates against an **empty scope** (so a column reference throws "Column 'A' was not
   found"). Same function, different scope — that is exactly the "row-blind default vs row-aware query" line.
-- **Rejection timing.** ACE rejects forbidden defaults (columns, aggregates, bad types) at **CREATE**; LibRed
-  stores the text and rejects at **INSERT** (defaults are parsed lazily when applied). Net behaviour matches
-  (both refuse); the messages and timing differ. *TODO:* optional create-time validation with ACE-like messages.
+- **Rejection timing.** ACE rejects forbidden defaults (columns, aggregates, bad types) at **CREATE**. LibRed
+  refuses at declaration — `CREATE TABLE`, `ADD COLUMN`, `ALTER COLUMN` alike — a default it can evaluate
+  there and its column cannot take (`DEFAULT 300` or `DEFAULT 'abc'` on a `BYTE`, `DEFAULT True` on a GUID;
+  `StatementExecutor.CheckDefault`); one it cannot evaluate when declared — a column reference, an aggregate, a
+  comparison that is a type mismatch (`IIf('5' = 5, 1, 0)`) — it stores, and refuses at **INSERT**, when the
+  default is applied. Net behaviour matches (both refuse); for
+  those the messages and timing differ.
 - **Superset grammar.** LibRed's ANTLR front-end parses compound/nested defaults ACE's DDL parser rejects; ACE
   still reads and applies them from `LvProp`. That includes the leading `=`: LibRed takes it before any default,
   spaced or not (`DEFAULT = 1`), in all four routes, and stores the text as written — every such text is one the

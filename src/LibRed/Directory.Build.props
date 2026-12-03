@@ -17,6 +17,9 @@
          so turning it on costs nothing but the generated .xml beside each assembly. -->
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <!-- Marks the assembly trimmable and runs the trim, single-file and AOT analyzers on it. LibRed.EFCore is left
+         out because it builds on EF Core. -->
+    <IsAotCompatible Condition="'$(MSBuildProjectName)' != 'LibRed.EFCore'">true</IsAotCompatible>
   </PropertyGroup>
 
   <!-- Keep strong-naming consistent with the rest of the repository. -->

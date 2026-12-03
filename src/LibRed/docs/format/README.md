@@ -12,7 +12,7 @@ implemented* — see [Version differences](#version-differences).
 
 Implemented by `src/LibRed/LibRed.Core/`. The canonical offsets and sizes live under `Formats/` —
 named in `JetFormatBase.cs` and set per format in `Jet4Format.cs` (the ACE formats derive from it). The flag
-and code fields are enums in their own files there (`IndexAttributes`, `ObjectType`, `RelationshipAction`, …),
+and code fields are enums in their own files there (`IndexAttributes`, `ObjectType`, `RelationshipAction`, …).
 Version-dependent fields stay in those format classes. Each structure's layout and read/write operations
 live with its owner: `DatabaseDefinitionPage`, `TableDefinition`, `DataPage`, `RowCodec`, `IndexTree`,
 `IndexKeyCodec`, `UsageMap`, and `LongValueStore`. A `PageChannel` owns one `PageAllocator`, used for page

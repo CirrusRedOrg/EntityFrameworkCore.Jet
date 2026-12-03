@@ -695,6 +695,41 @@ public class LibRedCommandTests
         }
     }
 
+    // ACE runs `SELECT …; UNION SELECT …` as one UNION query (verified), so a ; before a set operator ends nothing.
+    [Theory]
+    [InlineData("SELECT City FROM Customers; UNION SELECT City FROM Suppliers", "SELECT City FROM Customers; UNION SELECT City FROM Suppliers")]
+    [InlineData("SELECT 1;union all SELECT 2", "SELECT 1; union all SELECT 2")]
+    [InlineData("SELECT 1; INTERSECT SELECT 1", "SELECT 1; INTERSECT SELECT 1")]
+    [InlineData("SELECT 1; EXCEPT SELECT 2", "SELECT 1; EXCEPT SELECT 2")]
+    public void SplitStatements_carries_a_query_onto_the_set_operation_that_goes_on_with_it(string sql, string statement) =>
+        Assert.Equal(statement, Assert.Single(LibRedCommand.SplitStatements(sql)));
+
+    [Theory]
+    [InlineData("SELECT 1; SELECT 2 UNION SELECT 3", 2)]
+    [InlineData("SELECT 1; UnionTable", 2)]   // a name that only begins with the word
+    public void SplitStatements_splits_before_anything_else(string sql, int expected) =>
+        Assert.Equal(expected, LibRedCommand.SplitStatements(sql).Count());
+
+    [Fact]
+    public void A_semicolon_before_union_runs_as_one_union_query()
+    {
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        List<string> Cities(string sql)
+        {
+            cmd.CommandText = sql;
+            using var reader = cmd.ExecuteReader();
+            Assert.Equal("City", reader.GetName(0));
+            var cities = new List<string>();
+            while (reader.Read()) cities.Add(reader.GetString(0));
+            return cities;
+        }
+
+        List<string> union = Cities("SELECT City FROM Customers UNION SELECT City FROM Suppliers");
+        Assert.Contains("Aachen", union);
+        Assert.Equal(union, Cities("SELECT City FROM Customers; UNION SELECT City FROM Suppliers"));
+    }
+
     [Fact]
     public void SplitStatements_keeps_a_PARAMETERS_clause_with_its_query()
     {

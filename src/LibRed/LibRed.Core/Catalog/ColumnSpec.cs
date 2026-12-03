@@ -76,6 +76,10 @@ public sealed record ColumnSpec(
     /// <summary>The column's collation, where it is not the database's.</summary>
     internal Collation? Collation { get; init; }
 
+    /// <summary>NOT NULL was declared before the DEFAULT, so its <c>Required</c> is written before the
+    /// <c>DefaultValue</c> (verified vs ACE, CREATE TABLE and ADD COLUMN alike).</summary>
+    internal bool RequiredFirst { get; init; }
+
     /// <summary>The descriptor's storage type: ACE widens the result type to the next in its family, which is
     /// why the payload's own length is what says how to decode it (§3.4a).</summary>
     internal static JetDataType PromotedType(JetDataType resultType) => resultType switch

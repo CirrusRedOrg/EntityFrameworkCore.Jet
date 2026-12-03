@@ -2,6 +2,7 @@ using LibRed.Formats;
 using LibRed.IO;
 using LibRed.Pages;
 using LibRed.Storage;
+using System.Collections.Concurrent;
 using System.Globalization;
 
 namespace LibRed.Catalog;
@@ -337,20 +338,37 @@ public sealed class JetCatalog
     // MSysObjects TDEF page — the catalog root, from the page-0 bootstrap pointer.
     private readonly int _catalogPage;
 
-    private static int CatalogRoot(PageChannel channel)
-    {
-        var page0 = new DatabaseDefinitionPage();
-        page0.Read(channel.ReadPage(0), channel.Format);
-        return page0.CatalogRootPage;
-    }
-
     private readonly PageChannel _channel;
 
-    internal JetCatalog(PageChannel channel, int? catalogPage = null)
+    /// <param name="channel">The database's pages.</param>
+    /// <param name="page0">Its decoded page 0, when the caller already has it; read from <paramref name="channel"/>
+    /// otherwise.</param>
+    internal JetCatalog(PageChannel channel, DatabaseDefinitionPage? page0 = null)
     {
-        _catalogPage = catalogPage ?? CatalogRoot(channel);
+        if (page0 is null)
+        {
+            page0 = new DatabaseDefinitionPage();
+            page0.Read(channel.ReadPage(0), channel.Format);
+        }
+        _catalogPage = page0.CatalogRootPage;
         _channel = channel;
+        Names = NamesIn(page0.Collation);
+        _tableDefinitions = new(Names);
+        _relationships = new(Names);
     }
+
+    /// <summary>How ACE tells two object names apart: as text in the database's collation, so a name matches one
+    /// that differs from it only in case, width, kana type, a ligature (<c>ss</c> and <c>ß</c>), a character the
+    /// collation gives no weight or trailing spaces, and not one the collation tells apart, such as <c>µ</c> and
+    /// <c>Μ</c>. Measured for table names on lookup and create, and for column names on lookup; a new column is
+    /// refused on the same terms, which is stricter than ACE (docs/format/system-catalog.md).</summary>
+    public IEqualityComparer<string> Names { get; }
+
+    /// <summary>The <see cref="Names"/> of a database in <paramref name="collation"/>.</summary>
+    /// <remarks>A collation LibRed cannot key yet still names its objects: comparing them case-insensitively keeps
+    /// such a file readable, where its comparer would refuse the first lookup.</remarks>
+    internal static IEqualityComparer<string> NamesIn(Collation collation) =>
+        collation.IsIndexKeyEncodable ? JetTextComparer.ForNames(collation) : StringComparer.OrdinalIgnoreCase;
 
     /// <summary>MSysObjects' own definition, read from the TDEF page page 0's catalog root names — what every
     /// catalog lookup reads it by.</summary>
@@ -371,7 +389,7 @@ public sealed class JetCatalog
 
     /// <summary>A bounded DDL cache. Live table-state snapshots are held weakly, separately from the schema;
     /// row writes refresh those snapshots on demand without discarding the decoded DDL.</summary>
-    private readonly Dictionary<string, DecodedTable> _tableDefinitions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, DecodedTable> _tableDefinitions;
     private long _definitionGeneration;
     private WeakReference<IReadOnlyList<TableDefinition>>? _tables;
     private string[]? _tableNames;
@@ -436,7 +454,7 @@ public sealed class JetCatalog
             }
             var columns = mo.Columns.ToDictionary(c => c.Name, c => c.Index, StringComparer.OrdinalIgnoreCase);
             var tables = new List<TableDefinition>();
-            var objects = new Table(_channel, mo, this);
+            var objects = new Table(_channel, mo, this, databaseCollation: null);
             foreach ((RowId id, object?[] row) in objects.Rows(objects.DecodeOnly(
                          [columns["Id"], columns["Name"], columns["Type"]])).WithIds())
                 if (row[columns["Type"]] is short t && (ObjectType)t == ObjectType.Table)
@@ -482,12 +500,12 @@ public sealed class JetCatalog
     {
         get
         {
-            Dictionary<string, StoredQuery> queries = [with(StringComparer.OrdinalIgnoreCase)];
+            Dictionary<string, StoredQuery> queries = [with(Names)];
             TableDefinition mo = MSysObjects;
             var columns = mo.Columns.ToDictionary(c => c.Name, c => c.Index, StringComparer.OrdinalIgnoreCase);
             var names = new Dictionary<int, string>();
             TableDefinition? mq = null;
-            foreach (object?[] row in new Table(_channel, mo, this).Rows())
+            foreach (object?[] row in new Table(_channel, mo, this, databaseCollation: null).Rows())
             {
                 if (row[columns["Type"]] is not short t) continue;
                 if ((ObjectType)t == ObjectType.Query)
@@ -497,7 +515,7 @@ public sealed class JetCatalog
             }
             if (mq is null || names.Count == 0) return queries;
             var queryColumns = mq.Columns.ToDictionary(c => c.Name, c => c.Index, StringComparer.OrdinalIgnoreCase);
-            foreach (var group in new Table(_channel, mq, this).Rows().Where(r => r[queryColumns["ObjectId"]] is int id && names.ContainsKey(id))
+            foreach (var group in new Table(_channel, mq, this, databaseCollation: null).Rows().Where(r => r[queryColumns["ObjectId"]] is int id && names.ContainsKey(id))
                          .GroupBy(r => (int)r[queryColumns["ObjectId"]]!))
                 if (ReadQuery(group.ToList(), queryColumns) is { } query)
                     queries[names[group.Key]] = query;
@@ -533,8 +551,7 @@ public sealed class JetCatalog
     /// column is not a complex one.</summary>
     public ComplexColumn? FindComplexColumn(string table, string column) =>
         ComplexColumns.FirstOrDefault(c =>
-            string.Equals(c.OwnerTable.Name, table, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(c.ColumnName, column, StringComparison.OrdinalIgnoreCase));
+            Names.Equals(c.OwnerTable.Name, table) && Names.Equals(c.ColumnName, column));
 
     /// <summary>
     /// Reads <c>MSysComplexColumns</c> — every row, or only those of the table whose definition page is
@@ -555,14 +572,16 @@ public sealed class JetCatalog
             return resolved;
         int? elementType = definition.FindColumn("ComplexTypeObjectID")?.Index;
 
-        var complexColumns = new Storage.Table(_channel, definition, this);
+        var complexColumns = new Storage.Table(_channel, definition, this, databaseCollation: null);
         IEnumerable<object?[]> rows = ownerPage is not { } page ? complexColumns.Rows()
             : complexColumns.RowsWithKey([owner], [page], r => r[owner] is int o && o == page).Select(r => r.Values);
         foreach (object?[] row in rows)
         {
             if (row[name] is not string columnName) continue;
             if (Resolve(row[owner]) is not { } ownerTable || Resolve(row[flat]) is not { } flatTable) continue;
-            if (ownerTable.FindColumn(columnName) is null) continue;
+            // The row holds the column's name as its table stores it (every complex column of every fixture file),
+            // so it is matched exactly: a name looked up as typed could match a twin as well.
+            if (!ownerTable.Columns.Any(c => string.Equals(c.Name, columnName, StringComparison.Ordinal))) continue;
 
             // Structural, never by name: the primary index names the per-value id, and the one non-unique
             // single-column index names the link back to the owning record.
@@ -594,7 +613,7 @@ public sealed class JetCatalog
         TableDefinition mo = MSysObjects;
         var columns = mo.Columns.ToDictionary(c => c.Name, c => c.Index, StringComparer.OrdinalIgnoreCase);
         int page = Convert.ToInt32(id, CultureInfo.InvariantCulture);
-        foreach (var row in new Table(_channel, mo, this).RowsWithKey([columns["Id"]], [page],
+        foreach (var row in new Table(_channel, mo, this, databaseCollation: null).RowsWithKey([columns["Id"]], [page],
                      r => r[columns["Id"]] is int p && p == page && r[columns["Type"]] is short t && (ObjectType)t == ObjectType.Table))
             return ReadTable(row.Values, mo, columns, sourceRow: row.Id);
         return null;
@@ -606,8 +625,27 @@ public sealed class JetCatalog
     /// <summary>Relationships for which <paramref name="table"/> is the referencing (child) table.</summary>
     public IEnumerable<ForeignKey> ForeignKeysOf(string table) => LoadRelationships("szObject", table);
 
-    /// <summary>Relationships for which <paramref name="table"/> is the referenced (parent) table.</summary>
-    public IEnumerable<ForeignKey> ReferencesTo(string table) => LoadRelationships("szReferencedObject", table);
+    /// <summary>Relationships for which <paramref name="table"/> is the referenced (parent) table, in the order the
+    /// parent's incoming relationship blocks are stored (§3.6), sorted by their <c>.r</c> names — the order ACE applies
+    /// a deleted or re-keyed row's relationships in (measured: a relationship dropped and added again keeps its place
+    /// there, and ACE its turn; with blocks numbered 2 and 17, <c>.rBB</c> before <c>.rC</c>, the 17 goes first). Each
+    /// block names its relationship's block on the child, by number and the child's TDEF page.</summary>
+    public IEnumerable<ForeignKey> ReferencesTo(string table)
+    {
+        IReadOnlyList<ForeignKey> relationships = LoadRelationships("szReferencedObject", table);
+        if (relationships.Count < 2 || FindTable(table) is not { } parent) return relationships;
+        var incoming = parent.LogicalIndexes.Where(l => l.IsIncomingRelationship).Select(l => l.Block).ToList();
+        int Place(ForeignKey relationship) =>
+            FindTable(relationship.Table) is { } child
+            && OutgoingBlock(child.LogicalIndexes, relationship.Name) is { } outgoing
+            && incoming.FindIndex(b => b.IsIncomingFor(outgoing.Block.Number, child.DefinitionPage)) is var at and >= 0
+                ? at : int.MaxValue;
+        return relationships.OrderBy(Place);
+    }
+
+    /// <summary>A relationship's block on its child table.</summary>
+    private LogicalIndexDef? OutgoingBlock(IEnumerable<LogicalIndexDef>? blocks, string relationship) =>
+        blocks?.FirstOrDefault(l => l.Block.IsOutgoing(relationship, Names));
 
     /// <summary>The relationships called <paramref name="name"/> — one, unless the catalog is damaged.</summary>
     public IEnumerable<ForeignKey> RelationshipsNamed(string name) => LoadRelationships("szRelationship", name);
@@ -745,9 +783,9 @@ public sealed class JetCatalog
         if (!reused && propertyBlob is { Length: > 0 })
         {
             IReadOnlyList<PropertyBlob.Property> properties = PropertyBlob.Read(propertyBlob.Span);
-            var defaults = PropertyBlob.ReadColumnDefaults(properties);
-            var required = PropertyBlob.ReadColumnsWith(properties, PropertyBlob.RequiredProperty, true);
-            var noZeroLength = PropertyBlob.ReadColumnsWith(properties, PropertyBlob.AllowZeroLengthProperty, false);
+            var defaults = PropertyBlob.ReadColumnDefaults(properties, Names);
+            var required = PropertyBlob.ReadColumnsWith(properties, PropertyBlob.RequiredProperty, true, Names);
+            var noZeroLength = PropertyBlob.ReadColumnsWith(properties, PropertyBlob.AllowZeroLengthProperty, false, Names);
             foreach (ColumnDef column in definition.Columns)
             {
                 if (defaults.TryGetValue(column.Name, out string? value))
@@ -792,7 +830,7 @@ public sealed class JetCatalog
 
         var columns = mq.Columns.ToDictionary(c => c.Name, c => c.Index, StringComparer.OrdinalIgnoreCase);
         int oid = columns["ObjectId"];
-        List<object?[]> queryRows = [.. new Table(_channel, mq, this).RowsWhere([oid], r => r[oid] is int o && o == id)
+        List<object?[]> queryRows = [.. new Table(_channel, mq, this, databaseCollation: null).RowsWhere([oid], r => r[oid] is int o && o == id)
             .Select(r => r.Values)];
         return ReadQuery(queryRows, columns);
     }
@@ -833,7 +871,7 @@ public sealed class JetCatalog
                 return new StoredQueryParameter(DeclaredParameterName((string)r[n1]!), parameterType, size, precision, scale);
             })
             .ToList();
-        return query with { Parameters = parameters };
+        return query with { Parameters = parameters, IsView = kind == QueryOperation.Select && parameters.Count == 0 };
     }
 
     /// <summary>The <c>MSysObjects</c> id of the object of <paramref name="type"/> named <paramref name="name"/>,
@@ -883,12 +921,12 @@ public sealed class JetCatalog
                 && parent == parentIndex && named == nameIndex))
             throw new InvalidDataException("MSysObjects has no (ParentId, Name) index.");
 
-        foreach (var row in new Table(_channel, mo, this).RowsWithKey([parentIndex, nameIndex], [container, name], Matches))
+        foreach (var row in new Table(_channel, mo, this, databaseCollation: null).RowsWithKey([parentIndex, nameIndex], [container, name], Matches))
             return row;
         return null;
 
         bool Matches(object?[] row) => row[parentIndex] is int p && p == container
-            && string.Equals(row[nameIndex] as string, name, StringComparison.OrdinalIgnoreCase);
+            && Names.Equals(row[nameIndex] as string, name);
     }
 
     /// <summary>A catalog table the caller cannot proceed without — <c>MSysObjects</c>, <c>MSysACEs</c> and
@@ -897,7 +935,8 @@ public sealed class JetCatalog
     public TableDefinition RequireTable(string name) =>
         FindTable(name) ?? throw new InvalidOperationException($"{name} catalog table was not found.");
 
-    private readonly Dictionary<string, RelationshipSet> _relationships = new(StringComparer.OrdinalIgnoreCase);
+    // Keyed by the column sought and the name sought in it, compared as names are (Names): µ and Μ are two tables.
+    private readonly Dictionary<string, RelationshipSet> _relationships;
 
     /// <summary>Catalog data-page identities, including the page set so additions cannot hide behind an
     /// unchanged old page. The same validation serves the object directory and relationship rows.</summary>
@@ -994,19 +1033,19 @@ public sealed class JetCatalog
         int nameIdx = columns["szRelationship"], childTableIdx = columns["szObject"], childColumnIdx = columns["szColumn"],
             parentTableIdx = columns["szReferencedObject"], parentColumnIdx = columns["szReferencedColumn"],
             orderIdx = columns["icolumn"], flagsIdx = columns["grbit"];
-        var dependencies = new Dictionary<string, TableDefinition.DdlMetadata?>(StringComparer.OrdinalIgnoreCase);
+        var dependencies = new Dictionary<string, TableDefinition.DdlMetadata?>(Names);
 
         // One row per column; group by relationship name and order columns by icolumn.
         var groups = new Dictionary<string, (string Child, string Parent, RelationshipFlags Flags,
             List<(int Order, string Column, string ReferencedColumn)> Columns)>();
 
-        var relationships = new Table(_channel, def, this);
+        var relationships = new Table(_channel, def, this, databaseCollation: null);
         int keyIdx = keyColumn is null ? -1 : columns[keyColumn];
         // No owned data page means no row can exist. The captured map dependencies still detect the
         // first relationship added later; a cached/live row count is never used to make this decision.
         IEnumerable<object?[]> rows = catalogRows.DataPages.Count == 0 ? [] : key is null ? relationships.Rows()
             : relationships.RowsWithKey([keyIdx], [key],
-                r => string.Equals(r[keyIdx] as string, key, StringComparison.OrdinalIgnoreCase)).Select(r => r.Values);
+                r => Names.Equals(r[keyIdx] as string, key)).Select(r => r.Values);
         foreach (object?[] row in rows)
         {
             // A null where a value belongs, as ACE reads it (measured, one row's column made NULL): a row naming no
@@ -1031,9 +1070,7 @@ public sealed class JetCatalog
                 // relationship with no block — an unenforced one, which has nothing to cascade.
                 if (!dependencies.TryGetValue(kvp.Value.Child, out TableDefinition.DdlMetadata? child))
                     dependencies[kvp.Value.Child] = child = FindTable(kvp.Value.Child)?.Metadata;
-                LogicalIndexDef? block = child?.LogicalIndexes.FirstOrDefault(l =>
-                    l.IsRelationship && !l.IsIncomingRelationship &&
-                    string.Equals(l.Name, kvp.Key, StringComparison.OrdinalIgnoreCase));
+                LogicalIndexDef? block = OutgoingBlock(child?.LogicalIndexes, kvp.Key);
                 RelationshipFlags flags = kvp.Value.Flags;
                 return new ForeignKey(
                     kvp.Key,
@@ -1503,7 +1540,7 @@ public sealed class JetCatalog
     internal TableDefinition ReadTableDefinition(int definitionPage, string name, bool isSystem, out bool reused,
         TableDefinition.DdlMetadata? previous = null)
     {
-        var definition = new TableDefinition { Name = name, IsSystem = isSystem };
+        var definition = new TableDefinition { Name = name, IsSystem = isSystem, Names = Names };
         reused = definition.Read(_channel, definitionPage, previous);
         // The catalog reads these three by column name. A page that decodes as a table but lacks one of their
         // columns — page 0's catalog root, or an MSysObjects Id, pointing at another TDEF — is not that table.
@@ -1560,7 +1597,7 @@ public sealed class JetCatalog
         foreach ((string column, object? value) in others ?? [])
             Set(msysObjects, values, column, value);
 
-        var inserter = new RowInserter(channel, msysObjects);
+        var inserter = new RowInserter(channel, msysObjects, databaseCollation: null);
         if (properties is not null)
             Set(msysObjects, values, "LvProp", inserter.StorePackedLongValue(
                 msysObjects.RequireColumn("LvProp").ColumnId, properties));
@@ -1579,7 +1616,7 @@ public sealed class JetCatalog
         Set(msysAces, values, "FInheritable", inheritable);
         Set(msysAces, values, "ObjectId", objectId);
         Set(msysAces, values, "SID", sid);
-        new RowInserter(channel, msysAces).Insert(values, updateIndexes: true);
+        new RowInserter(channel, msysAces, databaseCollation: null).Insert(values, updateIndexes: true);
     }
 
     /// <summary>Inserts the object's <c>MSysACEs</c> rows, maintaining the ObjectId index so Access's security
@@ -1599,7 +1636,7 @@ public sealed class JetCatalog
         (byte[] owner, _, byte[] creator) = SecuritySids;
 
         var grants = new List<(byte[] Sid, int Acm)>();
-        var aces = new Table(_channel, msysAces, this);
+        var aces = new Table(_channel, msysAces, this, databaseCollation: null);
         foreach (object?[] row in aces.Rows(aces.DecodeOnly([idIndex, sidIndex, acmIndex, inheritIndex])))
         {
             if (row[idIndex] is not int id || id != containerId || row[inheritIndex] is not true) continue;
@@ -1707,7 +1744,7 @@ public sealed class JetCatalog
         TableDefinition msysObjects = RequireTable("MSysObjects");
         int idIndex = msysObjects.RequireColumn("Id").Index;
         int nextId = JetCatalog.FirstPagelessObjectId;
-        var objects = new Table(_channel, msysObjects, this);
+        var objects = new Table(_channel, msysObjects, this, databaseCollation: null);
         foreach (object?[] row in objects.Rows(objects.DecodeOnly([idIndex])))
             if (row[idIndex] is int id && id < 0 && id >= nextId) nextId = id + 1;
         return nextId;
@@ -1985,7 +2022,7 @@ public sealed class JetCatalog
             if (name2 is not null) Set(mq, values, "Name2", name2);
             // A declared parameter's length; ACE writes it here and renders the PARAMETERS clause from it.
             if ((lvExtra ?? CarriedLvExtra) is { } extra) Set(mq, values, "LvExtra", extra);
-            new RowInserter(channel, mq).Insert(values, updateIndexes: true);
+            new RowInserter(channel, mq, databaseCollation: null).Insert(values, updateIndexes: true);
         }
     }
 

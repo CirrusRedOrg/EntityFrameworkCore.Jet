@@ -34,10 +34,13 @@
 >
 > **ACE's own ceiling is 255, one below what the pointer allows** (measured): ACE fills a page to exactly
 > 255 rows and then starts another. It is not a space limit; a full page of single-`BYTE`-column rows still
-> has **2,297 of its 4,096 bytes free**. ACE also **removes the page from the table's free-pages map** on
-> reaching the cap, treating it exactly as it treats a full page — only a partial page stays in the map. So
-> a reader must not infer remaining room from free space, and must not infer it from free-map membership
-> either.
+> has **2,297 of its 4,096 bytes free**. ACE also **removes the page from the table's free-pages map** once
+> it holds 255 rows, treating it exactly as it treats a full page: not by the insert that brings it to 255,
+> after which the page stays in the map, but by the next insert, which finds it full and moves on to a new page
+> (verified, each state read after ACE's session closed: 255 single-row inserts leave the page in the map, and
+> the 256th, in the same session or a later one, clears it and sets the new page's bit; a 600-row
+> `INSERT … SELECT` leaves only its last page there). So a reader must not infer remaining room from free
+> space, and must not infer it from free-map membership either.
 >
 > **The row count really is two bytes, though nothing ACE writes proves it.** ACE never sets the high byte
 > at `0x0D` — its own counts never exceed 255 — so ACE-written files alone cannot distinguish a two-byte
@@ -114,7 +117,9 @@ hundreds of bytes against the pointer's four.
 > delete on a `.mdb` too.
 
 > **Reader guardrails.** LibRed requires an exact format-sized type-`0x0101` page before either a full
-> scan or the O(1) index-seek slot path. The declared slot directory must fit before the heap; every
+> scan or the O(1) index-seek slot path. The row count may not exceed `MaxRowsPerPage` (255) — stricter than
+> ACE, which reads a page of 256 and drops the slots past that (above) — and the declared slot directory must
+> fit before the heap; every
 > masked row offset must lie between the directory end and page end and must not increase relative to
 > the previous slot. Equal offsets remain valid because ALTER/relocation can deliberately leave a
 > zero-length deleted+overflow tombstone. Violations are reported as `InvalidDataException` before a
@@ -228,7 +233,9 @@ not set the commit slot: it keeps no user slot of its own (§2.2).
   offsets still mark where each value really ends. ACE leaves them in a record written over a longer default
   (verified):
   - an **INSERT** is written over the table's **all-defaults record** — every column's evaluated default, a
-    supplied column's included; a Text default cut to the column's width; a Memo or OLE default no part of it.
+    supplied column's included; a Text default cut to the column's width, a BigBinary one whole past it
+    (`V BIGBINARY(10) DEFAULT 'abcdefghij'` given `0x01` leaves 19 bytes, which a following 15-byte value takes
+    down to 4 — verified); a Memo or OLE default no part of it.
     The statement's values go in **in the order its column list names them** (table order with no list): a value
     shorter than the one it replaces leaves the difference as slack, and a longer one takes slack up before the
     record grows. `T(K, A TEXT DEFAULT 'aaaa', B TEXT DEFAULT 'bbbbbbbb', C TEXT)` given `('x','y','z')` keeps 18
@@ -311,14 +318,19 @@ not set the commit slot: it keeps no user slot of its own (§2.2).
     **bytes** for binary. A `WITH COMPRESSION` text value is counted in characters too, although it stores one
     byte per Latin-1 character — ACE refuses a sixth and an eighth character in a compressed `TEXT(5)`
     (verified), so a limit taken from the stored bytes would admit up to 8. `Memo`/`OLE` are exempt — their
-    inline form is a long-value descriptor whose size is unrelated to `length`.
+    inline form is a long-value descriptor whose size is unrelated to `length`. The bound holds a value the
+    statement **writes** — an `INSERT`'s supplied columns, every column an `UPDATE`'s `SET` names (`SET V = V`
+    included, though the value does not change), an `ALTER COLUMN`'s retyped one — and not one the row carries: a
+    `BIGBINARY` default stored past its width ([page-02c](page-02c-default-values.md)) survives an `UPDATE` of
+    another column and an `ALTER COLUMN` of another (verified).
 - **Booleans** carry **no data** — the value *is* the null-bitmap bit (set = true). Boolean
   columns are never null, and they occupy **no fixed-region bytes**: their descriptor's fixed
   offset is 0 and the fixed offsets of other columns skip over them. (Verified: a Boolean that
   follows several fixed columns is still `fixed@0`. A writer must therefore *not* advance the fixed offset for a Boolean column.) On **write**, the value
   reaches the encoder as a bool *or* a number (a `bit` column is commonly inserted as `1`/`-1`/`0`
-  or defaulted from `"0"`), so LibRed coerces it with Access truthiness — **any non-zero number (or
-  bool true) sets the bit**, `0`/false clears it (verified vs Access).
+  or defaulted from `"0"`), so LibRed coerces it as an SQL statement stores it: **the number rounded half to
+  even, not 0, sets the bit** ([data-types.md](data-types.md)). DAO's object model sets it for any non-zero number
+  without rounding, 0.4 and 0.5 included (verified, ACE 2010 and Microsoft 365).
 - Variable offsets are **always 2 bytes** in Jet 4 / ACE, at any row size. There is **no
   jump table** (that is a Jet 3 construct for its 1-byte offsets).
 

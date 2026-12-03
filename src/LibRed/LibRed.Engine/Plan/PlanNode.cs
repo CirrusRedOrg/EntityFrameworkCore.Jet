@@ -7,7 +7,7 @@ namespace LibRed.Engine.Plan;
 /// reordering, index selection) run as tree rewrites, and lets new SQL features add
 /// new node types without touching parsing or execution wiring.
 /// </summary>
-public abstract record PlanNode
+public abstract record PlanNode : LibRed.Sql.Ast.SqlNode
 {
     /// <summary>Input nodes feeding this operator (empty for leaves such as Scan).</summary>
     public virtual IReadOnlyList<PlanNode> Children => [];

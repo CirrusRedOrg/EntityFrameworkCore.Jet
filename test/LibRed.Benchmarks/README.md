@@ -106,7 +106,7 @@ want to keep beyond the summary row.
 ## Caveats
 
 - The in-process toolchain is used deliberately: BenchmarkDotNet's default toolchain builds a throwaway project
-  per benchmark and does not yet recognise this repo's preview `net11.0`. The cost is slightly weaker isolation
+  per benchmark and does not yet recognise this repo's `net11.0`. The cost is slightly weaker isolation
   between benchmarks.
 - `CatalogBenchmarks.OpenAndLoadCatalog` is a cold *decode*, not cold I/O — the OS file cache stays warm and no
   portable benchmark can change that.

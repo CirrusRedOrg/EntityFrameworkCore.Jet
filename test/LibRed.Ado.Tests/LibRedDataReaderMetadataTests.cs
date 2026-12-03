@@ -99,6 +99,38 @@ public class LibRedDataReaderMetadataTests
         }
     }
 
+    // A calculated column reports the type it was declared with — a Yes/No one a Boolean, as every value it returns is,
+    // and as ACE reports it (verified: its Columns rowset gives DATA_TYPE 11) — not the storage its descriptor holds.
+    [Fact]
+    public void A_calculated_column_reports_its_declared_type()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"libred-metadata-{Guid.NewGuid():N}.accdb");
+        File.Copy(Northwind, path);
+        try
+        {
+            using var connection = new LibRedConnection($"Data Source={path}");
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "CREATE TABLE T (Id LONG PRIMARY KEY, A TEXT(10), B YESNO AS ([A] Like \"h*\"), L LONG AS (Len([A])))";
+            command.ExecuteNonQuery();
+            command.CommandText = "INSERT INTO T (Id, A) VALUES (1, 'hello')";
+            command.ExecuteNonQuery();
+            command.CommandText = "SELECT B, L FROM T";
+
+            using var reader = command.ExecuteReader();
+            Assert.Equal(typeof(bool), reader.GetFieldType(0));
+            Assert.Equal(typeof(int), reader.GetFieldType(1));
+            Assert.True(reader.Read());
+            Assert.IsType<bool>(reader.GetValue(0));
+            Assert.True(reader.GetBoolean(0));
+            Assert.Equal(5, reader.GetInt32(1));
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
     [Fact]
     public void Empty_computed_projection_reports_known_expression_types()
     {
@@ -203,6 +235,76 @@ public class LibRedDataReaderMetadataTests
         DataRow computed = schema.Rows[3];
         Assert.True((bool)computed[SchemaTableColumn.IsExpression]);
         Assert.Equal(DBNull.Value, computed[SchemaTableColumn.BaseTableName]);
+    }
+
+    // DELIBERATE DIVERGENCE FROM ACE (owner's decision, 2026-12-02; src/LibRed/README.md): a reader's AllowDBNull is the
+    // column's declared nullability whatever the CommandBehavior - a stored column's own (Required, an AutoNumber, a
+    // Yes/No), a computed one's type's - and nullable wherever an outer join pads the column. ACE's reader calls every
+    // column nullable without KeyInfo, and with it only a single table's primary key not nullable.
+    [Theory]
+    [InlineData("SELECT F, FR, FD FROM YS", "F:R FR:R FD:R")]
+    [InlineData("SELECT F, FR, FD FROM VY", "F:R FR:R FD:R")]
+    [InlineData("SELECT * FROM YS", "ID:N F:R FR:R FD:R T:N TR:R C:R")]
+    [InlineData("SELECT * FROM VY", "ID:N F:R FR:R FD:R T:N TR:R")]
+    [InlineData("SELECT F, FR, NOT F AS NF, (ID = 1) AS E, IIF(F, 1, 0) AS I, T, TR FROM YS", "F:R FR:R NF:R E:R I:N T:N TR:R")]
+    [InlineData("SELECT ID, 1 AS K, 'x' AS S, (1 = 1) AS B, NULL AS Z, ID + 1 AS P, -ID AS NI, ID & '' AS Q, (ID = C) AS EC, C + 1 AS PC, IIF(ID = 1, 1, 0) AS I1 FROM YS",
+        "ID:N K:N S:N B:R Z:N P:N NI:N Q:N EC:R PC:N I1:N")]
+    [InlineData("SELECT ID, COUNT(*) AS N, MAX(ID) AS M FROM YS GROUP BY ID", "ID:N N:N M:N")]
+    [InlineData("SELECT DISTINCT ID FROM YS", "ID:N")]
+    [InlineData("SELECT A, B, U, V, A + B AS AB FROM K2", "A:N B:N U:R V:N AB:N")]
+    [InlineData("SELECT U, V FROM K3", "U:R V:N")]
+    [InlineData("SELECT YS.ID, L.ID FROM L INNER JOIN YS ON L.ID = YS.ID", "YS.ID:N L.ID:N")]
+    [InlineData("SELECT YS.ID, L.ID FROM L LEFT JOIN YS ON L.ID = YS.ID", "YS.ID:N L.ID:N")]
+    [InlineData("SELECT YS.C, L.ID FROM L LEFT JOIN YS ON L.ID = YS.ID", "C:N ID:N")]
+    [InlineData("SELECT YS.F, YS.TR, NOT YS.F AS NF FROM L LEFT JOIN YS ON L.ID = YS.ID", "F:N TR:N NF:N")]
+    [InlineData("SELECT D.ID FROM (SELECT ID FROM YS) AS D", "ID:N")]
+    [InlineData("SELECT o.OrderID, o.CustomerID AS Cust, c.CompanyName, o.Freight * 2 AS Doubled FROM Orders AS o INNER JOIN Customers AS c ON o.CustomerID = c.CustomerID",
+        "OrderID:R Cust:N CompanyName:R Doubled:N")]
+    [InlineData("SELECT (ID = 1) AS E FROM YS", "E:R")]
+    [InlineData("SELECT (ID = 1) AS E, ID FROM YS", "E:R ID:N")]
+    [InlineData("SELECT ID, (ID = 1) AS E FROM YS", "ID:N E:R")]
+    [InlineData("SELECT ID + 1 AS P FROM YS", "P:N")]
+    [InlineData("SELECT (ID = C) AS EC FROM YS", "EC:R")]
+    [InlineData("SELECT (C = ID) AS CE FROM YS", "CE:R")]
+    [InlineData("SELECT A + 1 AS A1 FROM K2", "A1:N")]
+    [InlineData("SELECT ID AS A1, ID AS A2 FROM YS", "A1:N A2:N")]
+    [InlineData("SELECT YS.ID FROM L INNER JOIN YS ON L.ID = YS.ID", "ID:N")]
+    [InlineData("SELECT ID FROM YS UNION SELECT ID FROM YS", "ID:N")]
+    [InlineData("SELECT ID FROM YS WHERE EXISTS (SELECT 1 FROM L WHERE L.ID = YS.ID)", "ID:N")]
+    [InlineData("SELECT Id, B, L, X FROM T", "Id:N B:R L:N X:N")]
+    public void A_readers_AllowDBNull_is_the_columns_declared_nullability(string sql, string expected)
+    {
+        string path = TemporaryDatabase.CopyPath(Northwind, "rdr-nullable-");
+        try
+        {
+            using var connection = new LibRedConnection($"Data Source={path}");
+            connection.Open();
+            foreach (string statement in (string[])
+                [
+                    "CREATE TABLE YS (ID LONG PRIMARY KEY, F YESNO, FR YESNO NOT NULL, FD YESNO DEFAULT True, T TEXT(10), TR TEXT(10) NOT NULL, C COUNTER)",
+                    "CREATE VIEW VY AS SELECT ID, F, FR, FD, T, TR FROM YS",
+                    "CREATE TABLE L (ID LONG PRIMARY KEY)",
+                    "CREATE TABLE K2 (A LONG, B LONG, U LONG NOT NULL, V LONG, CONSTRAINT PK_K2 PRIMARY KEY (A, B))",
+                    "CREATE TABLE K3 (U LONG NOT NULL, V LONG)",
+                    "CREATE TABLE T (Id LONG PRIMARY KEY, A LONG, B YESNO AS ([A] > 0), L LONG AS ([A]*2), X TEXT(20) AS (\"n\" & [A]))",
+                ])
+            {
+                using var create = connection.CreateCommand();
+                create.CommandText = statement;
+                create.ExecuteNonQuery();
+            }
+
+            foreach (CommandBehavior behavior in (CommandBehavior[])[CommandBehavior.Default, CommandBehavior.SchemaOnly,
+                CommandBehavior.KeyInfo, CommandBehavior.SchemaOnly | CommandBehavior.KeyInfo])
+            {
+                using var command = connection.CreateCommand();
+                command.CommandText = sql;
+                using DbDataReader reader = command.ExecuteReader(behavior);
+                Assert.Equal(expected, string.Join(" ", reader.GetSchemaTable()!.Rows.Cast<DataRow>()
+                    .Select(row => $"{row[SchemaTableColumn.ColumnName]}:{((bool)row[SchemaTableColumn.AllowDBNull] ? "N" : "R")}")));
+            }
+        }
+        finally { TemporaryDatabase.Delete(path); }
     }
 
     [Fact]

@@ -104,10 +104,10 @@ public class CreateViewTests
         finally { TemporaryDatabase.Delete(path); }
     }
 
-    // What is left that a view cannot be decomposed into: Access stores a UNION as segment rows rather than
-    // the one query shape these build, and a parenthesised body has no query specification to take apart.
+    // What is left that a view cannot be decomposed into: ACE refuses a UNION view in its words for it (verified, this
+    // statement), and a parenthesised body has no query specification to take apart.
     [Theory]
-    [InlineData("CREATE VIEW `V` AS SELECT `CustomerID` FROM `Customers` UNION SELECT `CustomerID` FROM `Customers`", "UNION")]
+    [InlineData("CREATE VIEW `V` AS SELECT `CustomerID` FROM `Customers` UNION SELECT `CustomerID` FROM `Customers`", "Unions not allowed in a subquery.")]
     [InlineData("CREATE VIEW `V` AS (SELECT `CustomerID` FROM `Customers`)", "parenthesised")]
     public void Non_simple_view_throws(string sql, string expected)
     {
@@ -209,6 +209,94 @@ public class CreateViewTests
                 Assert.NotEmpty(viaView);
                 Assert.True(viaView.Count < 830, $"HAVING filtered nothing: {viaView.Count} groups.");
             }
+        }
+        finally { TemporaryDatabase.Delete(path); }
+    }
+
+    // A column list names the view's columns in turn: each output column row takes its name as its alias, in place of
+    // any the select list gives, and a * is stored as the columns it stands for, qualified by their table. The rows are
+    // the ones ACE stores for the same statements (verified, reading ACE's MSysQueries rows back).
+    [Theory]
+    [InlineData("SELECT CustomerID, CompanyName FROM Customers", "A,B", "CustomerID AS A|CompanyName AS B")]
+    [InlineData("SELECT CustomerID AS X, CompanyName FROM Customers", "A,B", "CustomerID AS A|CompanyName AS B")]
+    [InlineData("SELECT * FROM Shippers", "A,B,C", "Shippers.ShipperID AS A|Shippers.CompanyName AS B|Shippers.Phone AS C")]
+    public void A_column_list_names_the_views_columns(string body, string names, string rows)
+    {
+        string path = Fresh();
+        try
+        {
+            using (var db = JetDatabase.Open(path, readOnly: false))
+                new QueryEngine(db).ExecuteNonQuery($"CREATE VIEW V ({names.Replace(",", ", ")}) AS {body}");
+
+            using (var db = JetDatabase.Open(path))
+            {
+                var e = new QueryEngine(db);
+                var stored = e.ExecuteQuery(
+                    "SELECT q.Expression, q.Name1 FROM MSysQueries AS q INNER JOIN MSysObjects AS o ON q.ObjectId = o.Id " +
+                    "WHERE o.Name = 'V' AND q.Attribute = 6").Rows.Select(r => $"{r[0]} AS {r[1]}");
+                Assert.Equal(rows, string.Join("|", stored));
+                Assert.Equal(names, string.Join(",", e.ExecuteQuery("SELECT TOP 1 * FROM V").ColumnNames));
+            }
+        }
+        finally { TemporaryDatabase.Delete(path); }
+    }
+
+    // A list naming more or fewer columns than the query returns is refused, a * counting as its table's columns, and
+    // no view is stored (verified vs ACE).
+    [Theory]
+    [InlineData("CREATE VIEW V (A) AS SELECT CustomerID, CompanyName FROM Customers")]
+    [InlineData("CREATE VIEW V (A, B, C) AS SELECT CustomerID, CompanyName FROM Customers")]
+    [InlineData("CREATE VIEW V (A) AS SELECT * FROM Shippers")]
+    public void A_column_list_of_the_wrong_length_is_refused(string sql)
+    {
+        string path = Fresh();
+        try
+        {
+            using var db = JetDatabase.Open(path, readOnly: false);
+            var ex = Assert.Throws<InvalidOperationException>(() => new QueryEngine(db).ExecuteNonQuery(sql));
+            Assert.Equal("The number of aliases specified shall be the same as the number of output columns.", ex.Message);
+            Assert.Null(db.Catalog.FindQuery("V"));
+        }
+        finally { TemporaryDatabase.Delete(path); }
+    }
+
+    // ACE resolves a view's sources when it creates it: one it cannot find — in the FROM, a join, a subquery, or
+    // through a view that reads it — refuses the CREATE, before a column list is counted (verified vs ACE).
+    [Theory]
+    [InlineData("CREATE VIEW V AS SELECT * FROM NoSuchTable", "NoSuchTable")]
+    [InlineData("CREATE VIEW V AS SELECT * FROM Customers INNER JOIN NoSuch ON Customers.CustomerID = NoSuch.X", "NoSuch")]
+    [InlineData("CREATE VIEW V AS SELECT * FROM Customers WHERE EXISTS (SELECT * FROM NoSuch)", "NoSuch")]
+    [InlineData("CREATE VIEW V AS SELECT * FROM Customers WHERE CustomerID IN (SELECT CustomerID FROM NoSuch)", "NoSuch")]
+    [InlineData("CREATE VIEW V (A) AS SELECT CustomerID, CompanyName FROM NoSuchTable", "NoSuchTable")]
+    [InlineData("CREATE VIEW V AS SELECT * FROM V", "V")]
+    public void A_view_over_a_missing_source_is_refused(string sql, string missing)
+    {
+        string path = Fresh();
+        try
+        {
+            using var db = JetDatabase.Open(path, readOnly: false);
+            var ex = Assert.Throws<LibRed.Sql.Binding.SqlBindException>(() => new QueryEngine(db).ExecuteNonQuery(sql));
+            Assert.Equal(LibRed.Sql.Binding.SqlBindException.InputNotFound(missing), ex.Message);
+            Assert.Null(db.Catalog.FindQuery("V"));
+        }
+        finally { TemporaryDatabase.Delete(path); }
+    }
+
+    // A view over a view that reads a dropped one is refused for the dropped one (verified vs ACE).
+    [Fact]
+    public void A_view_over_a_view_whose_source_is_gone_is_refused()
+    {
+        string path = Fresh();
+        try
+        {
+            using var db = JetDatabase.Open(path, readOnly: false);
+            var e = new QueryEngine(db);
+            e.ExecuteNonQuery("CREATE TABLE T (K LONG)");
+            e.ExecuteNonQuery("CREATE VIEW V1 AS SELECT * FROM T");
+            e.ExecuteNonQuery("CREATE VIEW V2 AS SELECT * FROM V1");
+            e.ExecuteNonQuery("DROP VIEW V1");
+            var ex = Assert.Throws<LibRed.Sql.Binding.SqlBindException>(() => e.ExecuteNonQuery("CREATE VIEW V3 AS SELECT * FROM V2"));
+            Assert.Equal(LibRed.Sql.Binding.SqlBindException.InputNotFound("V1"), ex.Message);
         }
         finally { TemporaryDatabase.Delete(path); }
     }

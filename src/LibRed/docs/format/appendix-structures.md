@@ -116,7 +116,7 @@ Variable section (`varOffsetTable`+`numVar`) omitted only when the table has nev
 | `0x07` | 2 | Variable-table index — on a **fixed** column the running count of preceding variable columns, dropped ones included (so the `0x2B` high-water for an added column), **NOT `0`**; on a variable column its own slot index, which follows the `0x2B` high-water ([page-02b §3.4](page-02b-columns.md)) |
 | `0x09` | 2 | Ordinal position (DAO `Field.OrdinalPosition`), ties allowed; the engine presents columns in descriptor order, which DAO keeps in step by moving the descriptor when it sets this. A second copy of the id `0x05` at creation on a **user** table, but **`0`** on the tables the engine writes for itself and the position from **`1`** on a `SELECT … INTO` make-table; unchanged by `DROP COLUMN` and by an `ALTER COLUMN` that burns a new id at `0x05`, ranked by `ADD COLUMN` ([page-02b §3.4](page-02b-columns.md)) |
 | `0x0B` | 1 | Precision (Decimal) — else collation LANGID low byte (`0x09` en-US). On a Complex column `0x0B`–`0x0E` are the Int32 ComplexID |
-| `0x0C` | 1 | Scale (Decimal) — else collation LANGID high byte (`0x04` en-US) |
+| `0x0C` | 1 | Scale (Decimal); fractional precision (Date/Time Extended — Access writes 7, ACE's SQL DDL 0) — else collation LANGID high byte (`0x04` en-US) |
 | `0x0D` | 1 | Collation sort id — the LCID's high word (`0x01` = an alternate sort order, e.g. Hungarian Technical) |
 | `0x0E` | 1 | Sort-order version (`0` legacy table, `1` Access-2010) |
 | `0x0F` | 1 | Flags: `0x01` fixed, `0x02` updatable, `0x04` auto-number, `0x10` system-catalog column, `0x20` security-identifier column, `0x40` auto-number GUID, `0x80` hyperlink |
@@ -165,7 +165,7 @@ descriptor.
 | `0x23` | 3 | Usage-map page |
 | `0x26` | 4 | B-tree root page |
 | `0x2A` | 4 | Unknown / reserved (zero); not read, zeroed on a TDEF rewrite |
-| `0x2E` | 2 | Flags: `0x01` unique (on a foreign key's child block: the relationship is one-to-one), `0x02` ignore-nulls, `0x08` required, `0x80` always-set, `0x0200` complex column (always `0x0289` on one) |
+| `0x2E` | 2 | Flags: `0x01` unique (on a foreign key's child block: the relationship is one-to-one), `0x02` ignore-nulls, `0x08` required, `0x80` always-set, `0x0200` the index a complex column is made with (always `0x0289`; a later index over the column does not carry it) |
 | `0x30` | 4 | Unknown / reserved (zero) — trailing bytes of the 52-byte block; not read, zeroed on a TDEF rewrite |
 
 ## Index-info block — 28 bytes, one per logical index → [page-02d](page-02d-constraints.md)
@@ -249,14 +249,14 @@ creates it) — set bit = freed, not reusable until close.
 | `0x06` | Single | | `0x11` | BigBinary (raw bytes, inline, up to 4000) |
 | `0x07` | Double | | `0x12` | Complex (multi-value/attachment) |
 | `0x08` | DateTime (double, 1899-12-30) | | `0x13` | Int64 / BIGINT (ACE 16 / 2016, variable) |
-| `0x09` | Binary | | `0x14` | DateTimeExtended / DATETIME2 (ACE 17 / 2019+, 42-byte ASCII) |
+| `0x09` | Binary | | `0x14` | DateTimeExtended / DATETIME2 (ACE 17 / 2019+, 42-byte ASCII, or an OLE DB `DBTIMESTAMP`) |
 
 ---
 
 ## Catalog tables → [system-catalog](system-catalog.md)
 
 - **MSysObjects** (TDEF named by page 0's `0x20`): `Id`, `Name`, `Type` (1 table, 2 database, 3 container, 5 query/view, 6 linked table, 8 relationship; negative for Access documents — see system-catalog §11 *Object kinds*), `Flags`, `ParentId` (the container; `Name` is unique within it), `Owner`, `DateCreate`/`DateUpdate`, `LvProp` (property blob).
-- **MSysACEs** (4 cols): `ObjectId`, `SID`, `ACM`, `FInheritable` — two rows per object.
+- **MSysACEs** (4 cols): `ObjectId`, `SID`, `ACM`, `FInheritable` — a row per account the object's container grants inheritably (two in a database ACE creates); a CHECK constraint's object has none.
 - **MSysQueries** (8 cols): `ObjectId`, `Attribute`, `Flag`, `Name1`, `Name2`, `Expression`, `Order`, `LvExtra`; PK `(ObjectId, Attribute, Order)`.
 - **MSysRelationships**: `szRelationship`, `szObject`, `szColumn`, `szReferencedObject`, `szReferencedColumn`, `icolumn`, `ccolumn`, `grbit` (`0x01` one-to-one, `0x02` don't-enforce, `0x100` cascade-update, `0x1000` cascade-delete, `0x2000` delete-set-null, `0x1000000`/`0x2000000` join type: all records from the parent / from the child). The cascades ACE applies come from the index-info blocks' `0x15`/`0x16`, not from these bits.
 - **LvProp blob:** `MR2\0` signature, then `[int len][short type][body]` blocks; type `0x80` = name pool; value-block type `0x00` = table, `0x01` = column, `0x02` = index (under the index's name); per-owner entries are `[short entryLen][byte flags][byte dataType][short nameIndex][short valueLen][value]`. The flag byte is a bit field — `0x01` is DAO's `DDL` bit (set on the engine's built-in properties and on `CreateProperty(…, DDL:=True)`), and `0x80` also occurs in Access-written files — preserved whole per entry. `dataType` is any `JetDataType` code on any owner (text as `0x0A` or `0x0C`), and `valueLen`, not the type, gives the value's size (a Boolean or Int16 can be 4 bytes). Values include `DefaultValue`, `Required`, and `CheckConstraints`.
@@ -295,7 +295,7 @@ table records how each ceiling is actually held, not merely that it exists.
 | Narrow field | Ceiling it imposes | How it is held |
 | --- | --- | --- |
 | Index leaf entry addresses a row as `page << 8 \| row` — 1 byte of slot | **255 rows per data page**: the pointer allows 256 but **ACE writes at most 255**, not for space (a filled page keeps ~2,297 of 4,096 bytes free) and it drops the page from the free-pages map on reaching it | **Enforced at ACE's 255.** `FindPageWithRoom` refuses a page at the format's `MaxRowsPerPage`, covering both the insert path and `WriteHiddenRow` (a relocation target is named by the same pointer). Overfilling costs more than indexed reads — ACE parses the full 16-bit count but caps at 256 slots, so it silently cannot see the rest of the page's rows |
-| Long-value descriptor names its row in 1 byte (`d[4]`) | **256 rows per LVAL page** | **Enforced** in `TryAppend`. Unreachable in practice — a payload ≤ 64 bytes inlines, and the free-map drop below `MinLvalValue` (256) plus its 2-byte slot (258 bytes free) caps a page at 104 rows even for the smallest thing that can arrive (a 33-character memo compressed to 35 bytes; compression is applied *after* the inline test, so the floor is below the 65 bytes the inline limit suggests) |
+| Long-value descriptor names its row in 1 byte (`d[4]`) | **256 rows per LVAL page** by the pointer; held to the same **255** as a data page | **Enforced** in `TryAppend`, at the format's `MaxRowsPerPage`. Unreachable in practice — a payload ≤ 64 bytes inlines, and the free-map drop below `MinLvalValue` (256) plus its 2-byte slot (258 bytes free) caps a page at 104 rows even for the smallest thing that can arrive (a 33-character memo compressed to 35 bytes; compression is applied *after* the inline test, so the floor is below the 65 bytes the inline limit suggests) |
 | Page numbers are 3 bytes in the TDEF usage-map pointer, the long-value descriptor (`d[5..7]`) and an LVAL chunk's next-pointer | **page < 2²⁴** (16,777,216) | **Safe with 32× headroom**, because `PageChannel.WritePage` enforces the 2 GiB file limit at 524,288 pages. The 24-bit fields are never the binding constraint |
 | Usage-map pointer names its record row in 1 byte | **256 records per usage-map page** | **Safe by a louder guard.** A record is 69 bytes, so `AppendEmptyUsageMapRow`'s space check admits 57 and refuses the 58th — 4.5× tighter than the byte — and it throws rather than truncating |
 | Reference usage map holds 17 bitmap-page slots | **~2.28 GB of page coverage** | **Enforced** — `NotSupportedException` on both the set-bit and inline→reference conversion paths. Just past the 2 GiB file limit, by design |

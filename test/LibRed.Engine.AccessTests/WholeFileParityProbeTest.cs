@@ -337,6 +337,343 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
         finally { TemporaryDatabase.Delete(attachment); }
     }
 
+    /// <summary>Writes to tables with a column's and a table's <c>ValidationRule</c>, which only DAO can set: rows the rules
+    /// pass and rows they refuse, by INSERT, INSERT … SELECT and UPDATE, with long values and AutoNumbers — a refused row
+    /// still uses up its id — over rows that broke a rule before it was set, then DELETE, with and without a WHERE.</summary>
+    [Fact]
+    public void Writes_against_validation_rules_leave_libred_and_ace_with_the_same_file() =>
+        AssertSameFile(CreateThroughDao(Ace12, database =>
+        {
+            foreach ((string name, string? fieldRule, string? tableRule) in new[]
+            {
+                ("Ruled", ">= 0", (string?)null), ("Tabled", null, "[V] >= 0 Or [W] Is Null"),
+            })
+            {
+                object table = Invoke(database, "CreateTableDef", name)!;
+                object fields = Get(table, "Fields");
+                object id = Invoke(table, "CreateField", "Id", DaoLong)!;
+                Set(id, "Attributes", 16);   // dbAutoIncrField
+                Invoke(fields, "Append", id);
+                object v = Invoke(table, "CreateField", "V", DaoLong)!;
+                if (fieldRule is not null) Set(v, "ValidationRule", fieldRule);
+                Invoke(fields, "Append", v);
+                Invoke(fields, "Append", Invoke(table, "CreateField", "W", DaoLong)!);
+                Invoke(fields, "Append", Invoke(table, "CreateField", "Body", DaoMemo)!);
+                if (tableRule is not null) Set(table, "ValidationRule", tableRule);
+                Invoke(Get(database, "TableDefs"), "Append", table);
+                object index = Invoke(table, "CreateIndex", "pk" + name)!;
+                Set(index, "Primary", true);
+                Invoke(Get(index, "Fields"), "Append", Invoke(index, "CreateField", "Id")!);
+                Invoke(Get(table, "Indexes"), "Append", index);
+                for (int i = 0; i < 6; i++)
+                    Invoke(database, "Execute", $"INSERT INTO {name} (V, W, Body) VALUES ({i}, {i}, String({i * 900 + 1}, 'a'))", 128);
+            }
+            // A rule set over a row that breaks it.
+            Invoke(database, "Execute", "CREATE TABLE Late (V LONG, W LONG, Body MEMO)", 128);
+            Invoke(database, "Execute", "INSERT INTO Late VALUES (-1, 1, String(2000, 'l'))", 128);
+            Invoke(database, "Execute", "INSERT INTO Late VALUES (1, 1, String(2000, 'm'))", 128);
+            object defs = Get(database, "TableDefs");
+            Invoke(defs, "Refresh");
+            Set(Item(Get(Item(defs, "Late"), "Fields"), "V"), "ValidationRule", ">= 0");
+        }),
+        [
+            "INSERT INTO Ruled (V, W, Body) VALUES (10, 10, String(3000, 'b'))",
+            "INSERT INTO Ruled (V, W, Body) VALUES (-1, 1, String(3000, 'c'))",
+            "INSERT INTO Tabled (V, W, Body) VALUES (-1, 1, String(3000, 'c'))",
+            "INSERT INTO Tabled (V, W, Body) VALUES (-1, NULL, String(3000, 'd'))",
+            "INSERT INTO Ruled (V, W, Body) SELECT V - 2, W, String(1500, 'e') FROM Ruled",
+            "INSERT INTO Ruled (V, W, Body) SELECT V + 20, W, String(1500, 'f') FROM Ruled WHERE V < 3",
+            "UPDATE Ruled SET V = -5, Body = String(3500, 'g') WHERE V = 2",
+            "UPDATE Ruled SET W = W + 1, Body = String(2500, 'h') WHERE V = 3",
+            "UPDATE Tabled SET W = 7 WHERE V = 4",
+            "UPDATE Tabled SET V = -9 WHERE V = 1",
+            "UPDATE Late SET W = 5",
+            "UPDATE Late SET V = V",
+            "UPDATE Late SET Body = String(3000, 'n') WHERE V = 1",
+            "DELETE FROM Ruled WHERE V = 4",
+            "INSERT INTO Ruled (V, W, Body) VALUES (30, 30, String(800, 'i'))",
+            "DELETE FROM Tabled",
+            "DELETE FROM Late",
+            "DELETE FROM Ruled",
+        ]);
+
+    /// <summary>A DELETE with no WHERE from a table whose shape decides whether it empties at once or row by row: the
+    /// parent of a relationship that is not enforced, a table another table's CHECK reads, and a table with a complex
+    /// column (through DAO, as Access deletes it). Each table's rows carry long values on several pages, so the two ways
+    /// leave different pages free.</summary>
+    [Theory]
+    [InlineData("unenforced")]
+    [InlineData("check-reads")]
+    [InlineData("complex")]
+    public void A_delete_without_where_leaves_libred_and_ace_with_the_same_file(string kind)
+    {
+        string? origin = CreateThroughDao(Ace12, database =>
+        {
+            void Execute(string sql) => Invoke(database, "Execute", sql, 128);
+            switch (kind)
+            {
+                case "unenforced":
+                    Execute("CREATE TABLE P (Id LONG CONSTRAINT pkP PRIMARY KEY, Body MEMO)");
+                    Execute("CREATE TABLE C (Id LONG, Pid LONG)");
+                    object relation = Invoke(database, "CreateRelation", "relPC", "P", "C", 2)!;   // dbRelationDontEnforce
+                    object field = Invoke(relation, "CreateField", "Id")!;
+                    Set(field, "ForeignName", "Pid");
+                    Invoke(Get(relation, "Fields"), "Append", field);
+                    Invoke(Get(database, "Relations"), "Append", relation);
+                    for (int i = 1; i <= 6; i++)
+                    {
+                        Execute($"INSERT INTO P VALUES ({i}, String({i * 700}, 'p'))");
+                        Execute($"INSERT INTO C VALUES ({i}, {i})");
+                    }
+                    break;
+                case "check-reads":
+                    Execute("CREATE TABLE Audit (Id LONG, Body MEMO)");
+                    Execute("CREATE TABLE Setting (Id LONG)");
+                    for (int i = 1; i <= 6; i++) Execute($"INSERT INTO Audit VALUES ({i}, String({i * 700}, 'a'))");
+                    break;
+                default:
+                    object owner = Invoke(database, "CreateTableDef", "Owner")!;
+                    object fields = Get(owner, "Fields");
+                    Invoke(fields, "Append", Invoke(owner, "CreateField", "Id", DaoLong)!);
+                    Invoke(fields, "Append", Invoke(owner, "CreateField", "Body", DaoMemo)!);
+                    Invoke(fields, "Append", Invoke(owner, "CreateField", "Numbers", DaoMultiValueLong)!);
+                    Invoke(Get(database, "TableDefs"), "Append", owner);
+                    object rows = Invoke(database, "OpenRecordset", "Owner")!;
+                    for (int id = 1; id <= 6; id++)
+                    {
+                        Invoke(rows, "AddNew");
+                        Set(Item(Get(rows, "Fields"), "Id"), "Value", id);
+                        Set(Item(Get(rows, "Fields"), "Body"), "Value", new string('o', id * 700));
+                        object child = Get(Item(Get(rows, "Fields"), "Numbers"), "Value");
+                        for (int v = 0; v < id; v++)
+                        {
+                            Invoke(child, "AddNew");
+                            Set(Item(Get(child, "Fields"), "Value"), "Value", id * 10 + v);
+                            Invoke(child, "Update");
+                        }
+                        Invoke(child, "Close");
+                        Invoke(rows, "Update");
+                    }
+                    Invoke(rows, "Close");
+                    break;
+            }
+        });
+        Assert.SkipWhen(origin is null, "DAO is not registered in this bitness.");
+        if (kind == "check-reads")
+            Assert.All(RunThroughAce(origin, ["ALTER TABLE Setting ADD CONSTRAINT ckSetting CHECK ((SELECT COUNT(*) FROM Audit) >= 0)",
+                "INSERT INTO Setting VALUES (1)"]), Assert.Null);
+        AssertSameFile(origin, [kind switch { "unenforced" => "DELETE FROM P", "check-reads" => "DELETE FROM Audit", _ => "DELETE FROM Owner" }],
+            dao: kind == "complex");
+    }
+
+    /// <summary>Which free-map page a single-page long value goes to: one of up to 256 bytes takes the map's first page,
+    /// a larger one only its last, and a fresh page when the last has no room though an earlier one has — over a map
+    /// whose last page is not the one written last, and over the pages a DELETE freed.</summary>
+    [Theory]
+    [InlineData(false, 100)]
+    [InlineData(false, 128)]
+    [InlineData(false, 129)]
+    [InlineData(false, 200)]
+    [InlineData(false, 300)]
+    [InlineData(false, 600)]
+    [InlineData(true, 128)]
+    [InlineData(true, 129)]
+    [InlineData(true, 300)]
+    [InlineData(true, 600)]
+    public void A_single_page_long_value_takes_the_page_ace_gives_it(bool delete, int chars)
+    {
+        string? origin = CreateThroughDao(Ace12, database =>
+        {
+            Invoke(database, "Execute", "CREATE TABLE R (Id COUNTER CONSTRAINT pkR PRIMARY KEY, V LONG, W LONG, Body MEMO)", 128);
+            foreach (int length in delete ? [1, 901, 1801, 2701, 3601, 4501] : new[] { 1801, 901, 150 })
+                Invoke(database, "Execute", $"INSERT INTO R (V, W, Body) VALUES ({length}, 0, String({length}, 'a'))", 128);
+        });
+        Assert.SkipWhen(origin is null, "DAO is not registered in this bitness.");
+        string insert = $"INSERT INTO R (V, W, Body) VALUES (99, 99, String({chars}, 'i'))";
+        AssertSameFile(origin, delete ? ["DELETE FROM R WHERE V = 3601", insert] : [insert, insert]);
+    }
+
+    /// <summary>Narrow rows fill a page to ACE's 255-row cap: the page stays in the free map while it holds 255, and
+    /// leaves it only when the next insert finds it full and moves on — in the same session, in a later one, and
+    /// within one INSERT … SELECT (measured, each state read after the session closed).</summary>
+    [Theory]
+    [InlineData(0, 254)]
+    [InlineData(0, 255)]
+    [InlineData(0, 256)]
+    [InlineData(255, 1)]
+    [InlineData(254, 2)]
+    [InlineData(0, -600)]
+    public void Narrow_rows_at_the_page_row_cap_leave_libred_and_ace_with_the_same_file(int before, int inserts)
+    {
+        string? origin = CreateThroughDao(Ace12, database =>
+        {
+            Invoke(database, "Execute", "CREATE TABLE N (B BYTE)", 128);
+            Invoke(database, "Execute", "CREATE TABLE Source (B BYTE)", 128);
+            for (int i = 0; i < -inserts; i++) Invoke(database, "Execute", $"INSERT INTO Source VALUES ({i % 200})", 128);
+            for (int i = 0; i < before; i++) Invoke(database, "Execute", $"INSERT INTO N VALUES ({i % 200})", 128);
+        });
+        AssertSameFile(origin, inserts > 0
+            ? [.. Enumerable.Range(0, inserts).Select(i => $"INSERT INTO N VALUES ({i % 200})")]
+            : ["INSERT INTO N (B) SELECT B FROM Source"]);
+    }
+
+    /// <summary>A table whose indexes carry properties of their own — set through DAO, in blocks under each index's
+    /// name — beside a column's, with the plain index named apart from its column.</summary>
+    private static string? IndexPropertiesOrigin() => CreateThroughDao(Ace12, database =>
+    {
+        dynamic db = database;
+        db.Execute("CREATE TABLE P (Id LONG CONSTRAINT pkP PRIMARY KEY)", 128);
+        db.Execute("CREATE TABLE T (Id LONG CONSTRAINT pkT PRIMARY KEY, Label TEXT(10), Other TEXT(10), Pid LONG CONSTRAINT fkT REFERENCES P (Id))", 128);
+        db.Execute("CREATE INDEX IX_Label ON T (Label)", 128);
+        db.Execute("CREATE INDEX IX_Other ON T (Other)", 128);
+        db.TableDefs.Refresh();
+        dynamic table = db.TableDefs["T"];
+        dynamic label = table.Fields["Label"];
+        label.Properties.Append(label.CreateProperty("Description", 10, "a column note"));
+        foreach ((string index, string note) in new[] { ("fkT", "fk note"), ("pkT", "pk note"), ("IX_Label", "an index note"), ("IX_Other", "other note") })
+        {
+            dynamic ix = table.Indexes[index];
+            ix.Properties.Append(ix.CreateProperty("Note", 10, note));
+        }
+    });
+
+    /// <summary>DROP INDEX and DROP CONSTRAINT on a key take the index's own property block out of the table's blob,
+    /// and a relationship's DROP CONSTRAINT leaves its index's block where it was (measured).</summary>
+    [Theory]
+    [InlineData("DROP INDEX IX_Label ON T")]
+    [InlineData("ALTER TABLE T DROP CONSTRAINT pkT")]
+    [InlineData("ALTER TABLE T DROP CONSTRAINT fkT")]
+    public void Dropping_an_index_with_properties_leaves_libred_and_ace_with_the_same_file(string statement) =>
+        AssertSameFile(IndexPropertiesOrigin(), [statement]);
+
+    /// <summary>Renaming an index — through DAO's <c>Index.Name</c>, as ACE has no SQL for it — re-owns its property
+    /// block under the new name; renaming a table — DAO's <c>TableDef.Name</c> — advances its DateUpdate, which the
+    /// whole-file comparison masks, so it is checked on its own (measured).</summary>
+    [Theory]
+    [InlineData("index")]
+    [InlineData("table")]
+    public void A_rename_leaves_libred_and_ace_with_the_same_file(string kind)
+    {
+        string? origin = IndexPropertiesOrigin();
+        Assert.SkipWhen(origin is null, "DAO is not registered in this bitness.");
+        string ace = TemporaryDatabase.CopyPath(origin, "wholefile-ace-");
+        string noise = TemporaryDatabase.CopyPath(origin, "wholefile-noise-");
+        string libred = TemporaryDatabase.CopyPath(origin, "wholefile-libred-");
+        try
+        {
+            DateTime before = DateUpdate(origin, "T");
+            Thread.Sleep(1100);   // DateUpdate counts whole seconds and less; a second apart shows it moved
+            dynamic db = Invoke(AceTestDatabase.CreateDaoEngine()!, "OpenDatabase", ace)!;
+            try
+            {
+                if (kind == "index") db.TableDefs["T"].Indexes["IX_Label"].Name = "IX_Renamed";
+                else db.TableDefs["T"].Name = "T2";
+            }
+            finally
+            {
+                db.Close();
+                AceTestDatabase.ReleaseAbandonedComObjects();
+            }
+            RunThroughAce(noise, [], dao: true);
+            Assert.All(RunThroughLibRed(libred, [kind == "index" ? "ALTER TABLE T RENAME INDEX IX_Label TO IX_Renamed" : "ALTER TABLE T RENAME TO T2"]),
+                Assert.Null);
+
+            string renamed = kind == "index" ? "T" : "T2";
+            Assert.True(DateUpdate(ace, renamed) > before, "ACE's rename did not advance DateUpdate.");
+            Assert.True(DateUpdate(libred, renamed) > before, "LibRed's rename did not advance DateUpdate.");
+            (string report, int pages) = Compare(origin, ace, noise, libred);
+            Assert.True(pages == 0, report);
+        }
+        finally
+        {
+            foreach (string path in new[] { origin, ace, noise, libred }) TemporaryDatabase.Delete(path);
+        }
+    }
+
+    /// <summary>The named object's <c>MSysObjects.DateUpdate</c>.</summary>
+    private static DateTime DateUpdate(string path, string name)
+    {
+        using var database = JetDatabase.Open(path, readOnly: true);
+        Table objects = database.OpenTable("MSysObjects");
+        int nameAt = objects.Definition.RequireColumn("Name").Index, updateAt = objects.Definition.RequireColumn("DateUpdate").Index;
+        return (DateTime)objects.Rows().Single(v => v[nameAt] as string == name)[updateAt]!;
+    }
+
+    /// <summary>A row refused after its long values are stored, then more rows in the same session: a failed statement
+    /// gives the pages its single-page values took back to the session's reservation, so the next value takes them
+    /// again, where a chained value's pages stay taken, and a ROLLBACK keeps both (measured).</summary>
+    [Theory]
+    [InlineData("INSERT INTO R VALUES (-1, 1, String(1500, 'c'), NULL)", "INSERT INTO R VALUES (5, 5, String(1500, 'd'), NULL)")]
+    [InlineData("INSERT INTO R VALUES (-1, 1, String(500, 'c'), NULL)", "INSERT INTO R VALUES (5, 5, String(1500, 'd'), NULL)")]
+    [InlineData("INSERT INTO R VALUES (-1, 1, String(1500, 'c'), NULL)", "INSERT INTO R VALUES (5, 5, String(3000, 'd'), NULL)")]
+    [InlineData("INSERT INTO R VALUES (-1, 1, String(3000, 'c'), NULL)", "INSERT INTO R VALUES (5, 5, String(1500, 'd'), NULL)")]
+    [InlineData("INSERT INTO R VALUES (-1, 1, String(1500, 'c'), String(1500, 'f'))", "INSERT INTO R VALUES (5, 5, String(1500, 'd'), NULL)",
+        "INSERT INTO R VALUES (6, 6, String(1500, 'e'), NULL)")]
+    [InlineData("INSERT INTO R VALUES (-1, 1, String(3000, 'c'), String(1500, 'f'))", "INSERT INTO R VALUES (5, 5, String(1500, 'd'), NULL)",
+        "INSERT INTO R VALUES (6, 6, String(1500, 'e'), NULL)")]
+    [InlineData("INSERT INTO R VALUES (-1, 1, String(1500, 'c'), NULL)", "INSERT INTO R VALUES (-2, 1, String(1500, 'g'), NULL)",
+        "INSERT INTO R VALUES (5, 5, String(1500, 'd'), NULL)", "INSERT INTO R VALUES (6, 6, String(1500, 'e'), NULL)")]
+    [InlineData("INSERT INTO R VALUES (-1, 1, String(1500, 'c'), NULL)", "INSERT INTO R VALUES (6, 6, NULL, NULL)",
+        "INSERT INTO R VALUES (5, 5, String(1500, 'd'), NULL)")]
+    [InlineData("INSERT INTO R VALUES (2, 2, 'y', NULL)", "INSERT INTO R VALUES (3, 3, 'y', NULL)", "INSERT INTO R VALUES (-9, 0, 'z', NULL)",
+        "INSERT INTO R (V, W, Body) SELECT IIf(V = -9, -1, V + 10), W, String(1500, 'c') FROM R ORDER BY V DESC",
+        "INSERT INTO R VALUES (5, 5, String(1500, 'd'), NULL)")]
+    [InlineData("BEGIN TRANSACTION", "INSERT INTO R VALUES (-1, 1, String(1500, 'c'), NULL)", "INSERT INTO R VALUES (5, 5, String(1500, 'd'), NULL)",
+        "COMMIT TRANSACTION", "INSERT INTO R VALUES (6, 6, String(1500, 'e'), NULL)")]
+    [InlineData("BEGIN TRANSACTION", "INSERT INTO R VALUES (4, 1, String(1500, 'c'), NULL)", "ROLLBACK TRANSACTION",
+        "INSERT INTO R VALUES (5, 5, String(1500, 'd'), NULL)")]
+    [InlineData("BEGIN TRANSACTION", "INSERT INTO R VALUES (4, 1, String(3000, 'c'), NULL)", "ROLLBACK TRANSACTION",
+        "INSERT INTO R VALUES (5, 5, String(1500, 'd'), NULL)")]
+    public void A_refused_rows_long_values_leave_libred_and_ace_with_the_same_file(params string[] statements)
+    {
+        string? origin = CreateThroughDao(Ace12);
+        Assert.SkipWhen(origin is null, "DAO is not registered in this bitness.");
+        Assert.All(RunThroughAce(origin, ["CREATE TABLE R (V LONG, W LONG, Body MEMO, Body2 MEMO, CONSTRAINT ck CHECK (V >= 0))",
+            "INSERT INTO R VALUES (1, 1, 'x', NULL)"]), Assert.Null);
+        AssertSameFile(origin, statements);
+    }
+
+    /// <summary>A calculated Memo whose result is a long value, recomputed by an UPDATE of its input: the old result's
+    /// pages, a chained one's and a packed page it empties, are freed where ACE frees them — and, beside it, a plain Memo
+    /// written the same values — then a row inserted after them.</summary>
+    [Theory]
+    [InlineData(8, true)]
+    // Open: the insert after the frees. ACE does not take the page the calculated result emptied (64) for the new row's
+    // long values and extends the file instead; LibRed takes it. With a plain Memo the two agree.
+    [InlineData(9, true, Explicit = true)]
+    [InlineData(8, false)]
+    [InlineData(9, false)]
+    public void A_recomputed_calculated_memo_frees_its_old_result_where_ACE_does(int count, bool calculatedColumn) =>
+        AssertSameFile(CreateThroughDao(Ace12, database =>
+        {
+            object calculated = Invoke(database, "CreateTableDef", "Calc")!;
+            object fields = Get(calculated, "Fields");
+            Invoke(fields, "Append", Invoke(calculated, "CreateField", "Id", DaoLong)!);
+            Invoke(fields, "Append", Invoke(calculated, "CreateField", "Txt", DaoMemo)!);
+            object field = Invoke(calculated, "CreateField", "Twice", DaoMemo)!;
+            if (calculatedColumn) Set(field, "Expression", "[Txt] & [Txt]");
+            Invoke(fields, "Append", field);
+            Invoke(Get(database, "TableDefs"), "Append", calculated);
+        }),
+        new (int Id, string Txt, string Twice, bool Insert)[]
+        {
+            (1, "String(3000, 'a')", "String(6000, 'a')", true),
+            (2, "String(400, 'b')", "String(800, 'b')", true),
+            (3, "String(500, 'c')", "String(1000, 'c')", true),
+            (4, "String(2500, 'd')", "String(5000, 'd')", true),
+            (1, "String(2800, 'e')", "String(5600, 'e')", false),
+            (2, "'short'", "'shortshort'", false),
+            (3, "'short'", "'shortshort'", false),
+            (4, "'short'", "'shortshort'", false),
+            (5, "String(2000, 'f')", "String(4000, 'f')", true),
+        }[..count].Select(s => (s.Insert, calculatedColumn) switch
+        {
+            (true, true) => $"INSERT INTO Calc (Id, Txt) VALUES ({s.Id}, {s.Txt})",
+            (true, false) => $"INSERT INTO Calc (Id, Txt, Twice) VALUES ({s.Id}, {s.Txt}, {s.Twice})",
+            (false, true) => $"UPDATE Calc SET Txt = {s.Txt} WHERE Id = {s.Id}",
+            (false, false) => $"UPDATE Calc SET Txt = {s.Txt}, Twice = {s.Twice} WHERE Id = {s.Id}",
+        }).ToArray(), dao: true);
+
     /// <summary>A file grown past the 32,000 pages ACE's inline global free map covers, so the map turns to bitmap
     /// pages and a second bitmap's range is reached, then rows deleted, updated, indexed and added again.</summary>
     [Theory]
@@ -737,12 +1074,15 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
                     output.WriteLine($"ACE placement: {PageGroupProbeTest.Runs(ace)}");
                     output.WriteLine($"LibRed placement: {PageGroupProbeTest.Runs(libred)}");
                 }
-                string outcome = aceError is not null || libredError is not null
+                // Both refusing is a match, as in the run above; the files must then be the same as well.
+                string outcome = aceError is null != libredError is null
                     ? $"ACE: {aceError ?? "ok"} | LibRed: {libredError ?? "ok"}"
                     : pages == 0 ? "identical" : $"{pages} page(s) differ";
                 if (outcome == "identical") same++;
                 outcomes[i] = outcome;
-                summary.AppendLine(CultureInfo.InvariantCulture, $"#{i + 1,-3} {outcome,-22} {Abbreviate(statements[i])}");
+                string refusals = aceError is not null && libredError is not null
+                    ? $" (both refused — ACE: {aceError} | LibRed: {libredError})" : "";
+                summary.AppendLine(CultureInfo.InvariantCulture, $"#{i + 1,-3} {outcome,-22} {Abbreviate(statements[i])}{refusals}");
                 if (pages > 0)
                     details.AppendLine(CultureInfo.InvariantCulture, $"==== #{i + 1} {statements[i]}").Append(report);
 
@@ -1377,6 +1717,35 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
             s.Add(row);
             s.Add(row);
         }
+
+        // A table only its own relationships reference, emptied with no WHERE: row 3 is a cascade child of row 1, so
+        // the rows go in the order read only if the relationships are not walked.
+        s.AddRange(
+        [
+            "CREATE TABLE SelfRef (Id LONG CONSTRAINT pkSelfRef PRIMARY KEY, P LONG, Q LONG, Body TEXT(200), "
+                + "CONSTRAINT fkSelfP FOREIGN KEY (P) REFERENCES SelfRef (Id), "
+                + "CONSTRAINT fkSelfQ FOREIGN KEY (Q) REFERENCES SelfRef (Id) ON DELETE CASCADE)",
+            "INSERT INTO SelfRef VALUES (1, NULL, NULL, String(200, 'a'))",
+            "INSERT INTO SelfRef VALUES (2, 1, NULL, String(150, 'b'))",
+            "INSERT INTO SelfRef VALUES (3, NULL, 1, String(100, 'c'))",
+            "INSERT INTO SelfRef VALUES (4, 3, 2, String(50, 'd'))",
+            "DELETE FROM SelfRef",
+            // The same with a CHECK, which makes ACE delete the rows one by one.
+            "CREATE TABLE SelfChecked (Id LONG CONSTRAINT pkSelfChecked PRIMARY KEY, P LONG, Q LONG, Body TEXT(200), "
+                + "CONSTRAINT fkSelfCheckedP FOREIGN KEY (P) REFERENCES SelfChecked (Id), "
+                + "CONSTRAINT fkSelfCheckedQ FOREIGN KEY (Q) REFERENCES SelfChecked (Id) ON DELETE CASCADE, "
+                + "CONSTRAINT ckSelfChecked CHECK (Id > 0))",
+            "INSERT INTO SelfChecked VALUES (1, NULL, NULL, String(200, 'a'))",
+            "INSERT INTO SelfChecked VALUES (2, 1, NULL, String(150, 'b'))",
+            "INSERT INTO SelfChecked VALUES (3, NULL, 1, String(100, 'c'))",
+            "INSERT INTO SelfChecked VALUES (4, 3, 2, String(50, 'd'))",
+            "DELETE FROM SelfChecked",
+            // A CHECK declared before the foreign keys.
+            "CREATE TABLE CheckFirst (Id LONG CONSTRAINT pkCheckFirst PRIMARY KEY, P LONG, "
+                + "CONSTRAINT ckCheckFirst CHECK (Id > 0), "
+                + "CONSTRAINT fkCheckFirstP FOREIGN KEY (P) REFERENCES CheckFirst (Id), "
+                + "CONSTRAINT fkCheckFirstO FOREIGN KEY (P) REFERENCES SelfRef (Id))",
+        ]);
 
         return [.. s];
     }

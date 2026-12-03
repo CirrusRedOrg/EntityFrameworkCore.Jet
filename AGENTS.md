@@ -7,7 +7,7 @@ It is kept in sync with `CLAUDE.md`; if you change guidance in one, check whethe
 
 EntityFrameworkCore.Jet is an EF Core provider for Microsoft Jet/ACE databases (Microsoft Access `.mdb`/`.accdb` files). The **Jet** provider runs **Windows only** and bridges EF Core to the Access database engine via either ODBC or OLE DB. Alongside it, **LibRed** (also in this repo, on `master`) is a from-scratch managed engine that reads/writes the file format directly and is **cross-platform** — see the LibRed section below.
 
-Current version: `11.0.0-beta.1` (`Version.props`) targeting EF Core 11 and `net11.0`; `global.json` pins the 11.0.100 SDK with `rollForward: latestFeature`. The test projects use **xunit v3**, except `EFCore.Jet.Data.Tests` and `EFCore.Jet.IntegrationTests`, which use MSTest.
+Current version: `11.0.0-rc.1` (`Version.props`) targeting EF Core 11 and `net11.0`; `global.json` pins the 11.0.100 SDK with `rollForward: latestFeature`. The test projects use **xunit v3**, except `EFCore.Jet.Data.Tests` and `EFCore.Jet.IntegrationTests`, which use MSTest.
 
 `LibRed.Core`, `LibRed.Sql`, `LibRed.Engine` and `LibRed.Ado` are the exception: they multi-target
 `$(LibRedTargetFrameworks)` = `net10.0;net11.0`, since none of them depends on an EF Core package. `LibRed.EFCore`
@@ -180,6 +180,8 @@ test/
   LibRed.Core.Fuzz/               SharpFuzz + libFuzzer harness over LibRed.Core: damaged databases
                                   and blob decoders, held to the sweep's leak contract. Not in CI;
                                   needs third-party tools. See its README.md       [cross-platform]
+  EfHeadToHead/                   Per-stage timings of the same LINQ queries through EFCore.Jet over ACE and
+                                  both LibRed modes. Not in EFCore.Jet.sln             [Windows + ACE]
   Shared/                         For the EF functional suites: ModuleInitializer.cs (locks culture to
                                   en-US) and TestUtilities/ (test orderers, crash detection, conditions)
 
@@ -190,8 +192,7 @@ tools/
 ```
 
 Sibling instruction files: `CLAUDE.md` (Claude Code) and `.github/copilot-instructions.md` mirror parts of this file —
-when you change guidance here, check whether they need the same edit. `LIBRED_AUDIT_REPORT.md` (2026-07-18) records
-a security/robustness audit of the LibRed production code and the fixes made from it.
+when you change guidance here, check whether they need the same edit.
 
 ## Architecture: Two-Layer Design
 
@@ -331,7 +332,8 @@ Jet 4 / ACE format, **split one file per page type** (plus cross-cutting topics)
 the `appendix-structures.md` bare field-layout reference. It is the source of truth — keep it
 updated as the format understanding grows. (`docs/jet-ace-file-format.md` is now just a redirect
 stub to that folder.) Alongside it: `docs/functions.md` catalogs the supported VBA/Access function surface,
-`docs/design/transactions.md` covers the deferred-write page overlay,
+`docs/design/transactions.md` covers the deferred-write page overlay, `docs/design/catalog-cache.md` what of the
+catalog is cached and what is read live, `docs/design/page-allocation.md` the page-allocation measurements,
 `docs/design/index-key-checksum.md` records how the index-key truncation checksum was pinned down (and why the
 rule it replaced looked verified for years), and `docs/verification-backlog.md` lists every claim the docs
 still call unverified, with how to settle each.
@@ -379,6 +381,27 @@ of one field that disagreed, a merged path that lost a check only one copy had, 
 a pointer, test helpers re-implementing Core and drifting from it. A genuinely new member is fine when nothing
 existing does the job; say what you checked. (Claude Code backs this with a `Stop` hook in
 `.claude/settings.json` that asks for the review while `src/` has uncommitted changes.)
+
+**A duplicate is removed, never noted.** When a change adds a method, local function, overload, wrapper, type,
+field, parameter, flag, constant or list of types, either the existing code that does that job is made to serve
+and the addition goes, or the concrete input for which the existing code and the addition give different results is
+stated, with file:line for both. "Accepted", "left for later", "pre-existing", "that is the pattern here", "not a
+pure wrapper" and "they answer different questions" are not reasons. A duplicate found in review is removed in the
+same turn or handed to an agent in the same turn; it is never carried forward as a list. A reviewer — an
+orchestrating session included — confirms a claimed difference by reading both sites, not from a report.
+
+**One copy of every function — a hard rule.** The VBA/Access and SQL functions live once, in Core's
+`LibRed.Core/Storage/Types/ExpressionFunctions.cs` (and its `.Format.cs` partial), an abstract
+`ExpressionFunctions<TExpression>` that both evaluators derive from: LibRed.Engine's `Execution/ExpressionEvaluator.cs`
+over the SQL AST, and `LibRed.Core/Storage/Calculated/CalculatedEvaluator.cs` over a calculated column's expression.
+The engine's behaviour is the authority, Null propagation included. Neither evaluator implements a function; a
+function change is made in `ExpressionFunctions` and nowhere else. `CLAUDE.md` lists what each evaluator may do.
+(Claude Code backs this with a `PostToolUse` hook on edits to either evaluator.)
+
+Two things are kept twice **deliberately**, by the owner's decision, and marked `DELIBERATE DUPLICATE` at both sites
+— a review does not flag them, but a change to one is made to the other: the **operator dispatch** (with the
+predicate for which operands count as written), and **number literal typing with the signed-number rule**. `CLAUDE.md`
+names the members.
 
 **Never change a test because a change makes it fail.** A failing test is evidence against the change, not a test
 to update. For every failing test, measure what ACE itself produces for that exact query, on that test's own schema

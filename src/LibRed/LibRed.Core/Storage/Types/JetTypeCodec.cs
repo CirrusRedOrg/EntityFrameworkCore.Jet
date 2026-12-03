@@ -97,8 +97,9 @@ public static class JetTypeCodec
     /// <summary>
     /// Decodes an ACE 17 DATETIME2 value: a fixed 42-byte ASCII string
     /// "&lt;day&gt;:&lt;time&gt;:&lt;precision&gt;" where <c>day</c> is the .NET day number and
-    /// <c>time</c> is the count of 100-ns ticks within the day. Both are zero-padded to 19
-    /// digits so that byte order equals chronological order.
+    /// <c>time</c> counts units of 10^-<c>precision</c> seconds within the day — 100-ns ticks at precision 7, whole
+    /// seconds at 0. Both are zero-padded to 19 digits (verified vs ACE: <c>…0737790:0000000000000011045:0</c> is
+    /// 03:04:05 to its <c>Hour</c>, <c>Minute</c> and <c>Second</c>).
     /// </summary>
     /// <remarks>The 42-byte width is checked by the caller; the CONTENT is checked here. Every field comes off
     /// the row, so a damaged value must report as corruption like every other type, not escape as whatever
@@ -106,6 +107,9 @@ public static class JetTypeCodec
     /// and a plausible day number overflowed the tick multiply or the DateTime constructor.</remarks>
     private static DateTime DecodeExtendedDateTime(ReadOnlySpan<byte> value)
     {
+        if (value[TimestampSize..].IndexOfAnyExcept((byte)0) < 0)
+            return DecodeOleDbTimestamp(value);
+
         Span<char> chars = stackalloc char[value.Length];
         int n = Encoding.ASCII.GetChars(value, chars);
         ReadOnlySpan<char> s = chars[..n];
@@ -117,16 +121,54 @@ public static class JetTypeCodec
                 $"A Date/Time Extended value must be \"<day>:<time>:<precision>\"; found \"{s}\".");
 
         if (!long.TryParse(s[..c1], out long day) ||
-            !long.TryParse(s.Slice(c1 + 1, c2 - c1 - 1), out long time))
+            !long.TryParse(s.Slice(c1 + 1, c2 - c1 - 1), out long time) ||
+            !int.TryParse(s[(c2 + 1)..].TrimEnd('\0'), out int precision))
             throw new InvalidDataException($"A Date/Time Extended value has non-numeric fields: \"{s}\".");
 
-        if (day < 0 || day > DateTime.MaxValue.Ticks / TimeSpan.TicksPerDay ||
-            time < 0 || time >= TimeSpan.TicksPerDay)
-            throw new InvalidDataException(
-                $"A Date/Time Extended value is out of range (day {day}, time {time}).");
+        // Ticks per unit of the time field: 1 at precision 7, 10^7 at 0.
+        if (precision is < 0 or > ExtendedDateTimePrecision)
+            throw new InvalidDataException($"A Date/Time Extended value has precision {precision}; at most 7 is stored.");
+        long scale = 1;
+        for (int i = precision; i < ExtendedDateTimePrecision; i++) scale *= 10;
 
-        return new DateTime(day * TimeSpan.TicksPerDay + time);
+        if (day < 0 || day > DateTime.MaxValue.Ticks / TimeSpan.TicksPerDay ||
+            time < 0 || time >= TimeSpan.TicksPerDay / scale)
+            throw new InvalidDataException(
+                $"A Date/Time Extended value is out of range (day {day}, time {time}, precision {precision}).");
+
+        return new DateTime(day * TimeSpan.TicksPerDay + time * scale);
     }
+
+    /// <summary>The most fractional digits a DATETIME2's time field carries: 100-ns ticks.</summary>
+    internal const byte ExtendedDateTimePrecision = 7;
+
+    /// <summary>
+    /// The other form a DATETIME2 holds: OLE DB's 16-byte <c>DBTIMESTAMP</c> — year, month, day, hour, minute and second
+    /// as little-endian uint16, then the fraction in nanoseconds as a uint32 — zero-padded to the 42 bytes. ACE's OLE DB
+    /// provider stores it on an ADO Recordset's AddNew or Update instead of the text form (verified: 2021-03-04 05:06:07
+    /// stores <c>E5070300 04000500 06000700 00000000</c> and 26 zeros). ACE itself evaluates nothing over such a value;
+    /// LibRed reads the date it holds.
+    /// The text form always has a colon at offset 19, which these zeros rule out.
+    /// </summary>
+    private static DateTime DecodeOleDbTimestamp(ReadOnlySpan<byte> value)
+    {
+        Span<int> part = stackalloc int[6]; // year, month, day, hour, minute, second
+        for (int i = 0; i < part.Length; i++) part[i] = BinaryPrimitives.ReadUInt16LittleEndian(value[(i * 2)..]);
+        uint fraction = BinaryPrimitives.ReadUInt32LittleEndian(value[12..]);
+        try
+        {
+            if (fraction >= 1_000_000_000) throw new ArgumentOutOfRangeException(nameof(value));
+            return new DateTime(part[0], part[1], part[2], part[3], part[4], part[5]).AddTicks(fraction / 100);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            throw new InvalidDataException(
+                $"A Date/Time Extended value in the OLE DB timestamp form is not a date: {Convert.ToHexString(value[..TimestampSize])}.");
+        }
+    }
+
+    /// <summary>The width of an OLE DB <c>DBTIMESTAMP</c>.</summary>
+    private const int TimestampSize = 16;
 
     /// <summary>
     /// Encodes an ACE 17 DATETIME2 value — the inverse of <see cref="DecodeExtendedDateTime"/>. The 42 bytes are
@@ -152,7 +194,7 @@ public static class JetTypeCodec
 
         string text = string.Create(
             System.Globalization.CultureInfo.InvariantCulture,
-            $"{day:D19}:{time:D19}:7");
+            $"{day:D19}:{time:D19}:{ExtendedDateTimePrecision}");
 
         byte[] bytes = new byte[ExtendedDateTimeLength];
         Encoding.ASCII.GetBytes(text, bytes);   // the 42nd byte stays 0x00
@@ -282,10 +324,50 @@ public static class JetTypeCodec
         return new decimal((int)(uint)magnitude, (int)(uint)(magnitude >> 32), 0, raw < 0, scale);
     }
 
-    /// <summary>A value as a CURRENCY stores it — the inverse of <see cref="CurrencyFromScaled"/>: the decimal
-    /// (through <see cref="JetDecimalConverter"/>, never the runtime's conversion) × 10,000, rounded.</summary>
-    internal static long CurrencyToScaled(object value, IFormatProvider c) =>
-        (long)decimal.Round(JetDecimalConverter.ToDecimal(value, c) * CurrencyFactor);
+    /// <summary>A value as a CURRENCY stores it — the inverse of <see cref="CurrencyFromScaled"/>: a Double or Single as
+    /// <see cref="CurrencyToScaled(double)"/> makes it, anything else the decimal (through <see cref="JetDecimalConverter"/>,
+    /// never the runtime's conversion) to four places, half to even. Past a Currency is an overflow.</summary>
+    internal static long CurrencyToScaled(object value, IFormatProvider c)
+    {
+        if (value is double or float) return CurrencyToScaled(System.Convert.ToDouble(value, c));
+        decimal number = decimal.Round(JetDecimalConverter.ToDecimal(value, c), CurrencyScale, MidpointRounding.ToEven);
+        return Math.Abs(number) <= 922337203685477.5807m || number == -922337203685477.5808m
+            ? (long)(number * CurrencyFactor)
+            : throw new OverflowException($"Overflow: {number} is outside the range of a Currency.");
+    }
+
+    /// <summary>A Double (or a Single, widened, which is exact) as a Currency stores it: its exact binary value × 10,000,
+    /// rounded half to even — not first cut to its 15 (or 7) significant digits as a Decimal conversion is (measured,
+    /// CCur and a stored Currency alike: 0.00005 is 0.0001, 2.00005 is 2.0000, the Single 2.00005 is 2.0001, the tie
+    /// 0.03125 is 0.0312 and 0.09375 is 0.0938). Past a Currency is an overflow.</summary>
+    private static long CurrencyToScaled(double value)
+    {
+        if (!double.IsFinite(value)) throw new OverflowException($"Overflow: {value} is outside the range of a Currency.");
+        ulong bits = BitConverter.DoubleToUInt64Bits(value);
+        int field = (int)((bits >> 52) & 0x7FF);
+        ulong mantissa = bits & 0xF_FFFF_FFFF_FFFFUL;
+        if (field == 0 && mantissa == 0) return 0;
+        if (field != 0) mantissa |= 1UL << 52;
+        int exponent = (field == 0 ? 1 : field) - 1075; // value = mantissa × 2^exponent, exactly
+
+        // A whole binary exponent means at least 2^52, past a Currency's 2^63 units / 10,000.
+        if (exponent >= 0) throw new OverflowException($"Overflow: {value} is outside the range of a Currency.");
+
+        // The value × 10,000, which fits 67 bits before the binary exponent applies.
+        UInt128 scaled = (UInt128)mantissa * 10000;
+        if (-exponent >= 128)
+            scaled = 0; // under 2^67 × 2^-128, about 2^-61 of a unit: nowhere near half of one
+        else
+        {
+            int shift = -exponent;
+            UInt128 whole = scaled >> shift, rest = scaled - (whole << shift), half = (UInt128)1 << (shift - 1);
+            scaled = rest > half || (rest == half && (whole & 1) == 1) ? whole + 1 : whole;
+        }
+        // A CY is an int64: up to 2^63 - 1 units, and 2^63 below zero.
+        if (scaled > (value < 0 ? (UInt128)long.MaxValue + 1 : long.MaxValue))
+            throw new OverflowException($"Overflow: {value} is outside the range of a Currency.");
+        return value < 0 ? (long)(0 - (Int128)scaled) : (long)scaled;
+    }
 
     /// <summary>A CURRENCY's fixed decimal places — OLE Automation's <c>CY</c>, an int64 scaled by 10,000.</summary>
     private const byte CurrencyScale = 4;
@@ -395,13 +477,6 @@ public static class JetTypeCodec
     internal static object ToStoredValue(ColumnDef column, JetDataType type, object value)
     {
         var c = System.Globalization.CultureInfo.InvariantCulture;
-
-        // Jet represents a boolean as -1 (true) / 0 (false). EF maps a CLR bool onto a numeric
-        // (smallint) column, so a bool value here targets a numeric column — normalise it to the Jet
-        // form so what we write matches Access (which also stores -1). (A real Boolean/YESNO column is
-        // carried in the null bitmap and never reaches this method.)
-        if (value is bool boolean)
-            value = (short)(boolean ? -1 : 0);
         value = NumberFromText(type, value);
 
         return type switch
@@ -415,39 +490,91 @@ public static class JetTypeCodec
             JetDataType.DateTime => ToOaDate(column, value, c),
             JetDataType.DateTimeExtended => Convert.ToDateTime(value, c),
             JetDataType.Currency => CurrencyToScaled(value, c),
-            // Coerced, not cast: every other type here accepts what the caller has, and SchemaEditor.ConvertValue
-            // parses a string GUID on the ALTER path. A hard cast turned a string reaching a GUID column into an
-            // InvalidCastException with no column named.
-            JetDataType.Guid => value switch
+            // Coerced, not cast: a hard cast turned a string reaching a GUID column into an InvalidCastException
+            // with no column named.
+            JetDataType.Guid => AsGuid(value) switch
             {
                 Guid g => g,
-                byte[] b when b.Length == 16 => new Guid(b),
-                string s when TryParseGuid(s, out Guid parsed) => parsed,
-                _ => throw new NotSupportedException(
-                    $"Cannot store {value.GetType().Name} in GUID column '{column.Name}'."),
+                // Bytes that are not a GUID's sixteen are refused as too small for the column, not as a mismatch.
+                byte[] bytes => throw new InvalidOperationException(
+                    $"The field '{column.Name}' is too small to accept the amount of data you attempted to add: "
+                    + $"{bytes.Length} bytes into a GUID, which holds 16."),
+                _ => throw CannotStore(column, type, value),
             },
             JetDataType.Text or JetDataType.Memo => VbaText.Of(value),
             // A fixed-length (BINARY) column is zero-padded to its width, as ACE stores it and keys it (verified:
             // ACE refuses 0x01020000 into a UNIQUE BINARY(4) holding 0x0102).
-            JetDataType.Binary or JetDataType.BigBinary => AsBinary(column, value) is var bytes
+            JetDataType.Binary or JetDataType.BigBinary => (AsBinary(value, currency: false) ?? throw CannotStore(column, type, value)) is var bytes
                 && column.IsFixedLength && bytes.Length < column.Length
                     ? [.. bytes, .. new byte[column.Length - bytes.Length]]
                     : bytes,
-            JetDataType.Ole => AsBinary(column, value),
+            JetDataType.Ole => AsBinary(value, currency: false) ?? throw CannotStore(column, type, value),
             JetDataType.FixedPoint => JetDecimalConverter.ToDecimal(value, c),
             _ => value,
         };
     }
 
+    /// <summary>A value a GUID or binary column has no form for (<see cref="AsGuid"/> or <see cref="AsBinary"/> gave
+    /// null), refused where a value is stored: it names the column rather than hard-casting, as a cast raised an
+    /// <see cref="InvalidCastException"/> that names nothing.</summary>
+    internal static NotSupportedException CannotStore(ColumnDef column, JetDataType type, object value) => new(type == JetDataType.Guid
+        ? $"Cannot store {value.GetType().Name} in GUID column '{column.Name}'."
+        : $"Cannot store {value.GetType().Name} in {column.Type} column '{column.Name}': a binary column "
+            + "takes a byte array, a string (stored as its UTF-16LE bytes), or a number (stored as its own bytes).");
+
+    /// <summary>The same refusal where a statement's value or an ALTER COLUMN's conversion meets it: ACE's type
+    /// mismatch, an <see cref="InvalidCastException"/> — the type the conversions' callers catch
+    /// (<c>SchemaEditor.ConvertValue</c>).</summary>
+    internal static InvalidCastException TypeMismatch(JetDataType type, string held) =>
+        new($"Type mismatch: a {(type == JetDataType.Guid ? "GUID" : "binary")} column cannot hold a {held}.");
+
+    /// <summary>A Currency a statement binds to a <paramref name="type"/> column, before <see cref="NumberFromText"/>:
+    /// a Currency and a Decimal are both <see cref="decimal"/>, and only the statement knows which. A Currency is its
+    /// eight-byte scaled integer for a binary column and a type mismatch for a GUID column (verified vs ACE, on INSERT,
+    /// INSERT … SELECT, UPDATE, a DEFAULT and ALTER COLUMN: <c>CCur(1)</c> stores <c>10 27 00 00 00 00 00 00</c>, a
+    /// DEFAULT being refused when it is declared); any other column takes it as the number it is. A value that is not a
+    /// <see cref="decimal"/> the statement types as a Currency (<paramref name="currency"/>) is returned as it is.</summary>
+    [return: System.Diagnostics.CodeAnalysis.NotNullIfNotNull(nameof(value))]
+    internal static object? CurrencyAsStored(JetDataType type, object? value, bool currency) =>
+        !currency || value is not decimal number ? value : type switch
+        {
+            JetDataType.Guid => throw TypeMismatch(type, "Currency"),
+            JetDataType.Binary or JetDataType.BigBinary or JetDataType.Ole => AsBinary(number, currency: true)!,
+            _ => number,
+        };
+
+    /// <summary>The low byte of a whole number, as a Byte column takes one written past its range (verified vs ACE:
+    /// 256 stores 0, -1 and True 255, 300 44).</summary>
+    internal static byte LowByte(object number) =>
+        unchecked((byte)Convert.ToInt64(number, System.Globalization.CultureInfo.InvariantCulture));
+
     /// <summary>
-    /// A value bound for a number column, with text read as VBA reads it as a number (<see cref="VbaText.TextAsNumber"/>;
-    /// verified vs ACE, on INSERT and ALTER COLUMN alike: '$5', '(5)', '5-', '1,000', '&amp;H10' and '1d2' store as
-    /// numbers, in the regional separators and currency symbol) — exactly, for a Currency or Decimal column, where a
-    /// Decimal holds it — and a date as its OLE Automation serial (verified vs ACE: <c>Time()</c> at 20:58 into a
-    /// LONG stores 1, into a DOUBLE its day fraction). Anything else is returned as it is.
+    /// The value a statement binds to a <paramref name="type"/> column, before the column's own conversion
+    /// (<see cref="ToStoredValue"/>). A Currency the statement knows to be one is taken first by
+    /// <see cref="CurrencyAsStored"/>.
     /// </summary>
+    /// <remarks>
+    /// <list type="bullet">
+    /// <item>A Boolean is the Int16 -1 or 0 (VARIANT_BOOL) for any column, and from there exactly that number (verified
+    /// vs ACE: True stores what <c>CInt(True)</c> stores — 255 in a BYTE, -1 in a number, "-1" in text, 1899-12-29 in a
+    /// date). A Yes/No column's own value lives in the null bitmap and is read by
+    /// <see cref="LibRed.Storage.RowCodec.IsTruthy"/> before it gets here.</item>
+    /// <item>A <see cref="VbaByte"/> is the Integer it is to ACE (verified vs ACE: <c>CByte(1)</c> stores <c>01 00</c> in a
+    /// binary column and a GUID column refuses it).</item>
+    /// <item>For a number column, text is the number VBA reads (<see cref="VbaText.TextAsNumber"/>; verified vs ACE, on
+    /// INSERT and ALTER COLUMN alike: '$5', '(5)', '5-', '1,000', '&amp;H10' and '1d2' store as numbers, in the regional
+    /// separators and currency symbol) — exactly, for a Currency, Decimal or Large Number column, where a Decimal holds it
+    /// (verified vs ACE: '9223372036854775807' stores whole into a BIGINT, '9007199254740993' unrounded) — and a
+    /// date its OLE Automation serial (verified vs ACE: <c>Time()</c> at 20:58 into a LONG stores 1, into a DOUBLE its
+    /// day fraction).</item>
+    /// </list>
+    /// Anything else is returned as it is.
+    /// </remarks>
     internal static object NumberFromText(JetDataType type, object value)
     {
+        value = VbaBoolean.Plain(value)!;
+        if (value is bool boolean)
+            value = (short)(boolean ? -1 : 0);
         if (type is not (JetDataType.Byte or JetDataType.Int16 or JetDataType.Int32 or JetDataType.Int64
                 or JetDataType.Single or JetDataType.Double or JetDataType.Currency or JetDataType.FixedPoint))
             return value;
@@ -456,7 +583,7 @@ public static class JetTypeCodec
         if (value is not (string or char))
             return value;
         string text = value.ToString()!;
-        return type is JetDataType.Currency or JetDataType.FixedPoint && VbaText.TextAsDecimal(text) is decimal exact
+        return type is JetDataType.Currency or JetDataType.FixedPoint or JetDataType.Int64 && VbaText.TextAsDecimal(text) is decimal exact
             ? exact
             : VbaText.TextAsNumber(text);
     }
@@ -522,8 +649,8 @@ public static class JetTypeCodec
         return [.. bytes];
     }
 
-    /// <summary>Encodes text. A fixed-length (CHAR/NCHAR) column is **space-padded** (or truncated) to its byte
-    /// length — matching ACE, which stores and returns fixed text space-padded to the full width; a variable
+    /// <summary>Encodes text. A fixed-length (CHAR/NCHAR) column is **space-padded** to its byte length — matching
+    /// ACE, which stores and returns fixed text space-padded to the full width — and refuses a value past it; a variable
     /// column (TEXT/VARCHAR) is its exact UTF-16 bytes, or the compressed form when the column allows it and
     /// ACE would use it (see <see cref="TryCompressText"/>).</summary>
     private static byte[] EncodeText(ColumnDef column, string value)
@@ -535,7 +662,7 @@ public static class JetTypeCodec
         EnsureFitsFixedWidth(column, text.Length, value.Length);
         var padded = new byte[column.Length];
         for (int i = 0; i < column.Length; i += 2) padded[i] = 0x20; // UTF-16LE space (0x20 0x00)
-        Array.Copy(text, padded, Math.Min(text.Length, column.Length));
+        text.CopyTo(padded, 0);
         return padded;
     }
 
@@ -578,7 +705,8 @@ public static class JetTypeCodec
     }
 
     /// <summary>
-    /// The bytes to store for a binary (BINARY/VARBINARY) or OLE column.
+    /// A value's own bytes as a binary (BINARY/VARBINARY) or OLE column holds them, a decimal marked
+    /// <paramref name="currency"/> as its 8-byte scaled Currency integer; null for a value with no binary form.
     /// </summary>
     /// <remarks>
     /// A <b>string</b> written to a binary column stores its UTF-16LE bytes, exactly as text does — verified
@@ -590,16 +718,51 @@ public static class JetTypeCodec
     /// literal: Access has no digitless <c>0x</c> (it rejects it), which is why
     /// <c>JetByteArrayTypeMapping</c> emits <c>''</c> for an empty array.
     /// </remarks>
-    /// <remarks>The fallback names the column rather than hard-casting: a cast raised
-    /// <see cref="InvalidCastException"/>, which names nothing and is indistinguishable from a bug in the
-    /// writer. Same fix as the GUID case above.</remarks>
-    private static byte[] AsBinary(ColumnDef column, object value) => value switch
+    /// <remarks>A <b>number</b> stores its own little-endian bytes (verified vs ACE, on INSERT, UPDATE, a DEFAULT
+    /// and ALTER COLUMN alike): an Int16 two — a Boolean is the Int16 -1 or 0, so True stores <c>FFFF</c> — an
+    /// Int32 and a Byte four, a Single four, a Double and a date (its serial) eight. A Decimal and a Large Number
+    /// (Int64) store the bytes of their text, as a string does, and a GUID its sixteen bytes (verified vs ACE, on
+    /// INSERT, INSERT … SELECT, UPDATE and ALTER COLUMN, and in a UNION beside a binary column: a BIGINT 1 is
+    /// <c>31 00</c>, the GUID {00000001-0002-0003-0004-000000000005} <c>01 00 00 00 02 00 03 00 00 04 00 00 00 00 00 05</c>).</remarks>
+    internal static byte[]? AsBinary(object value, bool currency) => value switch
     {
         byte[] bytes => bytes,
         string text => Encoding.Unicode.GetBytes(text),
-        _ => throw new NotSupportedException(
-            $"Cannot store {value.GetType().Name} in {column.Type} column '{column.Name}': a binary column "
-            + "takes a byte array, or a string (stored as its UTF-16LE bytes)."),
+        bool or VbaByte => AsBinary(NumberFromText(JetDataType.Binary, value), currency: false),
+        short number => BitConverter.GetBytes(number),
+        int number => BitConverter.GetBytes(number),
+        byte number => BitConverter.GetBytes((int)number),
+        float number => BitConverter.GetBytes(number),
+        double number => BitConverter.GetBytes(number),
+        DateTime date => BitConverter.GetBytes(date.ToOADate()),
+        Guid guid => guid.ToByteArray(),
+        decimal number when currency =>
+            BitConverter.GetBytes(CurrencyToScaled(number, System.Globalization.CultureInfo.InvariantCulture)),
+        decimal or long => Encoding.Unicode.GetBytes(VbaText.Of(value)),
+        _ => null,
+    };
+
+    /// <summary>
+    /// A value as a GUID column holds it: a GUID itself, a Long or a Byte the GUID's first four bytes, text that reads
+    /// as a GUID that GUID and other text the zero GUID, and a Decimal, a Large Number (Int64) or binary its bytes as
+    /// <see cref="AsBinary"/> gives them, which are the GUID when there are sixteen. Bytes that are not sixteen long
+    /// are returned as they are, for the write to refuse as too small for the column; null for a value the column
+    /// refuses as a type mismatch: an Int16 (so a Boolean), a Single, a Double, a date.
+    /// </summary>
+    /// <remarks>Verified vs ACE, on INSERT, INSERT … SELECT, UPDATE and ALTER COLUMN: 1 stores
+    /// {00000001-0000-…}, -1 {FFFFFFFF-0000-…}; the Decimal 1.234567, whose text is sixteen bytes, stores
+    /// {002E0031-0032-0033-3400-350036003700}; 1.5 and a BIGINT 1 are refused as too small; a <c>BINARY(16)</c>
+    /// retyped to GUID keeps its bytes. Declaring a DEFAULT refuses a mismatch and not a size: <c>DEFAULT 1.5</c> on a
+    /// GUID is declared, and every insert that applies it fails.</remarks>
+    internal static object? AsGuid(object value) => value switch
+    {
+        Guid guid => guid,
+        int n => new Guid(n, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+        byte n => new Guid(n, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+        string s => TryParseGuid(s, out Guid parsed) ? parsed : Guid.Empty,
+        byte[] or decimal or long when AsBinary(value, currency: false) is { } bytes =>
+            bytes.Length == 16 ? new Guid(bytes) : bytes,
+        _ => null,
     };
 
     /// <summary>The OLE-automation epoch (1899-12-30), which is also Jet's zero date and the base for
@@ -674,6 +837,13 @@ public static class JetTypeCodec
     /// <summary>The largest precision Jet/ACE accepts on a NUMERIC/DECIMAL column.</summary>
     internal const byte MaxNumericPrecision = 28;
 
+    /// <summary>Whether <paramref name="value"/> has no more whole digits than <paramref name="column"/>'s declared
+    /// precision and scale leave it (DECIMAL(4,1) takes 999.95 and refuses 1000). Excess places do not count: they
+    /// are cut when the value is stored.</summary>
+    internal static bool FitsNumeric(ColumnDef column, decimal value) =>
+        !(column.Precision is >= 1 and <= MaxNumericPrecision && column.Scale <= column.Precision
+            && Math.Abs(value) >= Pow10((byte)(column.Precision - column.Scale)));
+
     /// <summary>Inverse of <see cref="DecodeNumeric"/>.</summary>
     private static byte[] EncodeNumeric(ColumnDef column, decimal value)
     {
@@ -683,8 +853,7 @@ public static class JetTypeCodec
         // narrows the column. The 17-byte payload cannot enforce it — a 20-digit value fits DECIMAL(18,4) as
         // comfortably as a 2-digit one. Tested before scaling, which also stops an out-of-range input
         // overflowing the multiply below and reporting OverflowException instead of this.
-        if (column.Precision is >= 1 and <= MaxNumericPrecision && scale <= column.Precision
-            && Math.Abs(value) >= Pow10((byte)(column.Precision - scale)))
+        if (!FitsNumeric(column, value))
             throw new InvalidOperationException(
                 $"Value {value} does not fit column '{column.Name}', declared "
                 + $"DECIMAL({column.Precision},{column.Scale}): it holds at most {column.Precision - scale} "

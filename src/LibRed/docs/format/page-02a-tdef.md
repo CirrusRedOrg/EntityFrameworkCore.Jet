@@ -34,7 +34,8 @@
 > refused on: an inserted row is written first, taking a page if it needs one, and then gives each real index its
 > key in real-index order, each counting a key it does not hold yet, until one refuses it — a missing parent at
 > the relationship's index, a duplicate key at its unique index. A row refused before its keys — a required
-> column, a CHECK — counts nothing and takes no page. A **ROLLBACK** takes an ordinary table's row count and index
+> column, a `ValidationRule`, a CHECK — counts nothing and takes no data page (its long values it has stored, see
+> [page-05](page-05-usage-maps.md)). A **ROLLBACK** takes an ordinary table's row count and index
 > counts back with its rows, and MSysRelationships', but not MSysObjects' or MSysACEs': a rolled-back
 > `CREATE TABLE`'s catalog rows go, their counting stays, written with the next write of that definition or at close.
 
@@ -111,8 +112,10 @@
 > burned. DAO refuses to create the flag on a GUID column at all (`dbAutoIncrField` on `dbGUID`: *"Invalid
 > argument"*).
 
-> **Reader/writer count guardrails.** LibRed validates the documented 255-column and 32-real-index
-> limits before allocating count-sized structures, rejects negative logical/real index counts, and checks
+> **Reader/writer count guardrails.** LibRed validates the documented 255-column limit and the 32-index
+> limit — on the real count and on the logical one, which is the one that binds
+> ([page-02d §3.5](page-02d-constraints.md)) — before allocating count-sized structures, rejects negative
+> logical/real index counts, and checks
 > each fixed-size count-derived region against the fully assembled definition before parsing it. The writer
 > likewise rejects column counts/ids outside `0..254`, duplicate ids, byte lengths that do not fit the 16-bit
 > descriptor field, and fixed-data layouts whose offsets would exceed that field. These checks enforce existing
@@ -123,7 +126,8 @@
 > even UTF-16LE byte length of at most 128 bytes (64 UTF-16 code units), decode without replacement, and fit
 > before that boundary. Column type codes and ids are validated, ids must be unique in `0..254`, and stored
 > variable-table indexes must fit the `0x2B` high-water. The final long-value-map list must contain complete,
-> unique 10-byte entries for existing Memo/OLE columns, end with `0xFFFF`, and consume the definition exactly.
+> unique 10-byte entries for existing Memo/OLE columns — or calculated ones, whose Memo result is declared
+> Text ([page-02b §3.4a](page-02b-columns.md)) — end with `0xFFFF`, and consume the definition exactly.
 > LibRed reports violations as `InvalidDataException` before constructing catalog/index metadata.
 
 > **`ADD` / `DROP COLUMN` are metadata-only edits — the three column counts behave differently
@@ -299,7 +303,9 @@ the documented 255-column, 32-index, and 64-character-name limits.
 >
 > ACE's **DDL** is stricter than its storage path (verified): it refuses a name that **begins with a space** or
 > contains a **control character** — a tab and U+0001 measured, for tables and columns, *"' Lead' is not a
-> valid name."* A trailing space is accepted and kept (`[Trail ]` stays `Trail `). The same rules — the forbidden
+> valid name."* The refused range is the C0 controls only, U+0001–U+001F, for a table, a column and an index alike,
+> through SQL and through DAO; DEL (U+007F), the C1 controls (U+0080–U+009F, measured at U+0080, U+0081, U+009F)
+> and U+00A0 are accepted (verified). A trailing space is accepted and kept (`[Trail ]` stays `Trail `). The same rules — the forbidden
 > characters, 64 characters, a leading space — hold for a **view** and a **stored procedure**, with one
 > exception: `CREATE VIEW` drops a leading space rather than refusing it (`[ View]` is stored as `View`), where
 > `CREATE PROCEDURE` refuses it. A foreign key's name is also an index name on its table, so `ADD CONSTRAINT …

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Numerics;
 
 namespace LibRed.Storage.Calculated;
 
@@ -55,7 +56,6 @@ internal static class CalculatedExpression
         return node;
     }
 
-    /// <summary>Every column the expression reads, which is what decides whether an UPDATE must recompute.</summary>
     /// <summary>Every function ACE accepts in a calculated column. Measured over all 147 candidates rather
     /// than derived: "deterministic, row-local, no I/O" explains the big exclusions but not the edges, where
     /// <c>Trim</c> is in and <c>LTrim</c>/<c>RTrim</c> are out, <c>Asc</c> is in and <c>Chr</c> is out, and
@@ -63,14 +63,17 @@ internal static class CalculatedExpression
     /// Expression Builder offers.</summary>
     private static readonly HashSet<string> Accepted =
     [
-        with(StringComparer.OrdinalIgnoreCase),
-        "Abs", "Sgn", "Int", "Fix", "Round", "Sqr", "Exp", "Log", "Sin", "Cos", "Tan", "Atn",
-        "Len", "LCase", "UCase", "Trim", "Left", "Right", "Mid", "InStr", "Space", "String", "Str", "Asc",
-        "DateSerial", "TimeSerial", "Year", "Month", "Day", "Hour", "Minute", "Second", "Weekday",
-        "MonthName", "WeekdayName",
-        "IIf", "Choose", "IsNull", "IsEmpty", "CDbl",
-        "Pmt", "FV", "PV", "NPer", "Rate", "IPmt", "PPmt", "SLN", "SYD", "DDB",
+        "ABS", "SGN", "INT", "FIX", "ROUND", "SQR", "EXP", "LOG", "SIN", "COS", "TAN", "ATN",
+        "LEN", "LCASE", "UCASE", "TRIM", "LEFT", "RIGHT", "MID", "INSTR", "SPACE", "STRING", "STR", "ASC",
+        "DATESERIAL", "TIMESERIAL", "YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND", "WEEKDAY",
+        "MONTHNAME", "WEEKDAYNAME",
+        "IIF", "CHOOSE", "ISNULL", "ISEMPTY", "CDBL",
+        "PMT", "FV", "PV", "NPER", "RATE", "IPMT", "PPMT", "SLN", "SYD", "DDB",
     ];
+
+    /// <summary>The accepted functions whose '$' form ACE accepts too, the VBA ones that have one; every other '$' form
+    /// is refused (verified vs ACE: Abs$, IIf$, CDbl$, Year$, InStr$, Len$, Asc$, Round$, Pmt$, IsNull$, Sgn$).</summary>
+    private static readonly HashSet<string> AcceptedDollar = ["LCASE", "LEFT", "MID", "RIGHT", "SPACE", "STR", "STRING", "TRIM", "UCASE"];
 
     /// <summary>Parses <paramref name="expression"/> and checks it is one ACE would accept for a column named
     /// <paramref name="self"/> over <paramref name="columns"/>.
@@ -95,13 +98,9 @@ internal static class CalculatedExpression
                     throw new CalculatedExpressionException(
                         $"The expression cannot be saved because it refers to another table: '{c.Name}' is not "
                         + "a column of this one.");
-                // Access's designer offers the '$' name variants and accepts them, but ACE then fails every
-                // insert into the table -- so a column using one can never be populated (§3.4a).
-                case CalcCall f when f.Name.EndsWith('$'):
-                    throw new CalculatedExpressionException(
-                        $"The expression {f.Name} cannot be used in a calculated column: the '$' variants are not "
-                        + $"supported there; use '{f.Name[..^1]}'.");
-                case CalcCall f when !Accepted.Contains(f.Name):
+                // The name upper-cased by ACE's own table, as a query's is: Abſ is no Abs (verified vs ACE).
+                case CalcCall f when Types.TextFold.Fold(f.Name.TrimEnd('$'), Types.TextFold.Letters.None, out _) is var name
+                    && (!Accepted.Contains(name) || f.Name.EndsWith('$') && !AcceptedDollar.Contains(name)):
                     throw new CalculatedExpressionException(
                         $"The expression {f.Name} cannot be used in a calculated column.");
             }
@@ -215,13 +214,14 @@ internal static class CalculatedExpression
         return result.ToString();
 
         bool Matches(string candidate) => string.Equals(candidate, oldName, StringComparison.OrdinalIgnoreCase);
-
-        // A bare reference can only stay bare if the new name is still a plain identifier.
-        static string Bracketed(string name) =>
-            name.Length > 0 && (char.IsLetter(name[0]) || name[0] == '_')
-            && name.All(ch => char.IsLetterOrDigit(ch) || ch == '_')
-                ? name : $"[{name}]";
     }
+
+    /// <summary><paramref name="name"/> as a reference writes it: bare while it is a plain identifier, bracketed
+    /// otherwise.</summary>
+    internal static string Bracketed(string name) =>
+        name.Length > 0 && (char.IsLetter(name[0]) || name[0] == '_')
+        && name.All(ch => char.IsLetterOrDigit(ch) || ch == '_')
+            ? name : $"[{name}]";
 
     public static IReadOnlySet<string> ReferencedColumns(CalcNode node)
     {
@@ -337,19 +337,45 @@ internal static class CalculatedExpression
 
     private static CalcNode ParseUnary(List<Token> t, ref int p)
     {
-        if (IsOperator(t, p, "-")) { p++; return new CalcUnary("-", ParseUnary(t, ref p)); }
+        if (IsOperator(t, p, "-") && !IsSignedNumber(t, p)) { p++; return new CalcUnary("-", ParseUnary(t, ref p)); }
         if (IsOperator(t, p, "+")) { p++; return ParseUnary(t, ref p); }
         return ParsePower(t, ref p);
     }
 
-    // Right-associative, and binds tighter than unary minus: -2^2 is -4.
+    // DELIBERATE DUPLICATE (the owner's decision, 2026-11-23; CLAUDE.md "One copy of every function"): ParsePower,
+    // IsSignedNumber and ParseOperand copy LibRed.Sql's AstBuilder.SignedNumber, PowerChain and BuildPower, which
+    // LibRed.Core cannot reference, and project references stay as they are. A change to either is made to both.
+    // Left-associative, and binds tighter than unary minus, as a query's (verified vs ACE: 2^3^2 is 64, - 2^2 is -4 and
+    // 2^-2^2 is 0.0625). A minus written directly against a number that begins with a digit is part of the number
+    // (-2^2 is 4); any other minus is a negation of what follows, the powers included.
     private static CalcNode ParsePower(List<Token> t, ref int p)
     {
-        CalcNode left = ParsePrimary(t, ref p);
-        if (!IsOperator(t, p, "^")) return left;
-        p++;
-        return new CalcBinary("^", left, ParseUnary(t, ref p));
+        CalcNode left = ParseOperand(t, ref p);
+        while (IsOperator(t, p, "^"))
+        {
+            p++;
+            // A sign against the exponent takes the rest, powers included (2^-2^2 is 0.0625, 2^+3^2 is 512).
+            if (IsOperator(t, p, "+") || IsOperator(t, p, "-") && !IsSignedNumber(t, p))
+                return new CalcBinary("^", left, ParseUnary(t, ref p));
+            left = new CalcBinary("^", left, ParseOperand(t, ref p));
+        }
+        return left;
     }
+
+    /// <summary>Whether the minus at <paramref name="p"/> is written directly against a number beginning with a digit.</summary>
+    private static bool IsSignedNumber(List<Token> t, int p) =>
+        p + 1 < t.Count && t[p + 1] is { Kind: TokenKind.Number, AfterSpace: false } number && char.IsAsciiDigit(number.Text[0]);
+
+    private static CalcNode ParseOperand(List<Token> t, ref int p)
+    {
+        if (!IsOperator(t, p, "-") || !IsSignedNumber(t, p))
+            return ParsePrimary(t, ref p);
+        p += 2;
+        return Number("-" + t[p - 1].Text);
+    }
+
+    private static CalcLiteral Number(string text) =>
+        new(text.TrimStart('-').All(char.IsAsciiDigit) ? ParseInteger(text) : ParseNumber(text));
 
     private static CalcNode ParsePrimary(List<Token> t, ref int p)
     {
@@ -360,7 +386,7 @@ internal static class CalculatedExpression
         {
             case TokenKind.Number:
                 p++;
-                return new CalcLiteral(double.Parse(token.Text, CultureInfo.InvariantCulture));
+                return Number(token.Text);
 
             case TokenKind.String:
                 p++;
@@ -407,8 +433,64 @@ internal static class CalculatedExpression
         }
     }
 
+    // DELIBERATE DUPLICATE (the owner's decision, 2026-11-23; CLAUDE.md "One copy of every function"): ParseInteger and
+    // ParseNumber are copies of LibRed.Sql's AstBuilder.ParseInteger and AstBuilder.ParseNumber, which LibRed.Core
+    // cannot reference, and project references stay as they are. A number in a calculated column is typed as a
+    // query's is, so a change to either is made to both.
+    private static object ParseInteger(string text) =>
+        // Box each branch independently: a bare `? i : long.Parse(...)` would infer the
+        // conditional's type as `long` and silently widen the int branch, so every literal
+        // (even `1`) would arrive as a boxed long. Past a Long, ACE reads the literal as a Decimal, and past a
+        // Decimal as a Double (verified: 9223372036854775808 and 10^20 are Decimal, 2^96 a Double).
+        int.TryParse(text, out int i) ? i
+        : long.TryParse(text, CultureInfo.InvariantCulture, out long l) ? l
+        : decimal.TryParse(text, CultureInfo.InvariantCulture, out decimal m) ? m
+        : (object)double.Parse(text, CultureInfo.InvariantCulture);
+
+    /// <summary>A number written with a decimal point or an exponent, as ACE reads it (verified vs ACE, over OLE DB):
+    /// a whole number a Long holds is a Long (<c>3.0</c>, <c>11.0</c>, <c>1E5</c>, <c>2.0E1</c>); a number a Decimal holds
+    /// exactly is a Decimal of the digits written (<c>1.50</c>, <c>15E-1</c>, <c>1E-28</c>, <c>3E9</c>, <c>7.9E28</c>,
+    /// and <c>2147483648.0</c>, past a Long); and anything else is a Double — a Decimal's 29th place (<c>1.5E-28</c>),
+    /// past its range (<c>1E29</c>), and a number written with a point and no exponent whose whole part ends in a zero
+    /// (<c>10.0</c>, <c>20.</c>, <c>1000.0</c>, <c>-10.0</c>, <c>2147483650.0</c>, while <c>105.0</c> is a Long).</summary>
+    private static object ParseNumber(string text)
+    {
+        // The value as mantissa × 10^exponent, the mantissa's trailing zeros moved into the exponent.
+        int e = text.IndexOfAny(['E', 'e']);
+        string digits = e < 0 ? text : text[..e];
+        int exponent = e < 0 ? 0 : int.Parse(text[(e + 1)..], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
+        int point = digits.IndexOf('.', StringComparison.Ordinal);
+        if (point >= 0)
+        {
+            exponent -= digits.Length - point - 1;
+            digits = digits.Remove(point, 1);
+        }
+        var mantissa = BigInteger.Parse(digits, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
+        while (!mantissa.IsZero && mantissa % 10 == 0)
+        {
+            mantissa /= 10;
+            exponent++;
+        }
+
+        if (mantissa.IsZero) return 0;
+        var largest = new BigInteger(decimal.MaxValue);
+        if (exponent >= 0)
+        {
+            // Written with a point and no exponent, trailing zeros before the point make it a Double.
+            if (point >= 0 && e < 0 && exponent > 0) return double.Parse(text, CultureInfo.InvariantCulture);
+            BigInteger whole = exponent <= 28 ? mantissa * BigInteger.Pow(10, exponent) : largest + 1;
+            if (whole >= int.MinValue && whole <= int.MaxValue) return (int)whole;
+            if (BigInteger.Abs(whole) > largest) return double.Parse(text, CultureInfo.InvariantCulture);
+        }
+        else if (-exponent > 28 || BigInteger.Abs(mantissa) > largest)
+            return double.Parse(text, CultureInfo.InvariantCulture);
+        return decimal.Parse(text, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowExponent,
+            CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>A <c>#…#</c> literal's text, read as a query's is (<see cref="VbaDateText"/>).</summary>
     private static DateTime ParseDateLiteral(string text) =>
-        DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime value)
+        VbaDateText.TryParseLiteral(text, out DateTime value)
             ? value
             : throw new CalculatedExpressionException($"'#{text}#' is not a valid date literal.");
 
@@ -439,7 +521,7 @@ internal static class CalculatedExpression
 
     private enum TokenKind { Number, String, Date, Bracketed, Identifier, Keyword, Operator, Punctuation }
 
-    private readonly record struct Token(TokenKind Kind, string Text);
+    private readonly record struct Token(TokenKind Kind, string Text, bool AfterSpace = false);
 
     private static readonly string[] Keywords = ["And", "Or", "Not", "Is", "Null", "Like", "In", "True", "False"];
 
@@ -447,10 +529,11 @@ internal static class CalculatedExpression
     {
         var tokens = new List<Token>();
         int i = 0;
+        bool spaced = false;
         while (i < text.Length)
         {
             char c = text[i];
-            if (char.IsWhiteSpace(c)) { i++; continue; }
+            if (char.IsWhiteSpace(c)) { i++; spaced = true; continue; }
 
             if (c == '[')
             {
@@ -485,15 +568,17 @@ internal static class CalculatedExpression
                 tokens.Add(new Token(TokenKind.Date, text[(i + 1)..end]));
                 i = end + 1;
             }
-            else if (char.IsDigit(c) || (c == '.' && i + 1 < text.Length && char.IsDigit(text[i + 1])))
+            // ASCII digits only: another digit is no number, and the expression is refused (verified vs ACE: DAO
+            // refuses [Qty]* and an Arabic-Indic three as a syntax error).
+            else if (char.IsAsciiDigit(c) || (c == '.' && i + 1 < text.Length && char.IsAsciiDigit(text[i + 1])))
             {
                 int start = i;
-                while (i < text.Length && (char.IsDigit(text[i]) || text[i] == '.')) i++;
+                while (i < text.Length && (char.IsAsciiDigit(text[i]) || text[i] == '.')) i++;
                 if (i < text.Length && (text[i] is 'e' or 'E'))
                 {
                     i++;
                     if (i < text.Length && (text[i] is '+' or '-')) i++;
-                    while (i < text.Length && char.IsDigit(text[i])) i++;
+                    while (i < text.Length && char.IsAsciiDigit(text[i])) i++;
                 }
                 tokens.Add(new Token(TokenKind.Number, text[start..i]));
             }
@@ -526,6 +611,8 @@ internal static class CalculatedExpression
                 i++;
             }
             else throw new CalculatedExpressionException($"Unexpected character '{c}' in expression.");
+            tokens[^1] = tokens[^1] with { AfterSpace = spaced };
+            spaced = false;
         }
         return tokens;
     }
@@ -533,4 +620,5 @@ internal static class CalculatedExpression
 
 /// <summary>A calculated-column expression LibRed cannot parse, or cannot evaluate the way ACE would.
 /// Never thrown for a value: a row that fails to evaluate must not be written at all.</summary>
-public sealed class CalculatedExpressionException(string message) : InvalidOperationException(message);
+public sealed class CalculatedExpressionException(string message, Exception? innerException = null)
+    : InvalidOperationException(message, innerException);

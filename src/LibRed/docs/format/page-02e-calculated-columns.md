@@ -13,7 +13,7 @@ Everything here is **measured** against ACE's own behaviour.
 > modify one afterwards; the **SQL/OLE DB** layer cannot declare one but will happily `ALTER` around it, and
 > is the only layer that refuses to write one directly; the **storage engine** enforces the function
 > whitelist, and errors on every read of a column whose expression it dislikes; and Access's **Expression
-> Builder** offers `$` name variants the other three cannot sustain. Several behaviours below are therefore a
+> Builder** offers `$` name variants, of which the storage engine accepts nine. Several behaviours below are therefore a
 > *choice* of which layer to follow — each is flagged where it arises.
 
 ## What LibRed does
@@ -26,18 +26,20 @@ value is a cache of ACE's own evaluation and anything else there produces a file
   takes, and the long-value map admits a calculated column whatever its declared type;
 - `ResultType` decides how the payload is read, rather than it being inferred from the payload's width;
 - `CalculatedExpression` parses and validates, `CalculatedEvaluator` evaluates — every function on the
-  whitelist below, with Access's null semantics and its per-function argument rules;
+  whitelist below, each the one implementation the SQL engine uses too (`ExpressionFunctions`), behind the
+  calculated column's own gates: the whitelist and its per-function argument rules;
 - `RowCodec` recomputes on insert; `RowInserter.Update` does so only when a column the expression reads is
   in the changed set;
 - a Memo result too large to inline spills to a long-value page through a callback `RowInserter` hands the
   encoder — a calculated column is the one value the encoder *derives* rather than receives, so it cannot
   have been materialised before the row arrived the way a plain memo is. Recomputing frees the pages the
   previous result held;
-- `ColumnSpec.Calculated` authors one, and `DELETE` frees a calculated Memo's pages.
+- `ColumnSpec.Calculated` authors one, and `DELETE` frees a calculated Memo's pages;
+- the SQL front end declares one as `column type AS (expression)` — a LibRed extension, since Access SQL has
+  no syntax for one and ACE creates them only through DAO.
 
 **Not done:** changing an existing calculated column's expression or result type (see [Still
-open](#still-open)), and any SQL syntax for declaring one — Access SQL has none, so it would need LibRed's
-extended mode.
+open](#still-open)).
 
 ## What the file actually carries
 
@@ -58,7 +60,8 @@ declared length `39` for a value type and `0` when the result is a Memo.
 
 `ResultType` is the authority on how to read the payload, and it is the Jet type code of the type the
 column was **declared** with: `01` Boolean, `02` Byte, `03` Int16, `04` Int32, `05` Currency, `06` Single,
-`07` Double, `08` DateTime, `0A` Text, `0C` Memo.
+`07` Double, `08` DateTime, `0A` Text, `0C` Memo, `10` Decimal. A Decimal result's payload is the 16-byte
+`VT_DECIMAL` in the value's own scale, not a Decimal column's 17 bytes ([page-02b §3.4a](page-02b-columns.md)).
 
 The descriptor's type is something else again — the promoted static type of **the expression**, which need
 not agree with the declared type at all. A `CDbl(...)` expression on a column declared `dbLong` gets
@@ -80,6 +83,12 @@ or fails outright:
 | `CDbl([Qty])` declared `dbBoolean` | Double | Boolean | 1 byte | **fails** |
 
 Reading `ResultType` removes the guess entirely.
+
+**The type a calculated column reports is `ResultType`, not the descriptor's.** ACE's OLE DB Columns rowset
+describes each calculated column by its result type: a Yes/No result reports as Boolean (type 11, maximum length
+2, not nullable) although its descriptor is Int16, and Long and Double results report as Int32 and Double. A
+Text result reports as **long text** — type 130, maximum length 0, the long flag set — exactly as a Memo column
+does, whatever length it was declared with.
 
 ## The expression language ACE accepts
 
@@ -104,6 +113,35 @@ Enumerated over every Access / VBA scalar function [functions.md](../functions.m
 
 **Financial** — all ten: `Pmt` `FV` `PV` `NPer` `Rate` `IPmt` `PPmt` `SLN` `SYD` `DDB`.
 
+### How ACE evaluates it
+
+All measured, each over the same rows as a query (which answers the same, but where noted):
+
+- **Numbers as written** are typed as a query types them ([functions.md](../functions.md)): a whole number a Long
+  holds is a Long (`3.0` and `1E5` too), one past it a Decimal (`2147483648.0`), a number with places a Decimal of the
+  places written (`1.50`), and a number written with a point whose whole part ends in a zero a Double (`10.0`,
+  `3000000000.0`, where `105.0` is a Long); arithmetic on Longs gives a Long (its type measured in a query, where `VarType(1+1)`
+  is 3), but one past a Long's range is a Double (`[Qty]*1000000000` over 7 is 7000000000), as OLE Automation's
+  arithmetic makes it.
+- **`^`** is left-associative and binds tighter than a minus (`2^3^2` is 64, `- 2^2` is -4), and a minus written
+  directly against a number is part of it (`-2^2` is 4); a sign against the exponent takes the rest (`2^-2^2` is
+  0.0625, `2^+3^2` is 512).
+- **Currency.** A Currency result is one at every step, to four places: `Round([Price],2) + [Qty]/32` over a
+  Currency `Price` is 12.7188, even in a Double result; `Round`, `Abs`, `Int` and `Fix` keep a Currency.
+- **Null.** `Null And False` is False and `Null Or True` True; both stop at the side that decides them, so a guard
+  keeps an error away. `x <> Null` is `x Is Not Null`. `In` with a Null item is False when nothing matches. `Null &
+  Null` is Null, a Null beside a value `""`. Text is read as a number before a Null propagates, so `"abc" * Null` is
+  an error.
+- **Comparisons.** Text beside a number the expression computes — a number column included (`[A] = [Qty]`,
+  `[Qty] = [Qty] & ".0"` are False for 7) — compares as text. A written number or `False` beside a text column or
+  computed text compares as the number the text reads as, so text that is not a number is a type mismatch
+  (`[A] > 1` over `'hello'`); beside written text it is always a type mismatch (`IIf([Qty]>=0,0,1) = "0.0"`). An
+  `IIf` takes the kind of the arm it chooses, row by row: `IIf([Qty]>=0,[Qty],0) = [Qty] & ".0"` compares as text,
+  except for a Null Qty, whose written `0` compares as a number and is True. Each type mismatch is an error cached
+  as below. `[Qty] = True` compares with -1 (a query tests the truth instead). Measured on ACE 2010 and Microsoft 365
+  alike.
+- **The VBA Boolean** — see below.
+
 Everything else is refused, in one of **four** distinct ways — a validator has to reproduce all four:
 
 | Message | Cases |
@@ -123,12 +161,12 @@ accepted is missing from it. Two entries on it need care.
 which a stored column value never is: ACE returns `False` for a column holding a value *and* for one holding
 Null. It is on the whitelist but can only ever be `False`.
 
-**The `$` name variants are a trap.** The builder offers `LCase$` `Left$` `Mid$` `Right$` `Space$` `Str$`
-`String$` `Trim$` `UCase$`, and the designer **accepts** them — but ACE then fails **every** insert into that
-table with *"Error evaluating CHECK constraint"*, while the plain name works on an otherwise identical
-table. So a `$` variant produces a column that cannot be populated in Access either. This is the same shape
-as indexing a calculated column: accepted at design time, unusable in practice. LibRed refuses them with a
-message pointing at the plain name — that is matching ACE, not falling short of it.
+**A `$` name variant is accepted exactly where its plain name is**: `LCase$` `Left$` `Mid$` `Right$` `Space$`
+`Str$` `String$` `Trim$` `UCase$`, and no other function's `$` form (verified, ACE 2010 and Microsoft 365, every
+VBA function that has one). It computes what the plain name does, except over a Null: a `$` form returns a
+String, which cannot hold Null, so where the plain name stores Null ACE refuses the insert with *"Error
+evaluating CHECK constraint"* — `Left$([A],2)` over a Null `[A]`, where `Left([A],2)` stores Null. Over a value
+or the empty string the two store the same. LibRed refuses the write where ACE refuses the insert.
 
 ### Optional arguments must be supplied — but only for some functions
 
@@ -149,9 +187,11 @@ refusal.
 > it apart from every other rejected conversion.
 >
 > **`InStr` takes three or four arguments here, never two** — its behaviour otherwise is the ordinary one in
-> [functions.md](../functions.md). The other three-argument shape, `InStr([A],"a",1)`, is accepted at design
-> time and then caches a value ACE cannot read, because `start` receives a non-numeric — the same trap as the
-> `$` variants and an index on a calculated column.
+> [functions.md](../functions.md): with no compare argument it searches under the **database's** locale ID
+> (page 0's, sort ID included), and for a compare argument that is Null ACE caches an error its own reader refuses,
+> whatever the strings are. The other three-argument shape, `InStr([A],"a",1)`, is accepted at design
+> time and then caches a value ACE cannot read, because `start` receives a non-numeric — the same trap as an
+> index on a calculated column.
 
 But the rule is **not universal**, whatever the article says. `Weekday([D1])`, `MonthName(1)`,
 `WeekdayName(1)` and `Round([Price])` are all accepted with their optionals omitted. So it is per-function,
@@ -202,16 +242,16 @@ are in.
 
 ## How it is implemented
 
-**Two evaluators, deliberately.** `LibRed.Engine` has an expression evaluator already, but the dependency
-runs `Engine → Core` and this evaluation happens in **Core**, at row-encode time. A dedicated Core evaluator
-was chosen over inverting with an interface Engine supplies, because inversion buys nothing here: the layer
-that needs the answer is the one that cannot reach the implementation, so a Core-only caller
-(`JetDatabase.Insert` is public API) would still have to refuse. The subset is small, frozen by ACE, and
-semantically its own language — the Access *expression service*, not Access SQL — and it must match ACE
-exactly, including null propagation, Currency scaling and the compressed-vs-raw text choice. The financial
-functions and the two name functions are **ported** from `ExpressionEvaluator` rather than re-derived, so one
-formula cannot answer differently through SQL than through a calculated column. Moving the shared
-primitives down into Core remains the answer if the duplication starts to bite.
+**Two evaluators over one set of functions.** `LibRed.Engine` has an expression evaluator already, but the
+dependency runs `Engine → Core` and this evaluation happens in **Core**, at row-encode time: a Core-only
+caller (`Table.Insert` is public API) has to get its answer without the engine. So the functions and the
+operator and value helpers live once, in Core's `ExpressionFunctions<TExpression>`, and both evaluators derive
+from it — the engine's `ExpressionEvaluator` over the SQL AST, Core's `CalculatedEvaluator` over the
+calculated column's own parse tree — so one formula cannot answer differently through SQL than through a
+calculated column. `CalculatedEvaluator` implements no function; it applies what is the calculated column's
+alone — ACE's whitelist, the nine `$` forms it accepts, the measured argument counts, and the Null arguments whose cached
+error LibRed refuses to write — and then calls the shared one. Each evaluator walks its own tree, and the
+subset stays semantically its own language — the Access *expression service*, not Access SQL.
 
 **Authoring.** `ColumnSpec.Calculated` builds one: promoted storage type in the descriptor, `0xC0`, variable
 slot, the constant declared length. `CREATE TABLE` and `ADD COLUMN` write the
@@ -221,16 +261,16 @@ write-side guard in `TableDefinition` may demand that a map's owner be Memo/OLE.
 `SchemaEditor.RaiseFormatFor`, raising the file rather than refusing, as for `BIGINT`/`DATETIME2`.
 
 **Validation runs before anything is written** (`CalculatedExpression.ParseValidated`): the whitelist above,
-plus self-reference, an unknown column, and the `$` name variants. It is mandatory rather than a courtesy —
+plus self-reference, an unknown column, and the `$` form of any function but those nine. It is mandatory rather than a courtesy —
 an expression ACE rejects does not produce a merely odd file, it produces a column ACE refuses to read at
 all. Measured end to end: ACE accepts, evaluates and *recomputes* a column LibRed authored, for every result
 type including a spilled Memo.
 
 **`ALTER` leaves a calculated column working.** `ADD COLUMN`, `DROP COLUMN`, `ALTER COLUMN` (retype) and
-`RenameColumn` all leave a calculated column working. Where an unrelated column's retype requires LibRed's
-full table rebuild (for example Memo → Text), the rebuild carries each calculated column's `Expression`/`ResultType` properties along with its descriptor and
-regenerates its cached value from the expression; a cached value is not caller-supplied data and cannot be
-reinserted verbatim.
+`RenameColumn` all leave a calculated column working. Every one of them edits the definition in place, a
+retype to or from Memo/OLE included ([page-02b §3.8](page-02b-columns.md)), so a calculated column's
+descriptor and its `Expression`/`ResultType` properties are never rebuilt, and a re-laid row carries its
+cached value as the chunk it was.
 Dropping a column an expression reads is **refused**, which ACE does not do; see below.
 
 **Text compression follows the declared type**, and the encoding rule is in
@@ -326,15 +366,25 @@ encoding to define: such an index can never be populated.
 
 **Declared length is a constant, and the requested size is discarded.** `39` for every value type, `509` for
 Text whatever size was asked for (10, 60 and 255 all give 509), `0` plus a long-value map for Memo. `39` is
-not a payload ceiling tied to any type — a calculated GUID lands on Text/39 as well. Because the requested
-size is not kept, **ACE does not truncate**: a `Text(5)` calculated column holding a much longer result
-stores and returns it in full, and LibRed already agrees byte for byte.
+not a payload ceiling tied to any type — a calculated GUID lands on Text/39 as well. The requested size is
+not kept, so a `Text(5)` calculated column stores a much longer result — but **a Text result is cut to 243
+characters**, what the 509 bytes hold as UTF-16 past the 23-byte envelope. ACE cuts before it compresses, so a
+result that compresses is cut too (300 `a` store as the 2-byte mark and 243 bytes; 300 `Ж` as 486 bytes), and
+it cuts without an error, on OLE DB and DAO writes alike (verified, ACE 2010 and Microsoft 365). A **Memo**
+result is not cut: 300 characters store and read back in full. A Text payload longer than 243 characters is a
+row ACE's OLE DB reader refuses (*"Multiple-step OLE DB operation generated errors"*), and DAO reads back
+only its first 243.
 
 **A zero-length payload means Null — except for text, where it means the empty string.** The two are the
 same bytes on disk, because an empty string also encodes to nothing, and ACE resolves the ambiguity by
 type: `Left([A],2)` over a Null `[A]` stores an empty payload and reads back `""`, while the same empty
 payload under a `DateTime` result type reads back Null. Reading it as Null in both cases is a silent
 disagreement about a value nothing ever recomputes.
+
+That `""` is what OLE DB reads. **DAO reads a calculated Text's empty payload as Null** — over `[A]` holding `''` and
+over a Null `[A]` alike — while it reads a calculated Memo's as `""`, as OLE DB does (verified, ACE 2010 and Microsoft
+365: `[A]`, `Left([A],2)` and an `IIf` choosing `""`, as Text and as Memo). The bytes are the same either way, so a
+reader can match only one of the two; LibRed reads `""`, as OLE DB does.
 
 **Against the 4060-byte record cap a calculated column is a variable column** (verified at both
 boundaries):
@@ -395,11 +445,17 @@ is more permissive than ACE**, which refuses such a column outright; whether Lib
 3. ~~**`InStr` and `CDec` fail as a *syntax* error**~~ — **answered**: a syntax error means the wrong arity,
    not an unknown name. See the note above.
 4. ~~**Full value parity with ACE**~~ — **done.** Evaluated values agree with ACE over nulls, the empty
-   string, zeros, negatives, a tiny Currency, a non-ASCII character and pre-epoch times, with one exception.
+   string, zeros, negatives, a tiny Currency, a non-ASCII character and pre-epoch times, except where the
+   expression raises an error: `CDbl` over a Null, an overflow (a -1 that is not a VBA Boolean in a Byte among them),
+   a division by zero, and a type mismatch — text that is not a number read as one (`[A] * [Qty]`, `-[A]`,
+   `"abc" * [Qty]`), and text compared with a written number or with `False` (`[A] > 1`, `[A] <> False`,
+   `IIf([Qty]>=0,0,1) = "0.0"`).
 
-   The one exception is `CDbl` over a Null. **The VBA conversion functions do not propagate Null, they raise
+   The first is `CDbl` over a Null. **The VBA conversion functions do not propagate Null, they raise
    on it**, so `CDbl(Null)` is an error rather than a Null result — unlike every other whitelisted function,
-   which propagates Null. `CDbl` is the only conversion on the list.
+   which propagates Null. `CDbl` is the only conversion on the list. `IIf` and `And` evaluate only what decides
+   them, so a guard keeps the error away: `IIf(IsNull([Qty]), 0, CDbl([Qty]))` and
+   `([Id]<0) And (CDbl([Qty])>0)` over a Null `Qty` store a value, not error 94 (measured).
 
    The bytes settle what "an error" means on disk, and it is **not** the same as Null: the envelope's leading
    field holds the **VBA error number** (94 "Invalid use of Null", 13 "Type mismatch"), and an error envelope
@@ -424,6 +480,22 @@ is more permissive than ACE**, which refuses such a column outright; whether Lib
    **Overflow is one of these errors.** A result past its result type caches VBA error 6 (measured). LibRed
    refuses the row, as above.
 
+   **So is a division by zero** (measured): `[Qty]/0` caches error 11, "Division by zero", over any number but 0,
+   and error 6, "Overflow", over 0 — 0/0 is an overflow, as VBA raises it — while over a Null it is a plain Null.
+   LibRed refuses the row, as above.
+
+   **A VBA Boolean result is stored by its own rule** (measured). `IsNull`, `IsEmpty` and `Like` give VBA's
+   Boolean, which a Text or Memo result stores as `-1` or `0` and a Byte result stores True as **255**; any other
+   -1 — a Long, a comparison, `Not`, a Yes/No column — is an error in a Byte, cached as above. Inside the
+   expression the same Boolean is `True` or `False` to `&`, `Str`, `Len`, `UCase`, `LCase`, `Trim`, `Left`, `Right`,
+   `Mid`, `InStr`, `Choose`/`IIf` passing it on and a `Like` operand, while `Asc` and a comparison with text take it
+   as `-1` or `0`. A comparison's result, `Not`, `And`, `Or` and a Yes/No column are `-1` or `0` everywhere.
+
+   **A `Like` cannot go through OLE DB** (measured): an insert over OLE DB caches Null in a Yes/No result and is
+   refused for a Text one (*"Error evaluating CHECK constraint"*), and OLE DB reads no row of a column whose
+   expression holds a `Like`, whoever wrote it. Through DAO the insert computes the value and the row reads, with the
+   pattern in ANSI-89 (`*`, `?`, `#`).
+
    **`ADD COLUMN` computes the rows already there** (measured). LibRed rewrites each existing row with its result
    in the same transaction as the add, so a row the expression fails on refuses the whole add.
 5. **Changing an existing column's expression or result type — out of scope by decision, not unfinished.**
@@ -432,6 +504,5 @@ is more permissive than ACE**, which refuses such a column outright; whether Lib
    **Drop the calculated column and add it again** instead: both halves are supported, neither touches the
    data columns, and the result is indistinguishable from one ACE authored. Refusing to drop a column an
    expression reads is what keeps that the only way the two can get out of step.
-6. **No SQL syntax to declare one.** Access SQL has none, so this needs LibRed's extended mode (something
-   like `ADD COLUMN c AS (<expr>)`), and then a decision about whether EF's `HasComputedColumnSql` maps
-   onto it.
+6. **Whether EF's `HasComputedColumnSql` maps onto the SQL syntax** LibRed has for declaring one
+   (`column type AS (expression)`, above) is not decided.

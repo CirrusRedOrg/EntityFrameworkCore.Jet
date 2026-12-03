@@ -4,8 +4,10 @@ namespace LibRed.Sql.Ast;
 public abstract record Expression : SqlNode;
 
 /// <summary>A literal constant (number, string, date, boolean or null). A number written with a decimal point or an
-/// exponent is a Decimal of exactly the digits written, its scale those after the point (<c>1.50</c> is 1.50), unless
-/// it is a whole number a Long holds; ACE keeps no more places than that in a product or quotient.</summary>
+/// exponent is the type ACE gives it: a whole number a Long holds is a Long, one a Decimal holds exactly is a Decimal of
+/// exactly the digits written, its scale those after the point (<c>1.50</c> is 1.50), and anything else is a Double.
+/// Written with a point and no exponent, a whole number whose whole part ends in a zero (<c>10.0</c>, <c>20.</c>) is a
+/// Double too. ACE keeps no more places than a Decimal literal's in a product or quotient.</summary>
 public sealed record LiteralExpression(object? Value) : Expression;
 
 /// <summary>A reference to a column, optionally table-qualified.</summary>
@@ -28,6 +30,18 @@ public sealed record SystemVariableExpression(string Name) : Expression;
 /// where those rows are already the query's output (a <c>SELECT *</c>, or a set operation). Made by the planner, never
 /// parsed.</summary>
 public sealed record OutputColumnPosition(int Position) : Expression;
+
+/// <summary><paramref name="Value"/> as the index on <paramref name="Column"/> takes it: converted as storing it in the
+/// column converts it. Made by the planner, never parsed. <paramref name="Bound"/>: it is a range bound, where a value
+/// the column cannot store is an error rather than no row. Its only operand is <paramref name="Value"/>; the column
+/// names whose type the value is converted to, and is read by the comparison beside it.</summary>
+public sealed record SoughtValue(ColumnReference Column, Expression Value, bool Bound) : Expression;
+
+/// <summary>Whether <paramref name="Value"/>, beside a Yes/No column whose index is read, is compared as written
+/// rather than by its truth — decided for each row by the value's type, and where the outer row is looked up other than
+/// through the Yes/No column's index (<paramref name="Looked"/>), by whether the column computes it. Made by the planner,
+/// never parsed. Its only operand is <paramref name="Value"/>.</summary>
+public sealed record ComparedAsWritten(Expression Value, bool Looked) : Expression;
 
 /// <summary><c>*</c> in a projection or aggregate.</summary>
 public sealed record StarExpression : Expression;

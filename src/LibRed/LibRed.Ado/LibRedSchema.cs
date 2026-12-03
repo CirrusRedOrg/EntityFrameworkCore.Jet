@@ -2,6 +2,7 @@ using LibRed.Engine.Schema;
 using LibRed.Sql;
 using System.Data;
 using System.Data.Common;
+using System.Diagnostics.CodeAnalysis;
 
 namespace LibRed.Data;
 
@@ -110,6 +111,10 @@ internal static class LibRedSchema
         };
     }
 
+    [UnconditionalSuppressMessage("Trimming", "IL2072",
+        Justification = "SchemaRowsets.ColumnTypesOf returns only typeof literals of string, Guid, long, int, short, bool, "
+            + "decimal and DateTime. DataColumn asks for public fields and properties only to find the Null member of an "
+            + "INullable type, and none of these is one.")]
     private static DataTable BuildCatalogCollection(string name, string?[]? restrictions, JetDatabase database)
     {
         var table = new DataTable(name) { Locale = System.Globalization.CultureInfo.InvariantCulture };
@@ -303,6 +308,10 @@ internal static class LibRedSchema
         _ => version.ToString(),
     };
 
+    [UnconditionalSuppressMessage("Trimming", "IL2077",
+        Justification = "Every caller is in this class and passes typeof literals: string, int, long, short, bool, and the "
+            + "System.Data.Common enums. DataColumn asks for public fields and properties only to find the Null member of "
+            + "an INullable type, and none of these is one.")]
     private static DataTable Empty(string name, params (string Name, Type Type)[] columns)
     {
         var table = new DataTable(name) { Locale = System.Globalization.CultureInfo.InvariantCulture };

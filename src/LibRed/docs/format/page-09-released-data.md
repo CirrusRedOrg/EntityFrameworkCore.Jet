@@ -78,7 +78,8 @@ ACE empties the table in one go, without visiting a row, and **no page it releas
   also empties in one go.
 - A table with a **CHECK constraint** is deleted row by row, its pages exactly as a row-by-row delete leaves them,
   and its checks evaluated as each row goes — one that fails only once some of the rows are gone refuses the
-  statement (verified).
+  statement (verified). A table that only **another table's CHECK reads** through a subquery takes the one-go route,
+  as does a table with a column or table `ValidationRule`, which no DELETE evaluates (both verified).
 - It holds for multi-level indexes, chained and packed long values, a definition on continuation pages, a table
   already emptied row by row (its kept page goes too), and tables with no index or a composite key. A
   table with a **complex column** takes it too, and the engine **leaves the flat table alone**: the owner's pages

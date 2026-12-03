@@ -41,8 +41,10 @@ internal static class CalculatedValue
 
 
     /// <summary>Evaluates a calculated column's expression against one row and coerces the result to the
-    /// type its payload is stored in.</summary>
-    public static object? Evaluate(ColumnDef column, IReadOnlyList<ColumnDef> columns, object?[] values)
+    /// type its payload is stored in. <paramref name="databaseCollation"/> is the database's collation, which its text
+    /// compares in and an InStr that names no comparison compares under; without it such an expression is refused.</summary>
+    public static object? Evaluate(ColumnDef column, IReadOnlyList<ColumnDef> columns, object?[] values,
+        Collation? databaseCollation)
     {
         if (column.CalculatedExpression is not { Length: > 0 } text)
             throw new Calculated.CalculatedExpressionException(
@@ -56,11 +58,30 @@ internal static class CalculatedValue
                 $"Error evaluating calculated column '{column.Name}': its descriptor lacks the flag that lets the "
                 + "expression be evaluated.");
 
-        object? result = Calculated.CalculatedEvaluator.Evaluate(
-            Calculated.CalculatedExpression.ParseCached(text),
-            name => Lookup(column, columns, values, name));
+        // An expression that raises an error — a division by zero, an overflow, an invalid procedure call, a type
+        // mismatch — is cached by ACE as that VBA error in a value result, after which its own reader refuses the row;
+        // for a Text or Memo result ACE refuses the write. LibRed refuses the write either way, as for CDbl(Null)
+        // (page-02e-calculated-columns).
+        try
+        {
+            object? result = Calculated.CalculatedEvaluator.Evaluate(
+                Calculated.CalculatedExpression.ParseCached(text),
+                name =>
+                {
+                    int index = Lookup(column, columns, name).Index;
+                    return index < values.Length ? values[index] : null;
+                },
+                databaseCollation,
+                name => Lookup(column, columns, name));
 
-        return Calculated.CalculatedEvaluator.Coerce(result, StoredType(column, 0));
+            return Calculated.CalculatedEvaluator.Coerce(result, StoredType(column, 0));
+        }
+        catch (Exception e) when (Types.ExpressionFunctions<Calculated.CalcNode>.IsExpressionError(e)
+            && e is not Calculated.CalculatedExpressionException)
+        {
+            throw new Calculated.CalculatedExpressionException(
+                $"Error evaluating calculated column '{column.Name}': {e.Message}", e);
+        }
     }
 
     /// <summary>The <see cref="ColumnDef.Index"/> of every column the expression reads. An UPDATE recomputes
@@ -79,11 +100,13 @@ internal static class CalculatedValue
         return indexes;
     }
 
-    private static object? Lookup(ColumnDef column, IReadOnlyList<ColumnDef> columns, object?[] values, string name)
+    /// <summary>The column of <paramref name="columns"/> the expression of <paramref name="column"/> names
+    /// <paramref name="name"/>.</summary>
+    private static ColumnDef Lookup(ColumnDef column, IReadOnlyList<ColumnDef> columns, string name)
     {
         foreach (ColumnDef candidate in columns)
             if (string.Equals(candidate.Name, name, StringComparison.OrdinalIgnoreCase))
-                return candidate.Index < values.Length ? values[candidate.Index] : null;
+                return candidate;
 
         throw new Calculated.CalculatedExpressionException(
             $"Calculated column '{column.Name}' refers to '{name}', which this table does not have.");
@@ -126,9 +149,16 @@ internal static class CalculatedValue
         {
             case JetDataType.Boolean:
                 return [Convert.ToBoolean(value, culture) ? (byte)0xFF : (byte)0x00];
+            case JetDataType.FixedPoint:
+                return EncodeDecimal((decimal)value);
             case JetDataType.Text:
                 {
                     string text = Convert.ToString(value, culture) ?? "";
+                    // ACE cuts a calculated Text result (not a Memo) to the characters its declared length holds as
+                    // UTF-16 past the envelope — 243 under the constant 509 — before compressing, so a result that
+                    // compresses is cut too. A longer payload is a row ACE's OLE DB reader refuses.
+                    int fits = (column.Length - MinimumSize) / 2;
+                    if (!column.HasLongValueMap && text.Length > fits) text = text[..fits];
                     byte[] utf16 = System.Text.Encoding.Unicode.GetBytes(text);
                     if (column.HasLongValueMap) return utf16;        // a calculated Memo: never compressed
                     return Types.JetTypeCodec.TryCompressText(column, text, requireCapableFlag: false) ?? utf16;
@@ -170,8 +200,47 @@ internal static class CalculatedValue
         if (payload.Length == 0)
             return type == JetDataType.Text ? "" : null;
 
-        return Types.JetTypeCodec.Decode(column, type, payload);
+        return type == JetDataType.FixedPoint
+            ? DecodeDecimal(column, payload)
+            : Types.JetTypeCodec.Decode(column, type, payload);
     }
+
+    /// <summary>A Decimal result's payload: not the 17 bytes a Decimal column stores but OLE Automation's 16-byte
+    /// <c>DECIMAL</c>, tagged as a VARIANT holds one — <c>0E 00</c> (<c>VT_DECIMAL</c>, in the struct's reserved word),
+    /// the scale, the sign (<c>0x80</c> negative), the high 32 bits of the 96-bit magnitude, then its low 64, all
+    /// little-endian. The scale is the value's own: the column declares precision and scale 0 (verified vs ACE: DAO's
+    /// <c>[Qty]*1.5</c> caches 4.5 as <c>0E 00 01 00 00000000 2D00000000000000</c> and -10.5 with sign <c>80</c> and
+    /// magnitude <c>69</c>; <c>[Qty]/7</c> over 3 has scale 15, <c>[Price]*1.25</c> over a Currency 2.5 scale 6).</summary>
+    private static decimal DecodeDecimal(ColumnDef column, ReadOnlySpan<byte> payload)
+    {
+        if (payload.Length != DecimalSize || BinaryPrimitives.ReadUInt16LittleEndian(payload) != VariantDecimal
+            || payload[DecimalScale] > 28 || (payload[DecimalSign] & ~DecimalNegative) != 0)
+            throw new InvalidDataException(
+                $"Calculated column '{column.Name}' holds a {payload.Length}-byte Decimal result that is not a "
+                + $"VT_DECIMAL: {Convert.ToHexString(payload)}.");
+
+        uint hi = BinaryPrimitives.ReadUInt32LittleEndian(payload[DecimalHigh..]);
+        ulong low = BinaryPrimitives.ReadUInt64LittleEndian(payload[DecimalLow..]);
+        return new decimal((int)(uint)low, (int)(uint)(low >> 32), (int)hi,
+            payload[DecimalSign] == DecimalNegative, payload[DecimalScale]);
+    }
+
+    /// <summary>The inverse of <see cref="DecodeDecimal"/>.</summary>
+    private static byte[] EncodeDecimal(decimal value)
+    {
+        int[] bits = decimal.GetBits(value); // [low, mid, high, flags]: scale in bits 16-23, sign in bit 31
+        var payload = new byte[DecimalSize];
+        BinaryPrimitives.WriteUInt16LittleEndian(payload, VariantDecimal);
+        payload[DecimalScale] = value.Scale;
+        payload[DecimalSign] = decimal.IsNegative(value) ? DecimalNegative : (byte)0;
+        BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(DecimalHigh), (uint)bits[2]);
+        BinaryPrimitives.WriteUInt64LittleEndian(payload.AsSpan(DecimalLow), (uint)bits[0] | ((ulong)(uint)bits[1] << 32));
+        return payload;
+    }
+
+    private const int DecimalSize = 16, DecimalScale = 2, DecimalSign = 3, DecimalHigh = 4, DecimalLow = 8;
+    private const ushort VariantDecimal = 0x000E;
+    private const byte DecimalNegative = 0x80;
 
     /// <summary>The envelope's leading status: 0 when the expression produced a value, otherwise the VBA
     /// runtime error number it raised. Read only after <see cref="Payload"/> has checked the width.</summary>

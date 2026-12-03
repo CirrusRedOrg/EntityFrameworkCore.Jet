@@ -166,7 +166,7 @@ internal static class AstBuilder
             throw new NotSupportedException("CREATE TEMPORARY TABLE is not supported.");
 
         string table = Identifier(ctx.table);
-        var columns = ctx.columnDefinition().Select(BuildColumnDefinition).ToList();
+        var columns = ctx.columnDefinition().Select(c => BuildColumnDefinition(c, ColumnStatement.CreateTable)).ToList();
 
         // Primary key, foreign keys and unique constraints come from both column-level (single-field)
         // and table-level (multi-field) constraints.
@@ -181,7 +181,19 @@ internal static class AstBuilder
         // the elements declared before each one (DeclaredAfter).
         var foreignKeyTokens = new List<int>();
         var uniqueTokens = new List<int>();
+        var checkTokens = new List<int>();
         int primaryKeyToken = int.MaxValue;
+
+        // A table has one primary key, declared once: a second PRIMARY KEY — on another column, on the same one, or a
+        // table-level one beside a column-level one, in either order — is refused, not merged into a composite key
+        // (verified vs ACE). A composite key is the table-level form's column list.
+        int primaryKeys = 0;
+        void DeclarePrimaryKey(int token)
+        {
+            if (++primaryKeys > 1)
+                throw new SqlParseException("Primary key already exists.");
+            primaryKeyToken = token;
+        }
 
         // A table constraint may be written anywhere among the columns, but ACE resolves each one as it reaches it,
         // against the columns declared so far: one naming a column written after it — or not at all — is refused
@@ -198,11 +210,11 @@ internal static class AstBuilder
         foreach (ColumnDefinitionContext cd in ctx.columnDefinition())
         {
             columnStarts.TryAdd(Identifier(cd.name), cd.Start.TokenIndex);
-            ColumnKeys keys = ColumnKeysOf(cd);
+            ColumnKeys keys = ColumnKeysOf(Identifier(cd.name), cd.columnConstraint());
             foreach (PrimaryKeyConstraintContext p in keys.PrimaryKeys)
             {
                 if (p.cname is not null) primaryKeyName = Identifier(p.cname);
-                primaryKeyToken = Math.Min(primaryKeyToken, p.Start.TokenIndex);
+                DeclarePrimaryKey(p.Start.TokenIndex);
             }
             foreach ((UniqueConstraint unique, int token) in keys.Uniques)
             {
@@ -222,9 +234,9 @@ internal static class AstBuilder
             {
                 case PrimaryKeyTableConstraintContext pk:
                     RequireDeclaredBefore(pk._columns.Select(Identifier), pk.Start.TokenIndex);
+                    DeclarePrimaryKey(pk.Start.TokenIndex);
                     primaryKey.AddRange(pk._columns.Select(Identifier));
                     if (pk.name is not null) primaryKeyName = Identifier(pk.name);
-                    primaryKeyToken = Math.Min(primaryKeyToken, pk.Start.TokenIndex);
                     break;
                 case UniqueTableConstraintContext uq:
                     RequireDeclaredBefore(uq._columns.Select(Identifier), uq.Start.TokenIndex);
@@ -239,6 +251,7 @@ internal static class AstBuilder
                     string? checkName = OptionalIdentifier(ck.name);
                     checks.Add(new CheckConstraint(checkName, CheckText(ck.checkBody(), table, checkName),
                         ctx.columnDefinition().Count(c => c.Start.TokenIndex < ck.Start.TokenIndex)));
+                    checkTokens.Add(ck.Start.TokenIndex);
                     break;
             }
         }
@@ -278,6 +291,8 @@ internal static class AstBuilder
             uniques[i] = uniques[i] with { DeclaredAfter = DeclaredAfter(uniqueTokens[i]) };
         for (int i = 0; i < foreignKeys.Count; i++)
             foreignKeys[i] = foreignKeys[i] with { DeclaredAfter = DeclaredAfter(foreignKeyTokens[i]) };
+        for (int i = 0; i < checks.Count; i++)
+            checks[i] = checks[i] with { DeclaredAfter = DeclaredAfter(checkTokens[i]) };
 
         return new CreateTableStatement(table, columns, primaryKey, foreignKeys, uniques, checks, primaryKeyName,
             primaryKeyToken == int.MaxValue ? 0 : DeclaredAfter(primaryKeyToken));
@@ -385,21 +400,65 @@ internal static class AstBuilder
             ? ctx.GetText()
             : ctx.Start.InputStream.GetText(Antlr4.Runtime.Misc.Interval.Of(ctx.Start.StartIndex, ctx.Stop.StopIndex));
 
+    private static AlterColumnAction BuildAlterColumn(AlterColumnActionContext a)
+    {
+        ColumnConstraintContext[] constraints = a.columnConstraint();
+        ColumnConstraints taken = ColumnConstraintsOf(constraints, ColumnStatement.AlterColumn);
+        // PRIMARY KEY, UNIQUE and REFERENCES apply to the column as ADD COLUMN applies them (verified vs ACE: each
+        // creates its index or relationship and is enforced).
+        string field = Identifier(a.field);
+        ColumnKeys keys = ColumnKeysOf(field, constraints);
+        return new AlterColumnAction(
+            field, TypeName(a.dataType()), Size(a.dataType()), Scale(a.dataType()),
+            taken.Default, taken.NotNull, IdentityOf(constraints), taken.RequiredFirst,
+            keys.PrimaryKey, keys.PrimaryKeyName, keys.Unique, keys.Reference);
+    }
+
+    private enum ColumnStatement { CreateTable, AddColumn, AlterColumn }
+
+    /// <summary>A column's DEFAULT (the last one written), its NULL / NOT NULL (true for NOT NULL, false for NULL,
+    /// null for neither), and whether NOT NULL is written before the DEFAULT.</summary>
+    private readonly record struct ColumnConstraints(string? Default, bool? NotNull, bool RequiredFirst);
+
+    /// <summary>A column's DEFAULT and nullability as ACE takes them in CREATE TABLE, ADD COLUMN and ALTER COLUMN
+    /// (verified, each): of two DEFAULTs the last value is kept, in the first one's place; NOT NULL before that place
+    /// writes Required first; and
+    /// three placements are syntax errors — NULL and NOT NULL side by side ahead of the DEFAULT, in any pairing;
+    /// a NULL after the DEFAULT, which ADD COLUMN takes unless another NULL or NOT NULL follows it; and NOT NULL
+    /// twice.</summary>
+    private static ColumnConstraints ColumnConstraintsOf(ColumnConstraintContext[] constraints, ColumnStatement statement)
+    {
+        static bool Nullability(ColumnConstraintContext c) => c is NotNullConstraintContext or NullableConstraintContext;
+        int firstDefault = Array.FindIndex(constraints, c => c is DefaultConstraintContext);
+        int lastDefault = Array.FindLastIndex(constraints, c => c is DefaultConstraintContext);
+        int notNull = Array.FindIndex(constraints, c => c is NotNullConstraintContext);
+        ColumnConstraintContext[] before = firstDefault < 0 ? constraints : constraints[..firstDefault];
+        ColumnConstraintContext[] after = firstDefault < 0 ? [] : constraints[(firstDefault + 1)..];
+
+        bool nullAfterDefault = statement == ColumnStatement.AddColumn
+            ? after.SkipLast(1).Where((c, i) => c is NullableConstraintContext && Nullability(after[i + 1])).Any()
+            : after.Any(c => c is NullableConstraintContext);
+        if (nullAfterDefault)
+            throw new SqlParseException(statement == ColumnStatement.CreateTable
+                ? "Syntax error in CREATE TABLE statement." : "Syntax error in ALTER TABLE statement.");
+        if (before.Skip(1).Where((c, i) => Nullability(c) && Nullability(before[i])).Any())
+            throw new SqlParseException("Syntax error in field definition.");
+        if (constraints.Count(c => c is NotNullConstraintContext) > 1)
+            throw new SqlParseException("Syntax error in CONSTRAINT clause.");
+
+        return new ColumnConstraints(
+            lastDefault >= 0 ? OriginalText(((DefaultConstraintContext)constraints[lastDefault]).defaultValue()) : null,
+            notNull >= 0 ? true : constraints.Any(c => c is NullableConstraintContext) ? false : null,
+            notNull >= 0 && (firstDefault < 0 || notNull < firstDefault));
+    }
+
     private static AlterTableStatement BuildAlterTable(AlterTableStatementContext ctx)
     {
         AlterTableAction action = ctx.alterTableAction() switch
         {
             AddColumnActionContext a => BuildAddColumn(a.columnDefinition()),
             AddConstraintActionContext a => BuildAddConstraint(a.tableConstraint(), Identifier(ctx.table)),
-            AlterColumnActionContext a => new AlterColumnAction(
-                Identifier(a.field), TypeName(a.dataType()), Size(a.dataType()), Scale(a.dataType()),
-                a.columnConstraint().OfType<DefaultConstraintContext>().FirstOrDefault() is { } d
-                    ? OriginalText(d.defaultValue())
-                    : null,
-                // NOT NULL → true, NULL → false, neither → null (leave the column's nullability unchanged).
-                a.columnConstraint().OfType<NotNullConstraintContext>().Any() ? true
-                    : a.columnConstraint().OfType<NullableConstraintContext>().Any() ? false : null,
-                IdentityOf(a.columnConstraint())),
+            AlterColumnActionContext a => BuildAlterColumn(a),
             AlterColumnSetDefaultActionContext a => new AlterColumnSetDefaultAction(
                 Identifier(a.field), OriginalText(a.defaultValue())),
             AlterColumnDropDefaultActionContext a => new AlterColumnDropDefaultAction(Identifier(a.field)),
@@ -417,34 +476,33 @@ internal static class AstBuilder
     /// TABLE.</summary>
     private static AddColumnAction BuildAddColumn(ColumnDefinitionContext ctx)
     {
-        ColumnKeys keys = ColumnKeysOf(ctx);
+        ColumnKeys keys = ColumnKeysOf(Identifier(ctx.name), ctx.columnConstraint());
         return new AddColumnAction(
-            BuildColumnDefinition(ctx),
-            keys.References.FirstOrDefault().Constraint,
-            keys.Uniques.FirstOrDefault().Constraint,
-            keys.PrimaryKeys.FirstOrDefault()?.cname is { } name ? Identifier(name) : null);
+            BuildColumnDefinition(ctx, ColumnStatement.AddColumn), keys.Reference, keys.Unique, keys.PrimaryKeyName);
     }
 
-    /// <summary>The keys a column's own constraints declare, for CREATE TABLE and ADD COLUMN alike: its PRIMARY KEY
-    /// constraints, a unique constraint per UNIQUE, and a foreign key per REFERENCES with where each sits in the
-    /// statement's text.</summary>
+    /// <summary>The keys a column's own constraints declare, for CREATE TABLE, ADD COLUMN and ALTER COLUMN alike: its
+    /// PRIMARY KEY constraints, a unique constraint per UNIQUE, and a foreign key per REFERENCES with where each sits
+    /// in the statement's text. ADD COLUMN and ALTER COLUMN apply the first of each.</summary>
     private readonly record struct ColumnKeys(
         List<PrimaryKeyConstraintContext> PrimaryKeys,
         List<(UniqueConstraint Constraint, int Token)> Uniques,
-        List<(ForeignKeyConstraint Constraint, int Token)> References);
-
-    private static ColumnKeys ColumnKeysOf(ColumnDefinitionContext column)
+        List<(ForeignKeyConstraint Constraint, int Token)> References)
     {
-        string name = Identifier(column.name);
-        ColumnConstraintContext[] constraints = column.columnConstraint();
-        return new ColumnKeys(
+        public bool PrimaryKey => PrimaryKeys.Count > 0;
+        public string? PrimaryKeyName => PrimaryKeys.FirstOrDefault()?.cname is { } name ? Identifier(name) : null;
+        public UniqueConstraint? Unique => Uniques.FirstOrDefault().Constraint;
+        public ForeignKeyConstraint? Reference => References.FirstOrDefault().Constraint;
+    }
+
+    private static ColumnKeys ColumnKeysOf(string name, ColumnConstraintContext[] constraints) =>
+        new(
             constraints.OfType<PrimaryKeyConstraintContext>().ToList(),
             constraints.OfType<UniqueColumnConstraintContext>()
                 .Select(u => (new UniqueConstraint(u.cname is null ? null : Identifier(u.cname), [name]),
                               u.Start.TokenIndex)).ToList(),
             constraints.OfType<ColumnReferencesConstraintContext>()
                 .Select(r => (BuildColumnReferences(r, name), r.Start.TokenIndex)).ToList());
-    }
 
     private static AlterTableAction BuildAddConstraint(TableConstraintContext tc, string table) => tc switch
     {
@@ -520,7 +578,7 @@ internal static class AstBuilder
         _ => ReferentialAction.NoAction, // null, NO ACTION, RESTRICT
     };
 
-    private static ColumnDefinition BuildColumnDefinition(ColumnDefinitionContext ctx)
+    private static ColumnDefinition BuildColumnDefinition(ColumnDefinitionContext ctx, ColumnStatement statement)
     {
         DataTypeContext type = ctx.dataType();
         int? size = Size(type);
@@ -529,19 +587,16 @@ internal static class AstBuilder
         string typeName = TypeName(type);
 
         bool compressed = ctx.columnConstraint().OfType<CompressionConstraintContext>().Any();
-        bool notNull = ctx.columnConstraint().OfType<NotNullConstraintContext>().Any();
         bool primaryKey = ctx.columnConstraint().OfType<PrimaryKeyConstraintContext>().Any();
         // OriginalText, not GetText: the DEFAULT (a leading = included) and the calculated expression are stored
         // verbatim and re-read by whichever engine opens the file, so their spacing and quoting have to survive
         // the round trip through the parser. A default is re-parsed and evaluated when a column is omitted on insert.
-        string? defaultSql = ctx.columnConstraint().OfType<DefaultConstraintContext>().FirstOrDefault() is { } d
-            ? OriginalText(d.defaultValue())
-            : null;
+        ColumnConstraints taken = ColumnConstraintsOf(ctx.columnConstraint(), statement);
         string? calculated = ctx.calculatedClause() is { } calc ? OriginalText(calc.expression()) : null;
 
         return new ColumnDefinition(
-            Identifier(ctx.name), typeName, size, scale, notNull, primaryKey, defaultSql, compressed,
-            calculated, IdentityOf(ctx.columnConstraint()));
+            Identifier(ctx.name), typeName, size, scale, taken.NotNull == true, primaryKey, taken.Default, compressed,
+            calculated, IdentityOf(ctx.columnConstraint()), taken.RequiredFirst);
     }
 
     /// <summary>A column's IDENTITY attribute — the last one written, when there are several — or null. ACE takes
@@ -597,7 +652,8 @@ internal static class AstBuilder
 
         var columns = ctx._columns.Select(Identifier).ToList();
         ViewDefinition definition = BuildViewDefinition(ctx.query);
-        return new CreateViewStatement(Identifier(ctx.name), columns, definition, OriginalText(ctx.query));
+        return new CreateViewStatement(Identifier(ctx.name), columns, definition, OriginalText(ctx.query),
+            BuildQueryExpression(ctx.query));
     }
 
     private static SqlStatement BuildCreateProcedure(CreateProcedureStatementContext ctx)
@@ -932,7 +988,7 @@ internal static class AstBuilder
     private static ViewDefinition BuildViewDefinition(QueryExpressionContext ctx)
     {
         if (ctx.setOperator().Length > 0)
-            throw new NotSupportedException("A UNION query is not a valid (simple) view.");
+            throw new NotSupportedException("Unions not allowed in a subquery.");   // ACE's message (verified)
         // TABLE t is SELECT * FROM t, and ACE stores it so (verified).
         if (ctx.queryTerm(0) is TableTermContext table)
             return new ViewDefinition(Distinct: false, Columns: [], [new ViewSource(Identifier(table.table), null)], Joins: [],
@@ -1707,20 +1763,22 @@ internal static class AstBuilder
     private static BetweenExpression BuildBetween(BetweenExprContext ctx) =>
         new BetweenExpression(BuildExpression(ctx.val), BuildExpression(ctx.lo), BuildExpression(ctx.hi), ctx.not is not null);
 
-    /// <summary>Parses an Access <c>#…#</c> date literal (e.g. <c>#1/1/1997#</c>, month/day/year) to a
-    /// <see cref="DateTime"/>. A time without a date is on 1899-12-30, day zero (verified vs ACE: #13:45:30# is
-    /// 1899-12-30 13:45:30), not on today.</summary>
-    internal static DateTime ParseDate(string text)
-    {
-        DateTime value = DateTime.Parse(text.Trim('#'), CultureInfo.InvariantCulture, DateTimeStyles.NoCurrentDateDefault);
-        return value.Date == DateTime.MinValue ? new DateTime(1899, 12, 30).Add(value.TimeOfDay) : value;
-    }
+    /// <summary>Parses an Access <c>#…#</c> date literal (e.g. <c>#1/1/1997#</c>) to a <see cref="DateTime"/>, as ACE
+    /// reads it — <see cref="VbaDateText"/>, the reader a calculated column's literal goes through too.</summary>
+    internal static DateTime ParseDate(string text) =>
+        VbaDateText.TryParseLiteral(text[1..^1], out DateTime value)
+            ? value
+            : throw new SqlParseException($"Syntax error in date in query expression '{text}'.");
 
+    // DELIBERATE DUPLICATE (the owner's decision, 2026-11-23; CLAUDE.md "One copy of every function"): LibRed.Core's
+    // CalculatedExpression.ParseInteger and ParseNumber copy ParseInteger and ParseNumber, since LibRed.Core cannot
+    // reference this project and project references stay as they are. A change to either is made to both.
     /// <summary>A number written with a decimal point or an exponent, as ACE reads it (verified vs ACE, over OLE DB):
-    /// a whole number a Long holds is a Long (<c>3.0</c>, <c>1E5</c>); a number a Decimal holds exactly is a Decimal
-    /// of the digits written (<c>1.50</c>, <c>15E-1</c>, <c>1E-28</c>, <c>3E9</c>, <c>7.9E28</c>); and anything
-    /// else is a Double — a Decimal's 29th place (<c>1.5E-28</c>), past its range (<c>1E29</c>), and a whole number
-    /// past a Long written with a point and no exponent (<c>3000000000.0</c>).</summary>
+    /// a whole number a Long holds is a Long (<c>3.0</c>, <c>11.0</c>, <c>1E5</c>, <c>2.0E1</c>); a number a Decimal holds
+    /// exactly is a Decimal of the digits written (<c>1.50</c>, <c>15E-1</c>, <c>1E-28</c>, <c>3E9</c>, <c>7.9E28</c>,
+    /// and <c>2147483648.0</c>, past a Long); and anything else is a Double — a Decimal's 29th place (<c>1.5E-28</c>),
+    /// past its range (<c>1E29</c>), and a number written with a point and no exponent whose whole part ends in a zero
+    /// (<c>10.0</c>, <c>20.</c>, <c>1000.0</c>, <c>-10.0</c>, <c>2147483650.0</c>, while <c>105.0</c> is a Long).</summary>
     private static object ParseNumber(string text)
     {
         // The value as mantissa × 10^exponent, the mantissa's trailing zeros moved into the exponent.
@@ -1744,10 +1802,11 @@ internal static class AstBuilder
         var largest = new BigInteger(decimal.MaxValue);
         if (exponent >= 0)
         {
+            // Written with a point and no exponent, trailing zeros before the point make it a Double.
+            if (point >= 0 && e < 0 && exponent > 0) return double.Parse(text, CultureInfo.InvariantCulture);
             BigInteger whole = exponent <= 28 ? mantissa * BigInteger.Pow(10, exponent) : largest + 1;
             if (whole >= int.MinValue && whole <= int.MaxValue) return (int)whole;
-            if (BigInteger.Abs(whole) > largest || point >= 0 && e < 0)
-                return double.Parse(text, CultureInfo.InvariantCulture);
+            if (BigInteger.Abs(whole) > largest) return double.Parse(text, CultureInfo.InvariantCulture);
         }
         else if (-exponent > 28 || BigInteger.Abs(mantissa) > largest)
             return double.Parse(text, CultureInfo.InvariantCulture);
@@ -1755,6 +1814,10 @@ internal static class AstBuilder
             CultureInfo.InvariantCulture);
     }
 
+    // DELIBERATE DUPLICATE (the owner's decision, 2026-11-23; CLAUDE.md "One copy of every function"): LibRed.Core's
+    // CalculatedExpression.ParsePower, IsSignedNumber and ParseOperand copy SignedNumber, PowerChain and BuildPower, since
+    // LibRed.Core cannot reference this project and project references stay as they are. A change to either is made to
+    // both.
     /// <summary>
     /// A minus written directly against a number that begins with a digit is part of that number, which is then a single
     /// operand binding tighter than <c>^</c> (verified vs ACE: <c>-2 ^ 2</c> is 4 and <c>2 ^ -2 ^ 2</c> is 0.0625, while

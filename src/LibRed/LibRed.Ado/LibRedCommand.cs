@@ -163,12 +163,16 @@ public sealed class LibRedCommand : DbCommand
     /// ends the clause, and the query it declares for follows. Such a fragment is carried onto the next one
     /// so the pair reaches the engine as the one statement it is — the form every stored parameterized
     /// query reads back as.</para>
+    /// <para>Nor does a <c>;</c> end a query that a set operator goes on with: ACE runs
+    /// <c>SELECT …; UNION SELECT …</c> as the one UNION query (verified), so a fragment the next one continues with
+    /// UNION, INTERSECT or EXCEPT is carried onto it the same way, its semicolon kept: the grammar takes one before a
+    /// set operator, and a stored UNION keeps it in its segment's text, as ACE's does.</para>
     /// </summary>
     public static IEnumerable<string> SplitStatements(string sql)
     {
         int start = 0;
         char quote = '\0'; // the closing delimiter we're inside, or '\0' at top level
-        string prefix = string.Empty; // a PARAMETERS clause awaiting its query
+        string prefix = string.Empty; // a PARAMETERS clause awaiting its query, or a query its set operation goes on with
         for (int i = 0; i < sql.Length; i++)
         {
             char c = sql[i];
@@ -183,7 +187,10 @@ public sealed class LibRedCommand : DbCommand
                 string part = sql[start..i].Trim();
                 if (part.Length > 0)
                 {
-                    if (IsParametersClause(part)) prefix += part + "; ";
+                    if (StartsWithKeyword(part, "PARAMETERS")
+                        || (sql.AsSpan(i + 1).TrimStart() is var next
+                            && (StartsWithKeyword(next, "UNION") || StartsWithKeyword(next, "INTERSECT") || StartsWithKeyword(next, "EXCEPT"))))
+                        prefix += part + "; ";
                     else { yield return prefix + part; prefix = string.Empty; }
                 }
                 start = i + 1;
@@ -197,9 +204,11 @@ public sealed class LibRedCommand : DbCommand
         else if (prefix.Length > 0) yield return prefix.TrimEnd(' ', ';');
     }
 
-    private static bool IsParametersClause(string statement) =>
-        statement.StartsWith("PARAMETERS", StringComparison.OrdinalIgnoreCase)
-        && (statement.Length == "PARAMETERS".Length || char.IsWhiteSpace(statement["PARAMETERS".Length]));
+    /// <summary>Whether <paramref name="text"/> begins with the word <paramref name="keyword"/>: followed by white space,
+    /// a parenthesis or nothing, so a longer name that begins with it does not count.</summary>
+    private static bool StartsWithKeyword(ReadOnlySpan<char> text, string keyword) =>
+        text.StartsWith(keyword, StringComparison.OrdinalIgnoreCase)
+        && (text.Length == keyword.Length || char.IsWhiteSpace(text[keyword.Length]) || text[keyword.Length] == '(');
 
     private Engine.QueryEngine RequireEngine() =>
         Connection?.Engine ?? throw new InvalidOperationException("Connection is not open.");

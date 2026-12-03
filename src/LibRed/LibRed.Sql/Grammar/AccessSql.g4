@@ -87,7 +87,8 @@ createTableStatement
       LPAREN (columnDefinition | tableConstraint) (COMMA (columnDefinition | tableConstraint))* RPAREN
     ;
 
-// CREATE VIEW view [(field1, …)] AS selectstatement. The body is a SELECT (UNION accepted too).
+// CREATE VIEW view [(field1, …)] AS selectstatement. The body is a single SELECT: the grammar takes a UNION here,
+// and the AST builder refuses it, as ACE does ("Unions not allowed in a subquery.").
 createViewStatement
     : CREATE VIEW name=identifier
       (LPAREN columns+=identifier (COMMA columns+=identifier)* RPAREN)?

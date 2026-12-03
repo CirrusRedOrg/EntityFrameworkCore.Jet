@@ -62,14 +62,32 @@ The JES surface. Every function in the VBA library is accounted for: it is here,
 `CBool` `CByte` `CInt` `CLng` `CSng` `CDbl` `CCur` `CStr` `CDate` `CVDate` `CVar`
 
 - A **Boolean** converts as VARIANT_BOOL, so True is **-1**, not 1: `CInt`/`CLng`/`CSng`/`CDbl`/`CCur` all give
-  -1, and `CByte` overflows because a byte cannot hold it.
+  -1, and `CByte` overflows because a byte cannot hold it — except over a VBA Boolean (the next point), whose
+  True `CByte` makes 255.
+- `CByte` keeps a Byte's range but is an **Integer** to the expression that uses it, as ACE's is: `VarType(CByte(1))`
+  is 2, `TypeName` "Integer", its negation an Integer, and stored in a binary column it is two bytes, `01 00`, where a
+  GUID column refuses it. It stays one through a choice, an aggregate, a derived table and a scalar subquery, and is
+  written by INSERT … SELECT as ACE writes it. A column of it is declared a **Byte**, where
+  ACE's is an Integer — the values agree — and a choice between it and a Byte column is a Byte, where ACE's is a
+  Long. Adding or multiplying two of them gives a Long where ACE keeps an Integer (VarType 3 against 2), as for
+  `CInt`: whole-number arithmetic takes C#'s result types.
 - `CStr` renders a Double at **15 significant digits** and a Single at **7** (the OA/VB convention, not .NET's
-  shortest round-trippable form), and a Boolean as `"-1"` — the Jet Expression Service's answer, where the VBA
-  runtime proper would say `"True"`.
+  shortest round-trippable form). A comparison's Boolean, `Not`'s, and a Yes/No column's are `"-1"` or `"0"`; the
+  VBA Boolean that `IsNull`, `IsEmpty`, `IsError`, `IsMissing`, `IsObject`, `IsNumeric`, `IsDate`, `CBool` and `Like`
+  give is `"True"` or `"False"`, there and wherever a Variant is written as text (`&`, `Str`, `Format`, `Len`, `UCase`,
+  `Left`, `Mid`, `InStr`, `StrComp` …). A function taking a String (`Asc`, `Val`, `Replace`, `StrReverse`,
+  `InStrRev`) and a comparison with text read even that one as `"-1"` or `"0"` (verified vs ACE).
 - `CBool` accepts a numeric string (`"-1"`) and a non-integral number.
-- `CCur` rounds to 4 decimal places, and is ACE's route to a decimal.
+- `CCur` rounds to 4 decimal places, half to even, and is ACE's route to a decimal. A Double or Single is taken at
+  its exact binary value, not its 15 (or 7) significant digits: `CCur(0.00005)` is 0.0001, `CCur(2.00005)` is
+  2.0000 and `CCur(0.03125)` is 0.0312.
 - `CVDate` is `CDate`: a Date, not a Variant (`VarType` 7).
 - `CVar` makes a **Variant** — see below.
+- **In a query, a Null argument gives Null**, deliberately unlike ACE, which raises *"Invalid use of Null"* from
+  every one of these but `CVar`. The plain conversions return a Variant, which can hold Null, so LibRed lets them
+  propagate it as any SQL expression does; the `$` forms, which return a String, raise as ACE does
+  ([Name variants](#name-variants---b--w)). A **calculated column** keeps the VBA rule: `CDbl` over a Null raises
+  there, where ACE caches error 94 that its own reader then refuses, so LibRed refuses the write.
 
 (Verified against ACE in `LibRed.Core.Tests.AceVbaConversionProbeTest`.)
 
@@ -120,16 +138,64 @@ by `&`: `Nz(Null) + 2` is 2, `Nz(Null) & 'x'` is `'x'`, `Len(Nz(Null))` is 0 and
 Long (Int32) where ACE's is an Integer (Int16); the rest are Doubles. An argument outside a function's domain (`Sqr(-1)`, `Log(0)`) is an invalid
 procedure call, and a result past a Double an overflow.
 
+Arithmetic on Longs past a Long's range is a Double, as OLE Automation's arithmetic makes it (verified vs ACE:
+`VarType(2147483647*2)` is 5, and so in a calculated column); a query's result column of the Longs' type cannot hold
+it, so `SELECT 2147483647*2` is an overflow. A `DateDiff` count past a Long is a Double the same way (verified, ACE 2010
+and Microsoft 365: `VarType(DateDiff("s", #1970-01-01#, #0101-01-01#))` is 5, and it compares, divides and converts as
+that number), and a bare `DateDiff` result past a Long is the overflow. A negative zero is written `-0` as text — `&`, `Str`, `CStr`, `Format` and a
+Text column alike — as the Microsoft 365 runtime writes it (verified: `-[Qty]^2` over 0, `CStr(-CDbl(0))`,
+`CStr(CDbl(0) * -1)`). ACE 2010 writes `"0"` instead, and `Str` `" 0"`; whether the engine version or the bitness
+decides that is not known, and LibRed writes what Microsoft 365 writes.
+
 ### String
 
 `Len` `LCase` `UCase` `Trim` `LTrim` `RTrim` `Left` `Right` `Mid` `InStr` `InStrRev` `Replace` `Space` `String`
 `StrReverse` `StrComp` `StrConv` `Str` `Val` `Chr` `Asc` `Hex` `Oct`
 
 - `Trim`/`LTrim`/`RTrim` strip the space and the ideographic space U+3000 — nothing else.
+- **Only ASCII digits are digits** (verified vs ACE): to `Val` another digit — Arabic-Indic, full-width — ends the
+  number (`Val('1٣')` is 1, `Val('2５7')` 2), text holding one is no date (`IsDate` is False), and a calculated
+  column's expression holding one is refused as a syntax error.
+- `Val` skips the space, tab, CR, LF and the ideographic space U+3000 wherever they stand, and no other space: a
+  no-break or em space ends the number (verified vs ACE).
+- **A function's name is matched by ACE's own case table**, the same on every platform: `abs` and `ABS` are `Abs`,
+  but a long s or a dotless i is no s or i, so `Abſ` and `ſum` are undefined functions, in a query and a
+  calculated column alike (verified vs ACE).
+- **`UCase`, `LCase`, `StrConv` 1–3 and `Format`'s `<` and `>` case by ACE's own table**, the one `LIKE` folds by
+  (verified vs ACE over every BMP character but the surrogates): 973 pairs, and every other character left as it
+  is — Cherokee, `ı`, `İ`, `ß`, `µ`, `ǅ` and `ς` among them, which a runtime's casing changes.
 - **`LTrim(x, characters)` / `RTrim(x, characters)`** (a LibRed extension, SQL Server 2022's): the second
   argument is a **set** of characters, not a substring — every leading (or trailing) character that appears
   anywhere in it is removed, stopping at the first that does not. An empty set strips nothing; either argument
   Null gives Null. ACE takes only the one argument, and `Trim` takes only the one here too.
+- **`InStr`, `InStrRev` and `Replace` do not search in the database's collation** (verified vs ACE). Case folds by
+  the table `LIKE` uses — ACE's own, narrower than any runtime's — and everything a collation folds or ignores
+  counts: trailing spaces, hyphens, apostrophes, accents, width, kana and ignorable characters, so
+  `InStr('ab ', 'ab  ')` and `InStr('co-op', 'coop')` are 0.
+  - The compare argument is a **locale ID**: 0 is a binary search, 1 the user's locale and anything else the ID
+    itself. `-1` is an invalid procedure call. `2`, the documented database comparison, is one too for `InStr`;
+    `InStrRev` and `Replace` take it as the locale ID it also is, and take 1024 as the user's locale. `InStr`
+    refuses an argument only once there is something to search: `InStr(1, '', 'a', 2)` is 0. A Null argument gives
+    Null, where ACE raises a type mismatch.
+  - With no compare argument the search is under the **database's** locale ID, its sort ID included, read as the
+    argument would be: a database whose ID is 1 searches under the user's locale, and in one whose ID is 2
+    `InStr` is an invalid procedure call.
+  - The locale ID decides which letters are **spelt out**: `ß` as `ss`, `æ` as `ae`, `œ` as `oe`, `þ` as `th`,
+    capitals likewise. All of them for 1031, 1033, 1034, 1035, 1036, 1040, 1043, 1046, 1053, 2055, 2057, 2058,
+    2060, 2064, 2067, 2070, 3081, 3082, 3084, 4105, 4108 and 5129 — and, in `InStrRev` and `Replace` only, 4103
+    and 5127; all for 3079 (Austrian German), with `ß` as `sz`; all but `þ` for 1055 (Turkish); `ß` and `œ` for
+    1030, 1039 and 1044 (Danish, Icelandic, Norwegian Bokmål); `ß` alone for 1029, 1038, 1045 and 1051 (Czech,
+    Hungarian, Polish, Slovak); and none for any other — the neutral IDs, and an alternate sort of a listed one
+    such as German phone book (0x10407), included.
+  - `InStr` and `InStrRev` match letter by letter, inside a spelt-out letter too, and answer with the character
+    the match begins in: `InStr('ß', 's')` is 1 and `InStr('aßb', 'sb')` 2. `Replace` takes whole characters
+    only: `'ss'` replaces `ß` and `'s'` does not.
+  - A number is a locale ID when the runtime knows it as one, or when it is one of those Windows takes besides
+    (measured over -2 to 65535 and sort IDs 1 to 15 of every language ID ACE accepts, for each of the three
+    functions): 1024, 2048, 3072, 4096, 0x2000–0x4C00 in steps of 0x400, 0x4C09, 140, 1127, 1137, 1142, 1164 and
+    2305. `StrConv`'s locale argument takes the same IDs (verified vs ACE for each of those).
+  - The user's locale (compare 1, and 1024 to `InStrRev` and `Replace`) is, in ACE, the user's default locale.
+    LibRed takes it on every platform as .NET's current culture.
 - `Asc` and `Chr` work in the system ANSI code page (`Chr` takes 0–255).
 - A value that is not text is read as `CStr` writes it.
 
@@ -144,6 +210,48 @@ procedure call, and a result past a Double an overflow.
 `Time` and `TimeValue` sit on the Jet epoch 1899-12-30. `Now` and `Time` read the clock in whole seconds, the
 fraction dropped, as ACE does; elsewhere LibRed keeps milliseconds where ACE rounds to the second.
 
+#### Date literals
+
+A `#…#` literal and text converted to a date (`CDate`, `CVDate`, `DateValue`, `TimeValue`, `IsDate`, text stored
+into a Date/Time column) are one reading: OLE Automation's string-to-date conversion (`VbaDateText`, one source file
+compiled into LibRed.Sql and LibRed.Core). A literal reads it in US English whatever the machine's settings, and takes
+no comma; a conversion reads it in the regional settings, where the regional order of day and month comes first and
+the regional names and separators count. Measured over OLE DB on an en-AU machine (`d/MM/yyyy`) under several
+thread locales, none of which changed a single reading of either (`DateLiteralAccessTests`). A literal's rules:
+
+- **Three numbers** are tried as month/day/year, then year/month/day, then day/month/year (a conversion: the
+  regional order, then year/month/day, then the regional order swapped — `CDate('31/2/1')` is 2031-02-01 in en-AU),
+  and the first that is a real date wins: `#12/1/2020#` is 1 December, `#13/1/2020#` 13 January 2020, `#20/1/13#` 2020-01-13, `#13/1/20#`
+  2013-01-20; `#13/13/2020#`, `#2/29/2021#` and `#2020/13/1#` are refused.
+- **Two numbers** are tried as month/day of the current year, then day/month, then month/year, then year/month:
+  `#13/1#` is 13 January this year, `#1/99#` and `#99/1#` January 1999, `#1/2020#` January 2020; `#13/2020#` is
+  refused, as is a single number (`#2020#`).
+- **A year below 100** takes the window 1950–2049 however many digits it is written with — `#1/1/0009#` is 2009,
+  `#1/1/0050#` 1950 — while 100 and up are as written (`#1/1/0100#` is year 100). The window measured is Windows'
+  current default; whether ACE follows the user's two-digit-year setting was not measured (the setting was left
+  alone). LibRed's window is fixed.
+- **A month name** is the English name or any prefix of it of three letters or more, in any case (`Sept`, `Janu`,
+  `sEpTeMbEr`; not `Ja` or `Janux`), anywhere among the parts. Two numbers beside it are day then year, else year then
+  day (`#20 Jan 13#` is 2013-01-20, `#2020 Jan 13#` 2020-01-13); one is the day of the current year, else the year
+  (`#Jan 13#`, `#Jan 32#` is 2032-01-01).
+- **Separators** are `/`, `-` and spacing (spaces or tabs), mixed freely; leading zeros, runs of spaces and spaces
+  around a separator (`#1 / 13 / 2020#`) are fine. A date separator never touches a time (`#1/13/2020-13:45#` and
+  `#13:45-1/13/2020#` are refused). A full stop between date parts (`#1.13.2020#`), a comma, a day name, a sign, an
+  empty part, a fourth number or a second month name is refused. A conversion also takes a comma (`CDate('1,2020')`
+  is January 2020).
+- **A time** is `h:m` or `h:m:s` (hours 0–23, minutes and seconds 0–59), either separator a colon or a full stop
+  (`#13.45#` is 13:45, `#13.45:30#` 13:45:30, `#13:45.5#` 13:45:05; a trailing full stop is refused), or an hour with AM/PM
+  (`#1 PM#`), before or after the date. `AM`, `PM`, `A` and `P` count in any case: PM adds twelve below 12
+  (`#0:30 PM#` is 12:30), AM makes 12 midnight, and either is ignored from hour 13 (`#13:00 AM#` is 13:00). A bare
+  hour (`#1/13/2020 13#`), AM/PM with no time, two times and `p.m.` are refused. A time alone is on 1899-12-30.
+
+**LibRed's extension**, in a literal and a conversion alike: seconds written after colons may carry a fraction of one
+to seven digits, `h:m:s.fff`, read to the 100-ns tick — `#1/13/2020 13:45:30.25#` is 13:45:30.250. ACE refuses any fraction (`#13:45:30.5#` is a syntax error there),
+but LibRed keeps sub-second parts in a Date/Time and a `DATETIME2` holds them to the tick, so without it no literal
+could equal such a value. A fraction after `h:m` with no seconds, or of eight digits or more, is still refused.
+
+A refused literal is ACE's *"Syntax error in date in query expression"*, in LibRed a `SqlParseException`.
+
 ### Formatting
 
 `Format` `FormatCurrency` `FormatNumber` `FormatPercent` `FormatDateTime` `Partition`
@@ -156,6 +264,8 @@ are locale-dependent by design. `Partition` gives a `"lower:upper"` range-bucket
 - `IIf` — only the branch taken is evaluated.
 - `Choose` — 1-based; an index out of range gives Null.
 - `Switch` — the first true condition's value; the arguments come in pairs.
+- `x Like '%'`, the pattern written as just `%`, is `x Is Not Null` in a query: a comparison's -1 or 0, False for
+  Null, not a `Like`'s VBA Boolean (verified vs ACE).
 
 ### Inspection
 
@@ -180,7 +290,11 @@ an array argument, so have no scalar-SQL form.
 
 - **`$` — string-returning** (`Left$`, `UCase$`, `Chr$`, `Str$`, `Format$`, …): the lexer allows a trailing `$` on
   an identifier and the evaluator strips it before dispatch, so **every** function gains its `$` form and computes
-  the same value. (ACE exposes `$` only for classic functions; the alias is harmless where ACE doesn't.)
+  the same value — except that a String cannot hold Null, so where the plain name gives Null the `$` form raises:
+  *"Invalid use of Null"* for `Hex$` `Oct$` `Str$` `String$`, *"Data type mismatch"* for the text functions
+  (`LCase$` `Left$` `Mid$` `Trim$` …); `Format$` gives `""` as `Format` does. `Date$()` and `Time$()` are text in a
+  fixed form, `"mm-dd-yyyy"` and `"hh:mm:ss"`, whatever the locale (verified vs ACE 2010 and Microsoft 365). (ACE
+  exposes `$` only for classic functions; the alias is harmless where ACE doesn't.)
 - **`B` — byte-based** on the UTF-16 layout (2 bytes/char): `AscB` `LenB` `LeftB` `RightB` `MidB` `InStrB`
   (`LenB('abc')` = 6). `ChrB` is intentionally **absent** (ACE's JES has none either).
 - **`W` — wide / Unicode**: `AscW` (the first character's UTF-16 code unit, signed) · `ChrW` (the character for a
@@ -287,8 +401,9 @@ Two standard predicates, operators rather than functions, both never Null (ACE r
   is an empty one. A separator and at least two values.
 - **`TRANSLATE(text, characters, translations)`**, SQL Server's — each character of the text that is one of
   `characters` becomes the one at the same place in `translations`, once: `TRANSLATE('abc', 'ab', 'bc')` is `'bcc'`.
-  It is what as many `Replace` calls would do, so a character matches as `Replace` matches text, in the database sort
-  order. A surrogate pair is one character. Any argument Null gives Null; `characters` and `translations` must have
+  A character matches one of `characters` as `Replace` with no compare argument matches a whole character, one
+  character at a time — so, unlike `Replace`, two characters of the text never match one spelt-out letter:
+  `TRANSLATE('ss', 'ß', 'x')` is `'ss'`. A surrogate pair is one character. Any argument Null gives Null; `characters` and `translations` must have
   as many characters.
 
 ### Date and time
@@ -298,7 +413,7 @@ Two standard predicates, operators rather than functions, both never Null (ACE r
   milliseconds. `SysDateTime` and `SysUtcDateTime` are its `datetime2`, and keep the 100-ns ticks a `DATETIME2` holds.
 - **`DatePart`** also takes `"ms"`, `"mcs"` and `"ns"`: the millisecond, microsecond and nanosecond of the time.
 - **`DateAdd`** also takes `"ms"`.
-- **`DateDiff`** also takes `"ms"` — Returns an Int32
+- **`DateDiff`** also takes `"ms"` — an Int32, and past a Long a Double, as every interval's count is
 - **`DateDiff_Big(interval, date1, date2, …)`**, Returns an Int64
 
 ACE's interval list stops at `"s"`.

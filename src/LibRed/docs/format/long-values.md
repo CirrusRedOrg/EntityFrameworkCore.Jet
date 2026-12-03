@@ -39,8 +39,10 @@ Flags (byte `0x03` masked with `0xC0`; its low six bits belong to the length):
 > oversized record gets, and `CompactDatabase` does not repair such a row: it drops the value.
 >
 > **The tag is minted per write of the chain**, not per write of the row: inserting stamps both copies,
-> rewriting the value writes a new chain and a fresh stamp in both, updating another column of the same row
-> leaves it untouched, and a value that shrinks to the single-page form drops both to zero. The check also
+> rewriting the value writes a new chain and a fresh stamp in both — setting it to the value it already holds
+> (`SET M = M`) included, which rewrites a 3000-character memo's chain in the same pages and slots with a new
+stamp (verified) — updating another column
+> of the same row leaves it untouched, and a value that shrinks to the single-page form drops both to zero. The check also
 > fires only when the long value is **materialised** — ACE will happily `UPDATE` another column of a row
 > whose stamp disagrees, and refuse the moment anything reads the memo.
 >
@@ -104,6 +106,14 @@ character at both ends, 536,870,911 accepted and 536,870,912 refused.
 | 65 … 3816 bytes | one LVAL page | `0x40` |
 | ≥ 3817 bytes | chained across LVAL pages | `0x00` |
 
+> **A row with no room for its inline values moves them to pages** (measured, INSERT). ACE builds the record with
+> every value of 64 bytes or less inline and, while it is past the 4060-byte record cap, moves the next one still
+> inline, in column order, to a single LVAL page (`0x40`) — the first memo even when a later one is larger, and
+> only as many as the record needs. Memo and OLE values move alike; an empty value is never moved and stays inline
+> (`0x80`, length 0), the next one moving in its place. With none left to move it refuses: "Record is
+> too large." An UPDATE that grows the record past the cap moves nothing and is refused the same way, even where
+> moving a value would let the row fit.
+
 > **3816 is not the same number as the 4076-byte chunk row**: a writer that uses 4076 as its single-page
 > threshold keeps 3817–4076 byte values on one page where ACE chains them. A plain `LONGCHAR` and a
 > `WITH COMP` one behave identically, 1908 characters (3816 bytes) staying single-page and 1909 (3818)
@@ -138,7 +148,7 @@ usage-map pointers, terminated by a `col_num` of `0xFFFF`. Iterate reading 10-by
 
 | Offset | Size | Meaning |
 | --- | --- | --- |
-| `0x00` | 2 | `col_num` — the column's index; `0xFFFF` terminates the list |
+| `0x00` | 2 | `col_num` — the column's id (descriptor `0x05`); `0xFFFF` terminates the list |
 | `0x02` | 4 | `used_pages` pointer (1-byte row + 3-byte page) to the column's owned-pages usage map |
 | `0x06` | 4 | `free_pages` pointer (1-byte row + 3-byte page) to its free-pages usage map |
 
@@ -149,7 +159,9 @@ list (terminator included) counts toward the definition, not free space.
 > OLE (`0x0B`)** columns appear here — *not* plain **Text (`0x0A`)**, even though Text is
 > variable-length — because only memo/OLE have their own long-value (LVAL) page chains that need
 > usage maps; Text is stored inline in the row (verified): every entry is a Memo or OLE column, and **a table with Text columns but no memo/OLE has an
-> empty list**. So mdbtools' name is imprecise; the list is keyed to long-value columns.
+> empty list**. So mdbtools' name is imprecise; the list is keyed to long-value columns. The one entry whose
+> column is not declared Memo or OLE is a **calculated column with a Memo result**, which ACE declares Text
+> and still gives its maps ([page-02b §3.4a](page-02b-columns.md)).
 
 ### Dropping a long-value column
 
@@ -230,8 +242,14 @@ the long values:
 > it **sets that page's bit in the column's owned-pages *and* free-pages maps** — both §3.3.2
 > pointers are parsed from the TDEF (`TableDefinition.LongValueOwnedMaps` / `LongValueFreeMaps`, keyed
 > by column id) and the inline bitmap bit is set. **Pages are packed like Access:** a value up to one row
-> is appended to the first **free-map** page with room (many small values share a page as separate rows);
-> only when none has room is a fresh page allocated (owned + free). A page is dropped from the free map
+> is appended to a **free-map** page (many small values share a page as separate rows), and which one depends
+> on its size, measured by its uncompressed bytes. A value of **256 bytes or fewer** goes to the map's **first**
+> page — every page the map offers has room for one. A **larger** value is offered **only the map's last page**,
+> and takes a fresh page (owned + free) when that one has no room, even though an earlier page has (verified:
+> beside pages with 2,278 and 478 bytes free, 256 bytes went to the first, 258–400 bytes to the last, 600 bytes
+> to a new page; beside 478 and 1,976, every size up to 1,200 bytes went to the last, and a second 1,200-byte
+> value, once the last page had 774 bytes left, took a new page). The order is the map's page order, not the
+> order of writing, and the session's earlier statements do not change it. A page is dropped from the free map
 > once it can't hold a **256-byte** value and its 2-byte slot — **257 bytes free or fewer** (verified vs ACE,
 > memo and OLE alike: 257 free leaves the map, 258 stays) — not once it can't hold the smallest long value; a
 > page is also kept when a value too large for it goes elsewhere. This reproduces Access's
@@ -257,9 +275,10 @@ remainder and continue into a reservation from the next bitmap. The bitmap selec
 > **The terminating `0xFFFF` is mandatory on write — even for a table with no long-value
 > columns** (where the list is empty and the `0xFFFF` is the only bytes here). Omitting it makes
 > Access reject the whole table with *"Unrecognized database format"* even though every other byte
-> of the TDEF is valid (verified vs ACE). LibRed's reader doesn't
-> consume this list (it stops after the named indexes; long values are located via the in-row LVAL
-> pointer, not these maps), but the terminator **must be written**. A table with memo/OLE columns must
+> of the TDEF is valid (verified vs ACE). LibRed's reader requires it too: it parses the list, and refuses a
+> definition whose list does not end with the terminator exactly at the definition's length
+> ([page-02a §3.1](page-02a-tdef.md), *Variable-region guardrails*). Reading a value does not go through these
+> maps — it follows the in-row LVAL pointer — but every write and free of one does. A table with memo/OLE columns must
 > additionally allocate the usage-map records and emit a real `{col_num, used, free}` entry per long-value
 > column (verified vs ACE).
 >

@@ -1,32 +1,13 @@
 using System.Globalization;
 
-namespace LibRed.Storage.Types;
+namespace LibRed;
 
 /// <summary>
-/// Text read as a date and time the way <c>CDate</c> reads it — OLE Automation's own parser rather than .NET's
-/// (verified vs ACE; documented at
-/// https://learn.microsoft.com/en-us/office/vba/Language/Concepts/Getting-Started/type-conversion-functions).
+/// Text read as a date the way ACE reads it: <c>CDate</c> and the other conversions in the regional settings, a
+/// <c>#…#</c> literal in US English with no comma. Shared by LibRed.Sql and LibRed.Core. The rules are in
+/// docs/functions.md, "Date literals", and pinned against ACE by <c>DateLiteralAccessTests</c>.
 /// </summary>
-/// <remarks>
-/// <list type="bullet">
-/// <item>The text is numbers and words split by separators. <c>/</c> <c>-</c> <c>,</c>, spaces and the regional date
-/// separator split a date; <c>:</c> <c>.</c> and the regional time separator split a time, so <c>2.5</c> is 02:05.
-/// A regional date separator of <c>.</c> makes it a date separator instead.</item>
-/// <item>A time is two or three numbers split by time separators, or one number with AM or PM; hours run to 23 and
-/// minutes and seconds to 59. AM or PM moves an hour up to 12 (12 AM is midnight) and leaves a later one alone.
-/// A time may come before or after the date.</item>
-/// <item>A date of two numbers takes the regional order of day and month, then the other order, then month and year
-/// (<c>1,2020</c> is January 2020); with no year it is in the current year. Three numbers are year, month and day
-/// when the first cannot be a day, otherwise in the regional order, then with day and month swapped.</item>
-/// <item>A month name, full or abbreviated, takes one number as its day, or as its year when it cannot be one
-/// (<c>Feb 30</c> is 2030-02-01), or two as day and year. A day-of-week name is not recognised.</item>
-/// <item>A year under 100 is placed by the calendar's two-digit window (<c>0</c> is 2000, <c>99</c> 1999); a year past
-/// 9999 is invalid.</item>
-/// <item>Anything else — one bare number, a stray separator, an unknown word — is not a date, and the caller reads the
-/// text as a number instead.</item>
-/// </list>
-/// </remarks>
-public static class VbaDateText
+internal static class VbaDateText
 {
     private enum Kind { Number, Month, Meridiem, DateSeparator, TimeSeparator }
 
@@ -36,16 +17,30 @@ public static class VbaDateText
 
     private const int Dot = 1;
 
-    public static bool TryParse(string text, CultureInfo culture, out DateTime value)
+    /// <summary>The value of a date separator that is only spacing, which a time may follow.</summary>
+    private const int Spacing = 1;
+
+    /// <summary>The culture a <c>#…#</c> literal is read in, whatever the machine's: US English, with its fixed
+    /// two-digit window.</summary>
+    private static readonly CultureInfo LiteralCulture = CultureInfo.GetCultureInfo("en-US");
+
+    /// <summary>A <c>#…#</c> literal's text, without its delimiters; false where ACE raises "Syntax error in date".</summary>
+    internal static bool TryParseLiteral(string text, out DateTime value) =>
+        TryParse(text, LiteralCulture, out value, literal: true);
+
+    /// <summary>Text read as <c>CDate</c> reads it, in <paramref name="culture"/>; <paramref name="literal"/> takes no
+    /// comma, as a <c>#…#</c> literal does not.</summary>
+    internal static bool TryParse(string text, CultureInfo culture, out DateTime value, bool literal = false)
     {
         value = default;
-        if (Tokenize(text, culture) is not { } tokens)
+        if (Tokenize(text, culture, literal) is not { } tokens)
             return false;
 
         TimeSpan? time = null;
         var dateNumbers = new List<int>();
         int? month = null;
         Token? separator = null;   // the separator just read, if the last token was one
+        bool afterTime = false;    // the last token ended a time
 
         for (int i = 0; i < tokens.Count; i++)
         {
@@ -58,7 +53,8 @@ public static class VbaDateText
                         return false;
                     time = read;
                     separator = null;
-                    break;
+                    afterTime = true;
+                    continue;
                 case Kind.Number:
                     dateNumbers.Add(token.Value);
                     separator = null;
@@ -70,14 +66,15 @@ public static class VbaDateText
                     separator = null;
                     break;
                 case Kind.DateSeparator:
-                    // Between two parts only: not first, not doubled, not last.
-                    if (separator is not null || i == 0 || i == tokens.Count - 1)
+                    // Between two parts only: not first, not doubled, not last — and only spacing after a time.
+                    if (separator is not null || i == 0 || i == tokens.Count - 1 || afterTime && token.Value != Spacing)
                         return false;
                     separator = token;
                     break;
                 default:
                     return false;
             }
+            afterTime = false;
         }
 
         DateTime date;
@@ -101,7 +98,7 @@ public static class VbaDateText
     }
 
     /// <summary>The words, numbers and separators of the text, or null when it holds anything else.</summary>
-    private static List<Token>? Tokenize(string text, CultureInfo culture)
+    private static List<Token>? Tokenize(string text, CultureInfo culture, bool literal)
     {
         DateTimeFormatInfo format = culture.DateTimeFormat;
         bool dotIsDate = format.DateSeparator == ".";
@@ -120,10 +117,12 @@ public static class VbaDateText
                     tokens.Add(new Token(Kind.DateSeparator, Spacing));
                 i = end;
             }
-            else if (char.IsDigit(c))
+            // ASCII digits only: text with any other digit is no date (verified vs ACE: IsDate of full-width 1/2/2024,
+            // and of 1/2/ with an Arabic-Indic two in the year, is False).
+            else if (char.IsAsciiDigit(c))
             {
                 int start = i;
-                while (i < text.Length && char.IsDigit(text[i])) i++;
+                while (i < text.Length && char.IsAsciiDigit(text[i])) i++;
                 if (i - start > 9)
                     return null;
                 tokens.Add(new Token(Kind.Number, int.Parse(text.AsSpan(start, i - start), CultureInfo.InvariantCulture), i - start));
@@ -148,7 +147,8 @@ public static class VbaDateText
                 i++;
                 SkipSpacing(text, ref i);
             }
-            else if (c is '/' or '-' or ',' || format.DateSeparator.Length == 1 && c == format.DateSeparator[0])
+            else if (c is '/' or '-' || c == ',' && !literal
+                || format.DateSeparator.Length == 1 && c == format.DateSeparator[0])
             {
                 DropSpacing(tokens);
                 tokens.Add(new Token(Kind.DateSeparator, 0));
@@ -162,9 +162,6 @@ public static class VbaDateText
         }
         return tokens;
     }
-
-    /// <summary>The value of a date separator that is only spacing, which a time may follow.</summary>
-    private const int Spacing = 1;
 
     /// <summary>Whether the tokens so far end in hours, minutes and seconds written with colons, so a period can only
     /// start their fraction.</summary>
@@ -205,9 +202,9 @@ public static class VbaDateText
         bool dotted = false;
         while (i + 2 < tokens.Count && tokens[i + 1].Kind == Kind.TimeSeparator && tokens[i + 2].Kind == Kind.Number)
         {
-            // A LibRed extension: after hours, minutes and seconds written with colons, a period and up to seven digits
+            // LibRed's extension: after hours, minutes and seconds written with colons, a period and up to seven digits
             // are a fraction of a second, as LibRed's own SQL writes a time with milliseconds
-            // (TIMEVALUE('12:30:45.123')). ACE refuses a fourth part.
+            // (TIMEVALUE('12:30:45.123'), #2020-01-01 21:05:19.940#). ACE refuses a fourth part.
             if (parts.Count == 3 && !dotted && tokens[i + 1].Value == Dot && tokens[i + 2].Digits <= 7)
             {
                 fraction = tokens[i + 2].Value * (long)Math.Pow(10, 7 - tokens[i + 2].Digits);
@@ -250,7 +247,7 @@ public static class VbaDateText
             return numbers.Count switch
             {
                 1 => Make(currentYear, m, numbers[0]) ?? Make(Year(numbers[0], culture), m, 1),
-                2 => Make(Year(numbers[1], culture), m, numbers[0]),
+                2 => Make(Year(numbers[1], culture), m, numbers[0]) ?? Make(Year(numbers[0], culture), m, numbers[1]),
                 _ => null,
             };
         }
@@ -268,13 +265,13 @@ public static class VbaDateText
                 }
             case 3:
                 {
-                    if (numbers[0] > 31)
-                        return Make(Year(numbers[0], culture), numbers[1], numbers[2]);
                     (int day, int mon, int year) = YearFirst(culture.DateTimeFormat.ShortDatePattern)
                         ? (numbers[2], numbers[1], numbers[0])
                         : dayFirst ? (numbers[0], numbers[1], numbers[2]) : (numbers[1], numbers[0], numbers[2]);
                     int y = Year(year, culture);
-                    return Make(y, mon, day) ?? Make(y, day, mon);
+                    return Make(y, mon, day)
+                        ?? Make(Year(numbers[0], culture), numbers[1], numbers[2])
+                        ?? Make(y, day, mon);
                 }
             default:
                 return null;
@@ -302,16 +299,16 @@ public static class VbaDateText
     }
 
     private static bool? Meridiem(string word, DateTimeFormatInfo format) =>
-        Is(word, format.AMDesignator) || Is(word, "AM") ? false
-        : Is(word, format.PMDesignator) || Is(word, "PM") ? true
+        Is(word, format.AMDesignator) || Is(word, "AM") || Is(word, "A") ? false
+        : Is(word, format.PMDesignator) || Is(word, "PM") || Is(word, "P") ? true
         : null;
 
     private static int? MonthOf(string word, DateTimeFormatInfo format)
     {
         for (int i = 0; i < 12; i++)
         {
-            if (Is(word, format.MonthNames[i]) || Is(word, format.AbbreviatedMonthNames[i])
-                || Is(word, format.MonthGenitiveNames[i]) || Is(word, format.AbbreviatedMonthGenitiveNames[i]))
+            if (Prefix(word, format.MonthNames[i]) || Prefix(word, format.MonthGenitiveNames[i])
+                || Is(word, format.AbbreviatedMonthNames[i]) || Is(word, format.AbbreviatedMonthGenitiveNames[i]))
                 return i + 1;
         }
         return null;
@@ -319,4 +316,8 @@ public static class VbaDateText
 
     private static bool Is(string word, string name) =>
         name.Length > 0 && string.Equals(word, name.TrimEnd('.'), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether the word is a month's name or a prefix of it of three letters or more (<c>Sept</c>, <c>Janu</c>).</summary>
+    private static bool Prefix(string word, string name) =>
+        word.Length >= 3 && name.StartsWith(word, StringComparison.OrdinalIgnoreCase);
 }

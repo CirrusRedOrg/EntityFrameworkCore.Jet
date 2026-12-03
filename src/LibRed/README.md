@@ -74,9 +74,9 @@ specification suites on Linux, Windows, macOS, ubuntu-arm and windows-arm, with 
 any of them. The suites that *do* install ACE exist to cross-check LibRed's output against the real engine,
 which is a different job.
 
-**Suite snapshot** — 2026-09-11, EF Core 11 RC1. `EFCore.LibRed.Extended.FunctionalTests` is the broadest of
-them, exercising the whole feature surface: of **38,476** tests, **37,885 passed, 201 failed, 390 skipped** —
-99.5% of everything it attempted. Both LibRed functional suites are `continue-on-error` in CI, so this is a
+**Suite snapshot** — 2026-12-02, EF Core 11.0. `EFCore.LibRed.Extended.FunctionalTests` is the broadest of
+them, exercising the whole feature surface: of **38,900** tests, **38,136 passed, 372 failed, 392 skipped** —
+99.0% of everything it attempted. Both LibRed functional suites are `continue-on-error` in CI, so this is a
 measurement rather than a gate; what gates a change is whether something that passed before stopped passing.
 Treat the number as of its date — an EF Core version bump moves it.
 
@@ -196,8 +196,10 @@ Treat the number as of its date — an EF Core version bump moves it.
   expression text) and read back onto `TableDefinition.CheckConstraints` — **and Access enforces them**.
   A relationship's 1:1 flag (`grbit` `0x01`) is read and reported as ONE/MANY by `INFORMATION_SCHEMA`, and
   written through the Core API (`RelationshipSpec.IsOneToOne`) as DAO's `dbRelationUnique` writes it — SQL has no
-  syntax for it. A column's `ValidationRule`/`ValidationText` are read off the `LvProp` property blob,
-  reported by `INFORMATION_SCHEMA` and kept through a rewrite.
+  syntax for it. A column's and a table's `ValidationRule`/`ValidationText` are read off the `LvProp` property
+  blob, reported by `INFORMATION_SCHEMA`, kept through a rewrite, and enforced as ACE enforces them on INSERT and
+  UPDATE — a field rule's unwritten column, the order against Required, keys and CHECKs, and ACE's messages included
+  (`docs/format/page-02c-default-values.md`). Neither can be set through SQL, as in ACE.
 - **SQL** — ANTLR front end (parser → binder via `ISchemaProvider` → planner → executor). Statements:
   `CREATE TABLE`, `CREATE [UNIQUE] INDEX … [WITH {PRIMARY|DISALLOW NULL|IGNORE NULL}]`, `CREATE VIEW`,
   `CREATE PROCEDURE`, `ALTER TABLE` (ADD/DROP COLUMN, ADD PK/FK/UNIQUE/CHECK, ALTER COLUMN incl. the
@@ -227,6 +229,40 @@ Treat the number as of its date — an EF Core version bump moves it.
   defines, where ACE refuses both with "JOIN expression not supported". It refuses an ON that does not reference
   both sides (`… INNER JOIN c ON c.k = 1`) with the same message; LibRed takes any condition in an ON — constants,
   functions and subqueries included — and evaluates it as written.
+  **A comparison or other Boolean expression is typed Boolean, deliberately unlike ACE's:** `NOT F`, `F IS NULL`,
+  `F = G`, `F AND G`, `IsNull(F)`, `x <> NULL`, and a `UNION` of a Yes/No column with `True` return Boolean
+  `True`/`False`, where ACE returns the Int16 `-1`/`0`. The values agree; only the CLR type differs.
+  **Aggregates over a Yes/No column and over an Int32 deliberately differ from ACE's in type:** `SUM(F)`, `MIN(F)`
+  and `MAX(F)` give `Int32 -1`, `True` and `False`, where ACE gives `Double -1`, `Int16 -1` and `Int16 0`; and
+  `SUM` of an Int32 is an Int32, where ACE widens it to a Double. LibRed's numeric aggregates follow the types
+  LINQ's `Sum` overloads give, which is what EF Core reads them as (`RunningAggregate`), not ACE's widened ones.
+  **A Yes/No column on an outer join's unmatched side is deliberately Null, as the SQL standard pads it, not ACE's
+  False** (owner's decision, 2026-12-02; do not restore ACE's reading). ACE returns such a column as False in the
+  select list, the expressions over it, `ORDER BY` and `DISTINCT`, while `WHERE`, aggregates and `INSERT … SELECT`
+  still see the Null. LibRed gives the Null throughout, which is also what EF Core reads a LEFT JOIN's `bool?` as. So
+  `SELECT DISTINCT p.ID, t.F FROM p LEFT JOIN t ON …` returns Null for `t.F` on unmatched rows, and `ORDER BY t.F`
+  sorts them first, as Nulls, and `GROUP BY t.F` gives them a Null group of their own, where ACE refuses the query
+  with "No current record." (`JoinQueryTests`). A view's Yes/No column from that side, or computed from one, is reported nullable in the
+  Columns rowset and scaffolds as `bool?`, where ACE reports it not nullable (`ScaffoldingTests`).
+  **A reader's `AllowDBNull` deliberately keeps the column's declared nullability** (owner's decision, 2026-12-02),
+  whatever the `CommandBehavior`: a stored column's own (its `Required` property, an AutoNumber, a Yes/No), a computed
+  one's type's, and nullable wherever an outer join pads the column. ACE's reader calls every column nullable without
+  `KeyInfo`, and with it only a single table's primary key not nullable (`LibRedDataReaderMetadataTests`).
+  **A CURRENCY zero deliberately differs from ACE's in scale:** a column defaulting to `0` reads as the Decimal
+  `0` from LibRed and `0.0000` from ACE. The values are equal.
+  **A DateTime parameter is deliberately a date**, where ACE, under the OLE DB client's default binding
+  (and `DbType.DateTime`, `DbType.Date`, `OleDbType.DBDate` and `OleDbType.DBTimeStamp`), receives it as text:
+  `VarType(@p)` is 8 and `TypeName(@p)` is `String`, so comparing it with a number or a Yes/No column is a "Data type
+  mismatch", or finds no rows where an index answers the comparison (`WHERE ID = @p`). LibRed's parameter is the
+  date itself, which is what ACE sees when the parameter is bound as `OleDbType.Date`, and under that binding the
+  two agree.
+  **A column's nullability follows ACE's OLE DB schema, not DAO's:** DAO reports a Yes/No column and a COUNTER
+  column with `Required = False`; ACE's OLE DB Columns rowset reports both not nullable, and so does LibRed's
+  `IsNullable`.
+  **A column a name would share with another is deliberately refused:** ACE's `ADD COLUMN` and `CREATE TABLE` accept
+  a column whose name the database's collation keys equal to one the table has (`pre` and `preț`), after which every
+  reference reaches only the first. LibRed refuses such a column, and a reference that matches two columns of a table
+  ACE made, rather than read or write the wrong one (docs/format/system-catalog.md).
   `WITH OWNERACCESS OPTION` is taken wherever ACE takes it and changes nothing — LibRed has no users to act for —
   but a stored query keeps it.
   **`TRANSFORM … PIVOT … [IN (…)]`**, the crosstab, with ACE's column naming and ordering, its fixed headings, row
@@ -307,6 +343,17 @@ Treat the number as of its date — an EF Core version bump moves it.
     the expression is on. Swapping the tables in the FROM clause, making the column side an expression
     (`b.F + 0`), or using `<`, `>` or `<>` gives the right rows, so it is ACE's equality lookup keying on the bare
     column. LibRed matches the same rows in either FROM order (`DecimalEvaluationRuleTests`).
+  - **A derived table's constant survives the outer join that pads it with Nulls.** ACE evaluates a derived table's
+    select list over the joined row, so on the side a LEFT or RIGHT JOIN pads, a column projecting a constant (`1`,
+    `'x'`, `True`, `CLng(1)`) is that constant where every column it reads is Null — projected, compared and under
+    `Is Null` alike, through a filter, `TOP`, grouping or a nested derived table (a DISTINCT one is materialised and
+    pads as Null). EF Core reads such a column as Null to tell a missing row from a present one
+    (`Select_subquery_projecting_single_constant_inside_anonymous`), so LibRed gives the padded side Null, as SQL does,
+    and takes that derived table's columns as columns. Elsewhere a derived table's column is the expression it projects,
+    as in ACE.
+  - **A Large Number's text is cut short in a UNION beside a binary column.** ACE gives a `BIGINT` there as the
+    UTF-16 bytes of its text, cut: 123456789 comes back as 8 bytes beside a `BINARY(4)` and as its first 16 bytes
+    beside a `BINARY(16)` or `VARBINARY(16)`, while a Decimal's text is not cut. LibRed returns the whole text.
 - **ADO.NET** — connection / command / reader / parameter / transaction / factory over the engine, with the
   generated-AutoNumber `@@IDENTITY` round-trip carried up through Engine → Ado → EF Core.
   Transactions commit/roll back for real via a deferred-write page overlay in `PageChannel` (writes are
@@ -325,14 +372,10 @@ Format-level detail on each on-disk gap lives in `docs/format/`.
 
 - **`ON UPDATE SET NULL`** — pathway threaded but throws; its Jet storage bytes are unverified because the
   ACE OLE DB provider rejects the DDL (needs a UI/DAO-created sample to probe).
-- **`ValidationRule`/`ValidationText` are not enforced** — UI-authored validation, distinct from a SQL `CHECK`:
-  a row violating an Access-authored rule is accepted where ACE would refuse it.
-- **A column-level `CHECK`** (`Col LONG CHECK (Col > 0)`) is parsed and silently dropped — neither stored nor
-  enforced. Its ACE storage differs from the table-level form and is unprobed; a table-level `CHECK` over the
-  same column is the working route.
 - **Jet 3** format; strict **DAO Compact & Repair** compatibility (checklist captured — only relevant if
   targeting DAO C&R rather than "ACE opens + queries").
 - **`CREATE TEMPORARY TABLE`** — parsed only to throw `NotSupportedException`.
+- **Linked tables** — a linked table's name is recognised as taken, but its rows are not read or written.
 
 *SQL surface / engine gaps:*
 

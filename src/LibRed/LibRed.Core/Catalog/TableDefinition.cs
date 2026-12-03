@@ -79,13 +79,32 @@ public sealed class TableDefinition : Page
         }
     }
 
-    public ColumnDef? FindColumn(string name) =>
-        Columns.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
+    /// <summary>How this table's column names compare: the catalog's <see cref="JetCatalog.Names"/>, once it is read
+    /// through a catalog.</summary>
+    public IEqualityComparer<string> Names { get; init; } = StringComparer.OrdinalIgnoreCase;
+
+    /// <summary>The column <paramref name="name"/> names, or null for none.</summary>
+    /// <remarks>ACE can hold two columns whose names its collation keys equal (a name and the same one with a
+    /// character of no weight added) and then resolves both names to the first, reading and writing the wrong column
+    /// for the second. A name that matches two columns is refused here instead.</remarks>
+    public ColumnDef? FindColumn(string name)
+    {
+        ColumnDef? found = null;
+        foreach (ColumnDef column in Columns)
+        {
+            if (!Names.Equals(column.Name, name)) continue;
+            if (found is not null)
+                throw new InvalidOperationException(
+                    $"'{name}' names more than one column of '{Name}': '{found.Name}' and '{column.Name}'.");
+            found = column;
+        }
+        return found;
+    }
 
     /// <summary>The real index the logical index <paramref name="name"/> names. Found through the logical indexes:
     /// a relationship that shares a named index's data block has no entry of its own in <see cref="Indexes"/>.</summary>
     public IndexDef? FindIndex(string name) =>
-        LogicalIndexes.FirstOrDefault(l => string.Equals(l.Name, name, StringComparison.OrdinalIgnoreCase)) is { } logical
+        LogicalIndexes.FirstOrDefault(l => Names.Equals(l.Name, name)) is { } logical
             ? Indexes.First(i => i.RealIndexOrdinal == logical.RealIndexOrdinal)
             : null;
 
@@ -106,9 +125,9 @@ public sealed class TableDefinition : Page
     public int NextDefinitionPage { get; private set; }
     public int RowCount { get; internal set; }
 
-    /// <summary>The complex-type AutoNumber high-water (header <c>0x1C</c>) — the next id for a complex
-    /// (multi-value/attachment) column. Read and carried for faithful round-trip; 0 for every table without
-    /// such a column (LibRed neither creates nor consumes complex columns).</summary>
+    /// <summary>The complex-type AutoNumber high-water (header <c>0x1C</c>) — the last record id handed to the
+    /// table's complex (multi-value/attachment) columns, which a new row's id follows; 0 for every table without
+    /// such a column.</summary>
     public int ComplexAutoNumber { get; internal set; }
 
     public TableType TableType { get; private set; }
@@ -400,8 +419,8 @@ public sealed class TableDefinition : Page
     internal static int RealIndexEntry(JetFormatBase format, int ordinal) =>
         format.TdefRealIndexBlockOffset + ordinal * format.RealIndexEntrySize;
 
-    /// <summary>Real index <paramref name="ordinal"/>'s two statistics: its total entry count, and its unique count —
-    /// cumulative, never decremented by Access on an insert.</summary>
+    /// <summary>Real index <paramref name="ordinal"/>'s two statistics: its total entry count and its unique entry
+    /// count (page-02d §3.3.1).</summary>
     internal static (int Total, int Unique) ReadIndexCounts(ReadOnlySpan<byte> tdef, JetFormatBase format, int ordinal)
     {
         int entry = RealIndexEntry(format, ordinal);
@@ -547,8 +566,7 @@ public sealed class TableDefinition : Page
                     $"Logical index '{name}' of the table at page {buffer.PageNumber} names index-data block "
                     + $"{dataNumber}, and the table has {_indexes.Count}.");
 
-            _logicalIndexes.Add(new LogicalIndexDef(name, dataNumber, isRelationship,
-                !isRelationship && info.Type == IndexInfoType.Primary, info.FkType, info.UpdateAction, info.DeleteAction));
+            _logicalIndexes.Add(new LogicalIndexDef(info));
 
             if (isRelationship) relationship[dataNumber] ??= name;
             else if (info.Type == IndexInfoType.Primary) named[dataNumber].Insert(0, (name, true));
@@ -602,11 +620,13 @@ public sealed class TableDefinition : Page
                 throw new InvalidDataException($"TDEF contains duplicate column id {columnId}.");
 
             // Bytes 0x0B/0x0C are precision/scale for a Decimal/Numeric column, the MSysComplexColumns key for a
-            // Complex one (page-02b §3.4), and the text-collation LANGID for everything else; 0x0D is the
-            // collation's sort id and 0x0E its sort-order version. Read whichever applies — a complex column has
-            // no collation to read.
+            // Complex one (page-02b §3.4), the LANGID's low byte and the fractional precision (as the scale) for a
+            // Date/Time Extended one, and the text-collation LANGID for everything else; 0x0D is the collation's
+            // sort id and 0x0E its sort-order version. Read whichever applies — a complex column has no collation
+            // to read.
             bool numeric = type == JetDataType.FixedPoint;
             bool complex = type == JetDataType.Complex;
+            bool extended = type == JetDataType.DateTimeExtended;
             // The variable-table index is **stored** in the descriptor (0x07), not derived. Reading it
             // (rather than ranking column ids) is what lets a table with a **dropped column** decode:
             // ACE's DROP COLUMN removes a descriptor but does NOT renumber the survivors or rewrite
@@ -622,10 +642,12 @@ public sealed class TableDefinition : Page
                 buffer.ReadUInt16(entry + format.ColumnFixedOffsetOffset),
                 buffer.ReadUInt16(entry + format.ColumnLengthOffset),
                 numeric ? buffer.ReadByte(entry + format.ColumnPrecisionOffset) : (byte)0,
-                numeric ? buffer.ReadByte(entry + format.ColumnScaleOffset) : (byte)0,
+                numeric || extended ? buffer.ReadByte(entry + format.ColumnScaleOffset) : (byte)0,
                 buffer.ReadUInt16(entry + format.ColumnVariableIndexOffset),
                 numeric || complex ? Collation.GeneralLegacy
-                    : new Collation((CollatingOrder)buffer.ReadUInt16(entry + format.ColumnLocaleOffset),
+                    : new Collation((CollatingOrder)(extended
+                            ? buffer.ReadByte(entry + format.ColumnLocaleOffset)
+                            : buffer.ReadUInt16(entry + format.ColumnLocaleOffset)),
                         buffer.ReadByte(entry + format.ColumnCollationVersionOffset),
                         buffer.ReadByte(entry + format.ColumnCollationSortIdOffset)));
         }
@@ -771,6 +793,16 @@ public sealed class TableDefinition : Page
             new(number, dataOrdinal, ForeignKeyType.None, JetFormatBase.IndexInfoNoForeignKey, FkTablePage: 0,
                 RelationshipAction.NotRelationship, RelationshipAction.NotRelationship,
                 isPrimary ? IndexInfoType.Primary : IndexInfoType.Secondary, name);
+
+        /// <summary>Whether this is relationship <paramref name="relationship"/>'s block on its child table: the
+        /// outgoing one carrying its name, matched as <paramref name="names"/> matches it.</summary>
+        public bool IsOutgoing(string relationship, IEqualityComparer<string> names) =>
+            FkTablePage != 0 && FkType != ForeignKeyType.Incoming && names.Equals(Name, relationship);
+
+        /// <summary>Whether this is the incoming block (on the parent) that cross-links to the child block numbered
+        /// <paramref name="childBlockNumber"/> in the table at <paramref name="childPage"/>.</summary>
+        public bool IsIncomingFor(int childBlockNumber, int childPage) =>
+            FkType == ForeignKeyType.Incoming && (int)FkNumber == childBlockNumber && FkTablePage == childPage;
     }
 
     internal sealed record Result(byte[] Page, IReadOnlyList<ColumnDef> Columns);
@@ -799,7 +831,8 @@ public sealed class TableDefinition : Page
     {
         indexes ??= [];
         longValueColumns ??= [];
-        ValidateColumnSpecs(format, specs);
+        IEqualityComparer<string> names = JetCatalog.NamesIn(collation);
+        ValidateColumnSpecs(format, specs, names);
         // Jet/ACE caps a table at 32 indexes, counting those backing primary keys, unique constraints
         // and relationships (§3.5 index-data blocks, the 0x33 count). Reject rather than write a bad TDEF.
         if (indexes.Count > format.MaxIndexesPerTable)
@@ -808,7 +841,7 @@ public sealed class TableDefinition : Page
         var columns = ResolveColumns(format, specs, collation);
         IReadOnlyList<LogicalIndexSpec> logical = logicalIndexes
             ?? indexes.Select((ix, i) => LogicalIndexSpec.Plain(i, i, ix.IsPrimaryKey, ix.Name)).ToList();
-        ValidateIndexAndLongValueSpecs(format, collation, columns, indexes, logical, longValueColumns);
+        ValidateIndexAndLongValueSpecs(format, names, columns, indexes, logical, longValueColumns);
 
         int definitionSize = DefinitionSize(format, columns, indexes, logical, longValueColumns);
         var page = new byte[Math.Max(format.PageSize, definitionSize)];
@@ -835,7 +868,7 @@ public sealed class TableDefinition : Page
         ColumnSpec? counter = counters.FirstOrDefault();
         if (counter is { Increment: 0 }) throw ZeroIncrement(counter.Name);
         WriteCounter(page, format, counter?.Seed ?? 1, counter?.Increment ?? 1);
-        // Complex-type AutoNumber high-water (0x1C): 0 for a new table, which has no complex column.
+        // Complex-type AutoNumber high-water (0x1C): 0 for a new table, no row of which has an id yet.
         WriteComplexAutoNumber(page, format, 0);
         BinaryPrimitives.WriteInt32LittleEndian(page.AsSpan(format.TdefNextPageOffset, 4), 0);
         WriteRowCount(page, format, 0);
@@ -855,7 +888,7 @@ public sealed class TableDefinition : Page
         WriteColumnDescriptors(page, format, columns, columnBlock);
         int afterNames = WriteColumnNames(page, format, columns, columnBlock + columns.Count * format.ColumnDescriptorSize);
 
-        int definitionEnd = WriteIndexes(page, format, columns, indexes, logical, longValueColumns, afterNames);
+        int definitionEnd = WriteIndexes(page, format, names, columns, indexes, logical, longValueColumns, afterNames);
         if (definitionEnd != definitionSize)
             throw new InvalidOperationException(
                 $"TDEF sizing preflight calculated {definitionSize} bytes but serialization wrote {definitionEnd}.");
@@ -869,14 +902,18 @@ public sealed class TableDefinition : Page
         return new Result(page, columns);
     }
 
-    /// <summary>The precision written to the descriptor. A declared 0 resolves to <b>18</b> — ACE's default for
-    /// a bare <c>DECIMAL</c>, and <c>AccessTypeMapper</c>'s — because a 0 on disk leaves the value with no
-    /// declared shape and ACE cannot materialise such a column (<c>AceCoreApiShapeProbeTests</c>,
-    /// <c>decimal-precision-zero</c>). FixedPoint only: elsewhere those bytes are the LANGID.</summary>
-    internal static byte EffectivePrecision(ColumnSpec spec) =>
-        spec.Type == JetDataType.FixedPoint && spec.Precision == 0
-            ? DefaultNumericPrecision
-            : spec.Precision;
+    /// <summary>The precision and scale written to the descriptor. A Decimal's declared precision 0 resolves to
+    /// <b>18</b> — ACE's default for a bare <c>DECIMAL</c>, and <c>AccessTypeMapper</c>'s — because a 0 on disk leaves
+    /// the value with no declared shape and ACE cannot materialise such a column (<c>AceCoreApiShapeProbeTests</c>,
+    /// <c>decimal-precision-zero</c>). A Date/Time Extended column's scale is its fractional precision, which DDL
+    /// cannot declare: it is <b>7</b>, as Access's table designer writes it (verified: ACE's SQL DDL writes 0, and
+    /// ACE's UPDATE then stores whole seconds — page-02b §3.4). Elsewhere those bytes are the LANGID.</summary>
+    internal static (byte Precision, byte Scale) EffectiveDimensions(ColumnSpec spec) => spec.Type switch
+    {
+        JetDataType.FixedPoint when spec.Precision == 0 => (DefaultNumericPrecision, spec.Scale),
+        JetDataType.DateTimeExtended => (spec.Precision, Storage.Types.JetTypeCodec.ExtendedDateTimePrecision),
+        _ => (spec.Precision, spec.Scale),
+    };
 
     /// <summary>What ACE declares for a bare <c>DECIMAL</c> or <c>NUMERIC</c> — measured, not assumed
     /// (<c>AceDecimalDeclarationProbeTest</c>), and the SQL front end's default too. ACE never writes precision
@@ -885,7 +922,7 @@ public sealed class TableDefinition : Page
 
     /// <summary>A NUMERIC/DECIMAL column's declared precision and scale, which nothing else checked — the width
     /// check covers only the fixed 17 bytes. <c>AccessTypeMapper</c> enforces this on the SQL path; a direct
-    /// Core caller bypasses it. Precision 0 means "unspecified" (see <see cref="EffectivePrecision"/>), not zero
+    /// Core caller bypasses it. Precision 0 means "unspecified" (see <see cref="EffectiveDimensions"/>), not zero
     /// digits, so only a positively wrong declaration is refused.</summary>
     internal static void ValidateNumericPrecision(ColumnSpec spec)
     {
@@ -903,14 +940,15 @@ public sealed class TableDefinition : Page
                 + "than the column has in total.");
     }
 
-    private static void ValidateColumnSpecs(JetFormatBase format, IReadOnlyList<ColumnSpec> specs)
+    private static void ValidateColumnSpecs(JetFormatBase format, IReadOnlyList<ColumnSpec> specs,
+        IEqualityComparer<string> columnNames)
     {
         if (specs.Count > format.MaxColumnsPerTable)
             throw new NotSupportedException(
                 $"Table has {specs.Count} columns; a table can have at most {format.MaxColumnsPerTable}.");
 
         var ids = new HashSet<int>();
-        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var names = new HashSet<string>(columnNames);
         long fixedBytes = 0;
         int variableColumns = 0, highWater = -1;
         for (int i = 0; i < specs.Count; i++)
@@ -946,7 +984,7 @@ public sealed class TableDefinition : Page
 
     private static void ValidateIndexAndLongValueSpecs(
         JetFormatBase format,
-        Collation collation,
+        IEqualityComparer<string> names,
         IReadOnlyList<ColumnDef> columns,
         IReadOnlyList<IndexSpec> indexes,
         IReadOnlyList<LogicalIndexSpec> logical,
@@ -956,7 +994,7 @@ public sealed class TableDefinition : Page
             throw new NotSupportedException(
                 $"Table has {logical.Count} logical indexes; a table can have at most {format.MaxIndexesPerTable}.");
 
-        var columnByName = columns.ToDictionary(c => c.Name, StringComparer.OrdinalIgnoreCase);
+        var columnByName = columns.ToDictionary(c => c.Name, names);
         foreach (IndexSpec index in indexes)
         {
             ValidateNameLength(index.Name, "Index", format);
@@ -974,7 +1012,7 @@ public sealed class TableDefinition : Page
         // Duplicate index names, on the create path. ACE rejects them, and every downstream lookup resolves an
         // index by name, so two blocks sharing one would make DROP INDEX remove an arbitrary one of them. The
         // column list has had this check all along (see below); the index list had only a length check.
-        var indexNames = new HashSet<string>(JetTextComparer.For(collation));
+        var indexNames = new HashSet<string>(names);
         foreach (LogicalIndexSpec index in logical)
         {
             ValidateNameLength(index.Name, "Logical index", format);
@@ -1040,9 +1078,9 @@ public sealed class TableDefinition : Page
     }
 
     /// <summary>Writes the index structures and returns the offset just past them (the definition end).</summary>
-    private static int WriteIndexes(byte[] page, JetFormatBase format, List<ColumnDef> columns, IReadOnlyList<IndexSpec> indexes, IReadOnlyList<LogicalIndexSpec> logical, IReadOnlyList<LongValueColumnSpec> longValueColumns, int dataBlockStart)
+    private static int WriteIndexes(byte[] page, JetFormatBase format, IEqualityComparer<string> names, List<ColumnDef> columns, IReadOnlyList<IndexSpec> indexes, IReadOnlyList<LogicalIndexSpec> logical, IReadOnlyList<LongValueColumnSpec> longValueColumns, int dataBlockStart)
     {
-        var columnIdByName = columns.ToDictionary(c => c.Name, c => c.ColumnId, StringComparer.OrdinalIgnoreCase);
+        var columnIdByName = columns.ToDictionary(c => c.Name, c => c.ColumnId, names);
 
         // 1. Index-data blocks: columns, root page, unique flag.
         for (int i = 0; i < indexes.Count; i++)
@@ -1086,7 +1124,7 @@ public sealed class TableDefinition : Page
     /// <summary>A fresh index-data block (§3.5): the marker, a slot per column with its order and the rest unused,
     /// the index's B-tree (<see cref="WriteIndexTree"/>), and its flags — always <see cref="IndexAttributes.AlwaysSet"/>,
     /// and the bit for each of <paramref name="unique"/>, <paramref name="ignoreNulls"/>, <paramref name="required"/>
-    /// and <paramref name="complexColumn"/> (an index over a complex column carries it; every one Access writes does).
+    /// and <paramref name="complexColumn"/> (the index a complex column is made with carries it, and no other).
     /// </summary>
     internal static byte[] BuildDataBlock(JetFormatBase format, IReadOnlyList<(int Id, bool Ascending)> columns,
         int rootPage, int usageRow, int usagePage, bool unique, bool ignoreNulls, bool required, bool complexColumn)
@@ -1207,8 +1245,8 @@ public sealed class TableDefinition : Page
                 SystemFlags = s.SystemFlags,
                 Ordinal = s.SystemFlags != 0 ? 0 : s.Ordinal,
                 ExtendedFlags = s.ExtendedFlags,
-                Precision = EffectivePrecision(s),
-                Scale = s.Scale,
+                Precision = EffectiveDimensions(s).Precision,
+                Scale = EffectiveDimensions(s).Scale,
                 // Numeric columns carry no collation (their 0x0B/0x0C bytes are precision/scale); every
                 // other column inherits the database's collating order unless the spec gives its own — or, for
                 // one that is not text, gives it a precision and scale, which then fill those bytes as two words,
@@ -1266,7 +1304,7 @@ public sealed class TableDefinition : Page
     {
         byte[] d = new byte[format.ColumnDescriptorSize];
         d[format.ColumnTypeOffset] = (byte)c.Type;
-        BinaryPrimitives.WriteUInt16LittleEndian(d.AsSpan(format.ColumnRecordMarkerOffset, 2), (ushort)JetFormatBase.TdefRecordMarker);
+        BinaryPrimitives.WriteUInt32LittleEndian(d.AsSpan(format.ColumnRecordMarkerOffset, 4), JetFormatBase.TdefRecordMarker);
         BinaryPrimitives.WriteUInt16LittleEndian(d.AsSpan(format.ColumnNumberOffset, 2), (ushort)c.ColumnId);
         // Offset 0x09 repeats the id on a user column. Every creator does it — ACE's SQL DDL, DAO's object
         // model and DAO-executed SQL — and every user table in every fixture carries it, while only the
@@ -1327,14 +1365,12 @@ public sealed class TableDefinition : Page
         }
         else if (type == JetDataType.DateTimeExtended)
         {
-            // Date/Time Extended is 42 bytes of ASCII with nothing to collate, and ACE writes only the LOW
-            // byte of the LANGID here, clearing the sublanguage half — the primary language id on its own,
-            // with sort id and version zero. Measured across five collating orders: 0x0409 and 0x0809 both
-            // give 0x0009, 0x0407 gives 0x0007, 0x040E 0x000E, 0x041D 0x001D, while a Text column in the
-            // same table carries the full LANGID each time. (On an en-US database this looks like a
-            // constant 0x0009, which is how it was first mis-read.)
-            BinaryPrimitives.WriteUInt16LittleEndian(
-                d.Slice(format.ColumnLocaleOffset, 2), (ushort)((ushort)collation.Order & 0x00FF));
+            // Date/Time Extended is 42 bytes of ASCII with nothing to collate: 0x0B is only the LOW byte of the
+            // LANGID — the primary language id, with sort id and version zero (measured across five collating
+            // orders: 0x0409 and 0x0809 both give 0x09, 0x0407 0x07, 0x040E 0x0E, 0x041D 0x1D) — and 0x0C is the
+            // fractional precision, the scale (Access writes 7; see EffectiveDimensions).
+            d[format.ColumnLocaleOffset] = (byte)collation.Order;
+            d[format.ColumnScaleOffset] = scale;
             d[format.ColumnCollationSortIdOffset] = 0;
             d[format.ColumnCollationVersionOffset] = 0;
         }
@@ -1775,7 +1811,8 @@ public sealed class TableDefinition : Page
         // 0x0B–0x0E is a union keyed by type, so the WHOLE union is rewritten, not just the decimal arm.
         // Writing precision/scale on the way in but nothing on the way out left a former DECIMAL(12,3) with
         // 0x0C 0x03 in its LANGID bytes, which reads back as collating order 0x030C on a text column.
-        WriteLocaleUnion(d, newSpec.Type, EffectivePrecision(newSpec), newSpec.Scale, collation, format);
+        (byte precision, byte scale) = EffectiveDimensions(newSpec);
+        WriteLocaleUnion(d, newSpec.Type, precision, scale, collation, format);
         return columnId;
     }
 

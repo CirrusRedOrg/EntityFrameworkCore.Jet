@@ -27,7 +27,11 @@
   > Access's application tables, the nav-pane group and `MSysResources`; anything carrying `0x00030000`
   > is **not listed at all** (the `MSysComplexType_*` tables, `Flags 0x80030000`); everything else is a
   > **`TABLE`**, which is why `MSysAccessStorage` (`Flags = 0`) appears among the user tables despite its
-  > name. Stored queries are listed in the same rowset as **`VIEW`**.
+  > name. A stored query is listed in the same rowset as a **`VIEW`** only when its `0x01` OPERATION row's kind is
+  > SELECT (or it has none) and it has no `0x02` parameter rows; every other stored query — a UNION, a crosstab,
+  > an action, data-definition or pass-through query, or one declaring parameters — is a **procedure**, listed in
+  > ACE's `Procedures` rowset and not in `Tables` or `Views` (verified vs ACE's OLE DB rowsets). A plain SELECT
+  > naming a parameter it does not declare is a procedure too, though nothing in `MSysQueries` marks it.
 
   **Object kinds.** `Type` names the kind and `ParentId` the **container** it sits in; the containers are
   themselves rows, of `Type 3`. Across Access-written files:
@@ -59,16 +63,34 @@
   > `InvalidDataException`.
 
   > **A name is unique within its container, and only there.** That is the rule the unique `(ParentId, Name)`
-  > index states, and the one ACE applies (verified, case-insensitively): a new table (`CREATE TABLE`,
+  > index states, and the one ACE applies (verified): a new table (`CREATE TABLE`,
   > `SELECT … INTO`, a rename) or query (`CREATE VIEW` / `CREATE PROCEDURE`) is refused when a table, query or
   > linked table already has its name — *"Table 'X' already exists."* and *"Object 'X' already exists."*
   > respectively — and may take the name of a relationship, form, report, macro, module, database document or
   > container. A relationship's name collides only with another relationship's (§ *Relationships* below).
+  >
+  > **Two names are the same name when the database's collation keys them equal** — the index's own rule, which
+  > ACE also applies to finding a table by name and to finding a column by name (verified in a General-Legacy
+  > database; *unverified* in the other collations).
+  > So case, width, kana type and the collation's expansions do not tell names apart (`a`/`ａ`, `ア`/`ｱ`,
+  > `あ`/`ア`, `ss`/`ß`, `ae`/`æ`, `2`/`²`, `å`/`Å` U+212B), nor do trailing spaces or characters of no weight
+  > (`pre`/`preț`, `oraș`/`oraț`, `cd`/`c㐀d`, two names differing only in an emoji); letters the collation weighs
+  > apart are different names even where a simple case fold pairs them (`µ`/`Μ`, `ƀ`/`Ƀ`), as is a soft hyphen.
+  >
+  > **Creating a column does not follow it.** `ALTER TABLE … ADD COLUMN` accepts a column whose name the collation
+  > keys equal to one the table already has, except where the two are also equal ignoring case, width and kana
+  > type (verified for the cases above; the exact predicate is *unverified*); `CREATE TABLE` accepts two such
+  > columns too (verified for names differing only by characters of no weight or by trailing spaces). The table then holds two columns
+  > every reference resolves to the first of: `UPDATE … SET [preț] = 2` writes `[pre]`, and `[preț]` itself is
+  > reachable only by position, as `SELECT *` shows. LibRed refuses such a column on create, and refuses a
+  > reference that matches two columns of one table, rather than read or write the wrong one.
 
   **Writing a table object** (verified against Access-written rows). A complete user-table row sets:
   `Id` = TDEF page; `ParentId` = `0x0F000001` (the database's "Tables" container, constant);
-  `Type` = `1`; `Name`; `Flags` = `0`; `Owner` = the 2-byte binary SID of the **Users** account *as this file
-  masks it* (see the SID note below — the bytes differ per database); and `DateCreate` / `DateUpdate`. The other
+  `Type` = `1`; `Name`; `Flags` = `0`; `Owner` = the 2-byte binary SID of the **admin** user, who creates it,
+  *as this file masks it* (see the SID note below — the bytes differ per database); and `DateCreate` /
+  `DateUpdate`. A change to the table's definition advances `DateUpdate` and leaves `DateCreate`; so does a
+  rename, which changes only the row's `Name` and `DateUpdate` (verified, DAO's `TableDef.Name`). The other
   columns (`Connect`, `Database`, `ForeignName`, `Lv*`, `RmtInfo*`) are null **except `LvProp`**,
   an OLE long-value blob ("MR2"-prefixed) holding the object's **extended properties** — including
   column-level properties such as *Required* (see §3.4) and *DefaultValue*.
@@ -167,7 +189,28 @@
   > table-owned map (empty owner name), and `0x02` for an **index**-owned map, under the index's own name, not its
   > column's (verified). Access usually names an index for its column, which is why the type, not the name, must decide
   > the owner. LibRed keeps each
-  > block's type as read, so a column's properties are only ever those in a `0x01` block of its name. A `DefaultValue` (column property) is the expression's **source
+  > block's type as read, so a column's properties are only ever those in a `0x01` block of its name.
+  >
+  > An index's block follows the index (verified, properties set through DAO): renaming the index (DAO's
+  > `Index.Name`) re-owns its block under the new name, in place, and `DROP INDEX`, or `DROP CONSTRAINT` on a
+  > primary key, removes it, leaving the name pool as it was. `DROP CONSTRAINT` on a relationship removes the
+  > child's backing index but **leaves that index's block** in the blob.
+  >
+  > **An owner need not be spelt as the table stores the column's name, and ACE matches it two ways** (verified,
+  > owners respelt in an ACE-built General v0 file). A row write finds the column's `DefaultValue`, `Required` and
+  > `AllowZeroLength` by the **database's collation, with trailing spaces counted**: an owner differing in case,
+  > width, kana type, or `ß` for `ss` is applied; one differing by a long s for an `s`, a soft hyphen, or a space
+  > more or fewer at the end is not (a column's name can end in spaces). Where two blocks name one column ACE
+  > merges them — one's `Required` applies beside the other's `DefaultValue`, and of two `DefaultValue`s the later
+  > wins — but some pairs it refuses at every insert (*"Invalid argument."*): a second block in full width
+  > holding a `DefaultValue`, and a second block in another case beside a first holding `Required` and
+  > `AllowZeroLength` as well as a `DefaultValue`. Which pairs is not settled; LibRed merges them all. A
+  > calculated column's `Expression`, and `ALTER COLUMN … DEFAULT`, `DROP COLUMN` and a rename, find the block by
+  > **ACE's case table** (the one `UCase` uses): case folds, width and a long s do not. A table whose calculated
+  > column's `Expression` is not found so does not load (*"Property not found."*). The DDL keeps the owner's
+  > spelling — a new `DefaultValue` goes into the block found, a rename writes the new name — and where it finds no
+  > block, writes one of its own under the column's name, beside the one it did not match, which a full-width
+  > owner then makes one of the refused pairs. ACE writes an owner as the column's name is stored. A `DefaultValue` (column property) is the expression's **source
   > text** (e.g. `42`, `'hi'`) — its evaluation semantics (what an expression may contain, the
   > DDL-parser-vs-expression-service split) are in [page-02c-default-values.md](page-02c-default-values.md);
   > table-level `CHECK` constraints are a single **table** property named `CheckConstraints` whose value is a
@@ -232,20 +275,25 @@
   > bytes; unmodelled `RawValue` payloads still round-trip verbatim.
   >
   > **`Required` (NOT NULL)** is a per-column **boolean** property (`dataType 0x01`, one `0x01` byte); a
-  > **nullable** column simply has **no** `Required` property. An AutoNumber column follows the same rule: one
+  > **nullable** column has **no** `Required` property when SQL DDL made it, and a `Required` of 0 when DAO did — on
+  > every field it creates, and for `Field.Required = False` (verified). An AutoNumber column follows the same rule: one
   > declared `NOT NULL` (`COUNTER NOT NULL`, `INT NOT NULL IDENTITY`) carries `Required`, and one declared
-  > without it has none (verified vs ACE). Within a column's map ACE orders `DefaultValue` **before** `Required`; the
+  > without it has none (verified vs ACE). Within a column's map CREATE TABLE, ADD COLUMN and ALTER COLUMN write
+  > `DefaultValue` and `Required` in the order the clauses give — `DEFAULT x NOT NULL` `DefaultValue` first, `NOT NULL
+  > DEFAULT x` `Required` first — and of two DEFAULTs keep the last's value in the first's place, so
+  > `DEFAULT a NOT NULL DEFAULT b` writes `DefaultValue` b first (verified, each statement); the
   > name-pool order follows first appearance across all properties — **not** alphabetical (verified): names
   > first appearing as `Required`, then `DefaultValue`, then `CheckConstraints` are pooled as
   > `["Required","DefaultValue","CheckConstraints"]`, not `["CheckConstraints","DefaultValue","Required"]`.
   > Example (`Req int NOT NULL, …, Def int DEFAULT 7 NOT NULL`): name pool `["Required","DefaultValue"]`, then `Req`'s `Required`, then `Def`'s `DefaultValue`=`7`
-  > and `Required` — reproduced byte-for-byte by `PropertyBlob.Write` (which builds the pool by first
-  > appearance via `Distinct()`).
+  > and `Required` — reproduced byte-for-byte by `PropertyBlob.Write` (which pools each new name where it first
+  > appears, after whatever pool the blob being rewritten already had).
   >
   > **Unmodelled properties round-trip verbatim.** LibRed *interprets* `DefaultValue`, `Required`,
-  > `AllowZeroLength`, `CheckConstraints` and the text `ValidationRule`/`ValidationText` (the last two are
-  > **read-only**: surfaced through `INFORMATION_SCHEMA.{TABLES,COLUMNS}.VALIDATION_RULE/VALIDATION_TEXT` to match
-  > EFCore.Jet's ADOX `Jet OLEDB:{Table,Column} Validation Rule/Text`, but not yet written or enforced), while a
+  > `AllowZeroLength`, `CheckConstraints` and the text `ValidationRule`/`ValidationText` (the last two read and
+  > enforced, [page-02c](page-02c-default-values.md#validation-rules), and surfaced through
+  > `INFORMATION_SCHEMA.{TABLES,COLUMNS}.VALIDATION_RULE/VALIDATION_TEXT` to match EFCore.Jet's ADOX
+  > `Jet OLEDB:{Table,Column} Validation Rule/Text`, but not written: ACE's SQL has no syntax for them), while a
   > database-first file may carry many more per column (`Format`, the numeric `DecimalPlaces`, …).
   > `AllowZeroLength` is a Boolean DAO writes on every text field it creates — `0` unless asked for `1` — and a
   > column SQL DDL creates carries none; ACE refuses a zero-length string where it reads `0` ("Field
@@ -262,25 +310,37 @@
   > column null ("You must enter a value in the '<table>.<column>' field.", matching Access). Access
   > **applies the default**, **enforces Required**, and **enforces the CHECK** on its own inserts —
   > including on a LibRed-created table (verified: ACE rejects an insert omitting a LibRed `NOT NULL`
-  > column). `LvProp` is stored on a **single LVAL page** (`LongValueStore`, descriptor flag `0x40`) — the
-  > form Access's property loader requires. **Verified:** Access opens the file and **applies the default** on
-  > its own insert that omits the column. (An *inline* value, flag `0x80`, is valid long-value storage but is
-  > **not** recognised by Access's property loader.)
+  > column). `LvProp` is stored as any long value is ([long-values.md](long-values.md), *Writing long
+  > values*): inline in the row up to 64 bytes, on a packed LVAL page (descriptor flag `0x40`) past that, and
+  > chained once it outgrows one page.
+  > **Verified:** Access opens the file and **applies the default** on its own insert that omits the column.
   >
   > **`ALTER COLUMN … SET DEFAULT expr` / `DROP DEFAULT`** are LvProp edits only — no TDEF/type change. Both
-  > read the `LvProp` blob, mutate the target column's map, and rewrite it: SET replaces (or adds) that
-  > column's `DefaultValue`; DROP removes **only** the `DefaultValue` property, leaving `Required` (and the
+  > read the `LvProp` blob, mutate the target column's map, and rewrite it: SET replaces that column's
+  > `DefaultValue` where it stands — before a `Required`, it stays before it — or adds one (verified, and so does an
+  > `ALTER COLUMN … DEFAULT`); DROP removes **only** the `DefaultValue` property, leaving `Required` (and the
   > column's type) intact. ACE-verified: after a LibRed `DROP DEFAULT`, ACE no longer applies the default on
   > an omit-insert yet still rejects a null in a `NOT NULL` column; `SET DEFAULT` is applied on ACE's own
   > insert. (EF Core emits `ALTER COLUMN c DROP DEFAULT` in migrations.)
   >
-  > **`ALTER COLUMN … NOT NULL` / `NULL`** is likewise an LvProp edit: NOT NULL adds the boolean `Required`
-  > property (the write side of what CREATE does at §3.4), NULL removes it — LibRed keeps ACE's
-  > `DefaultValue`-before-`Required` order by applying a co-specified DEFAULT first. ACE-verified: after a
-  > LibRed `NOT NULL` ACE enforces it (rejects an omitted/NULL value) and reads the column back as
-  > non-nullable. **ACE quirk:** ACE's *own* OLE-DB `ALTER COLUMN … NULL` does **not** clear an existing
-  > `Required` (the column stays required); LibRed removes the property natively, so the column becomes
-  > genuinely nullable and ACE then reads/accepts it as such.
+  > **`ALTER COLUMN … NOT NULL` / `NULL`** is likewise an LvProp edit (verified): NOT NULL sets the boolean
+  > `Required` property (the write side of what CREATE does at §3.4) — appended to the column's block, or a
+  > `Required` already there (DAO writes `Required` 0) set to 1 where it stands, gaining the DDL flag if it lacked it.
+  > Where two blocks name the column, NOT NULL sets the first's `Required` and leaves the second's as it is (a first
+  > of 0 becomes 1; two of 1 stay). ACE's own `ALTER COLUMN … NULL`
+  > changes nothing — an existing `Required` stays, whether CREATE, ALTER or DAO wrote it, and no SQL statement
+  > clears it. DAO's `Field.Required = False` does: it sets the `Required` the column has to 0 where it stands —
+  > the first, where two blocks hold one — and the column takes NULL. LibRed's `ALTER COLUMN … NULL` writes what
+  > DAO's does. A DEFAULT in the same statement is applied in the order written — a new `NOT NULL DEFAULT x`
+  > leaves `Required` before `DefaultValue`, `DEFAULT x NOT NULL` after it.
+  >
+  > **A column's NULL / NOT NULL / DEFAULT placements** (verified, CREATE TABLE, ADD COLUMN and ALTER COLUMN each):
+  > refused as syntax errors are, in this precedence, a `NULL` after the DEFAULT — any, in CREATE TABLE (*"Syntax
+  > error in CREATE TABLE statement."*) and ALTER COLUMN (*"… in ALTER TABLE statement."*), and in ADD COLUMN only a
+  > `NULL` that another `NULL` or `NOT NULL` follows (*"… in ALTER TABLE statement."*), so ADD COLUMN takes
+  > `DEFAULT x NULL` and `DEFAULT x NOT NULL NULL`; `NULL` and `NOT NULL` side by side ahead of the DEFAULT, in any
+  > pairing, `NOT NULL NOT NULL` included (*"Syntax error in field definition."*); and `NOT NULL` twice otherwise
+  > (*"Syntax error in CONSTRAINT clause."*). `NULL DEFAULT x NOT NULL` is taken by all three.
   >
   > **`ALTER COLUMN c COUNTER(seed, increment)` reseed** (KB 884185 fix) — when `c` is already an AutoNumber
   > of the same type, this changes only the *next* id, so LibRed does an **in-place TDEF header edit** (`0x14`
@@ -368,7 +428,7 @@
 - **Relationships** are `MSysObjects` rows of **Type 8** too — one per relationship, alongside its
   `MSysRelationships` rows (verified vs ACE: every relationship Access or ACE creates has one, whether from
   `ALTER TABLE … ADD CONSTRAINT` or a `CREATE TABLE` foreign key). `Name` is the relationship's name,
-  `ParentId 0x0F000003` (the Relationships container), `Flags 0`, `Owner` = the file's Users SID (the SID note
+  `ParentId 0x0F000003` (the Relationships container), `Flags 0`, `Owner` = the file's admin SID (the SID note
   above), `DateCreate` = `DateUpdate` =
   the creation time, and `LvProp`, `Lv`, `LvExtra`, `LvModule`, `Connect`, `Database`, `ForeignName`,
   `RmtInfoShort`, `RmtInfoLong` all null — for one ACE creates. An Access-written relationship can carry
@@ -391,7 +451,10 @@
   - `Name` the check's name, `ParentId 0x0F000003` (the Relationships container), `Flags 0x10000000`,
     **`Owner` null**, **no `MSysACEs` rows**, `Id` the next negative synthetic id from the sequence queries and
     relationships draw on. Its name must differ from every relationship's and every other check's, on whichever
-    table (measured) — the unique `(ParentId, Name)` index — but may equal a table's (measured).
+    table (measured) — the unique `(ParentId, Name)` index — but may equal a table's (measured). In a `CREATE
+    TABLE` the checks' and the relationships' rows are written in the order the statement declares them
+    (measured, whole-file diff: two foreign keys then a CHECK give the relationships the lower ids; a CHECK then two
+    foreign keys, the check).
   - **`Connect`** — the expression as the `CheckConstraints` property stores it, `U+FFFE` row qualifier and
     re-formed text included (verified). **`ForeignName`** — the table's name followed by a NUL
     character (`Setting\0`).
@@ -409,14 +472,32 @@
   - Every check has one: a check whose expression does not parse is refused when it is created, in `CREATE TABLE`
     and `ALTER TABLE` alike (measured), so what it reads is always known. The engine parses the expression; the
     Core API takes what it reads from the caller.
+  - **What it reads is held** (measured): ACE refuses a `DROP TABLE` of a table another table's check reads — for
+    columns or for none (`COUNT(*)`) — and a `DROP COLUMN` or any `ALTER COLUMN` (a re-declaration that changes
+    nothing, and a `COUNTER` edit, included) of a column a check reads, the check's own table's included, with
+    *"DDL cannot be completed on this table because it is referenced by constraint chkX on table chkX."* — the
+    check's name in both places. A column of a read table that no check reads, and a table read only by its own
+    checks, are not held. Where several checks read it, the earliest-created is named, whichever
+    table it is on. A relationship's refusal, and `DROP COLUMN`'s of an indexed column, come first.
+  - A **rename** is held the same way (measured through DAO's `TableDef.Name` and `Field.Name`): a column a check
+    reads, its own table's included, and every table a check reads — so a table with any check of its own,
+    whatever the check reads, even `CHECK (1 > 0)` — refuse a new name with the same message, a rename to the same
+    name or a case-only one included. Nothing is rewritten: the check's text and its `Database` stay as they were.
+    A table's refusal comes ahead of a name another object has; a column's comes after one another column has
+    (*"Cannot define field more than once."*). A column renamed to its own name, or a case-only change, is not a
+    collision with itself.
+  - A column's **default and nullability** are **not** held: ACE changes the default (`ALTER COLUMN … SET DEFAULT`,
+    `… DROP DEFAULT`) and sets or clears `Required` (DAO's `Field.Required`; Access SQL has no form that changes
+    nullability alone) of a column a check reads, on its own table or another. `ALTER COLUMN c LONG NOT NULL` or
+    `… LONG DEFAULT 5` re-declares the column and is held.
 
   > **MSysQueries columns (8, verified).** The table has exactly: `ObjectId` (Int32, the
   > query object's `Id`), `Attribute` (Byte, the row kind — see below), `Flag` (Int16, attribute-specific),
   > `Name1` and `Name2` (Text, attribute-specific names), `Expression` (Memo, attribute-specific text —
   > SQL fragments), `Order` (Binary, a 4-byte big-endian per-attribute sequence counter), and `LvExtra`
-  > (Int32) — a long-value/overflow field observed **null** in Access-written query rows and that LibRed
-  > leaves null (not needed for the queries it writes). Only index = composite PK `(ObjectId, Attribute,
-  > Order)`.
+  > (Int32) — a declared parameter's facets on its `0x02` row, and null on a query that declares none (below,
+  > *A declared parameter's facets* and *`LvExtra` after a sized parameter*). Only index = composite PK
+  > `(ObjectId, Attribute, Order)`.
 
   The query itself is stored in **MSysQueries**, decomposed into rows keyed by `ObjectId`, each with an `Attribute`
   byte (verified vs ACE for the "simple SELECT" a view may contain): `0x00` =
@@ -535,6 +616,15 @@
   > accepts all three. **Nothing stored tells the two apart** (verified): a SELECT made by `CREATE VIEW` and the same
   > one made by `CREATE PROCEDURE` write identical MSysQueries rows and MSysObjects flags, and both are listed as
   > views.
+  >
+  > **A `CREATE VIEW v (A, B, …)` column list is stored as the column rows' aliases** (verified): each `0x06` row's
+  > `Name1` is the list's name in turn, in place of any `AS` alias the select list gives (`CustomerID AS X` under
+  > `(A, B)` stores `CustomerID` / `A`), and nothing else records the list. A `*` under a list is written out as
+  > one `0x06` row per column it stands for, each `Expression` qualified by its table (`Shippers.ShipperID` / `A`,
+  > `Shippers.CompanyName` / `B`, …), with no output-all-fields option row. A list of the wrong length is refused
+  > with *"The number of aliases specified shall be the same as the number of output columns."*, a `*` counting as
+  > its columns, and a view whose sources cannot be found — in its FROM, a join, a subquery, or through a view it
+  > reads — is refused with ACE's missing-input message before anything is stored.
   >
   > **A UNION query is two segments, however many SELECTs it combines** (verified, through `CREATE PROCEDURE` and
   > DAO alike). It is split at its **last** set operator: the first `0x05` row holds the text before that operator,

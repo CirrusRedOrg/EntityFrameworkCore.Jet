@@ -21,11 +21,12 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
     // For evaluating VALUES expressions (literals, parameters, and any scalar subqueries).
     private readonly QueryExecutor _scalarRunner = new(database, parameters, session);
 
-    // What the constraint checks look up, resolved once per statement rather than once per row: CHECK expressions
-    // parsed, each table's enforced relationships from either end, and each relationship's identity.
-    private readonly Dictionary<string, Expression> _checkExpressions = [];
-    private readonly Dictionary<string, ForeignKey[]> _foreignKeysOf = new([], StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, ForeignKey[]> _referencesTo = new([], StringComparer.OrdinalIgnoreCase);
+    // What the constraint checks look up, resolved once per statement rather than once per row: CHECK expressions and
+    // validation rules parsed (a field rule with its column), each table's enforced relationships from either end, and
+    // each relationship's identity.
+    private readonly Dictionary<(string Text, string? ImpliedColumn), (Expression Parsed, ExpressionEvaluator.Stored Kind)> _checkExpressions = [];
+    private readonly Dictionary<string, ForeignKey[]> _foreignKeysOf = new([], database.Catalog.Names);
+    private readonly Dictionary<string, ForeignKey[]> _referencesTo = new([], database.Catalog.Names);
     private readonly Dictionary<ForeignKey, RelationshipIdentity?> _identities = [];
     private readonly Dictionary<ForeignKey, RelationshipEnds> _ends = [];
 
@@ -53,7 +54,7 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         var columns = statement.Columns.Select(AccessTypeMapper.ToColumnSpec).ToList();
         IReadOnlyList<string>? primaryKey = statement.PrimaryKey.Count > 0 ? statement.PrimaryKey : null;
 
-        var relationships = statement.ForeignKeys.Select(fk => ToRelationshipSpec(statement.Table, fk)).ToList();
+        var relationships = statement.ForeignKeys.Select(ToRelationshipSpec).ToList();
 
         // An unnamed constraint's generated name has to fit the 64 characters a name may have, however long the
         // table's own name is.
@@ -73,11 +74,15 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
             .Where(c => c.Default is not null)
             .Select(c => (c.Name, DefaultSql: c.Default!))
             .ToList();
+        foreach ((ColumnDefinition column, ColumnSpec spec) in statement.Columns.Zip(columns))
+            if (column.Default is { } defaultSql)
+                CheckDefault(spec.Type, column.Name, defaultSql);
 
         var checks = statement.CheckConstraints
             .Select((ck, i) => (Name: ck.Name ?? Generated("CK", i), ck.Expression,
                 Reads: (IReadOnlyList<(string Table, IReadOnlyList<string> Columns)>)CheckReads(
-                    statement.Table, [.. statement.Columns.Take(ck.ColumnsBefore).Select(col => col.Name)], ck.Expression)))
+                    statement.Table, [.. statement.Columns.Take(ck.ColumnsBefore).Select(col => col.Name)], ck.Expression),
+                ck.DeclaredAfter))
             .ToList();
 
         _database.CreateTable(statement.Table, columns, primaryKey, relationships, uniques, defaults, checks,
@@ -106,22 +111,23 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         Expression parsed;
         try
         {
-            parsed = ParsedCheck(expression);
+            parsed = ParsedStored(expression, null).Parsed;
         }
         catch (SqlParseException)
         {
             throw CheckConstraint.Refusal();
         }
 
+        IEqualityComparer<string> names = _database.Catalog.Names;
         List<(string Name, IReadOnlyList<string> Columns, HashSet<string> Read)> tables =
-            [(table, ownColumns, new HashSet<string>(StringComparer.OrdinalIgnoreCase))];
+            [(table, ownColumns, new HashSet<string>(names))];
 
         int TableOf(string name)
         {
-            int at = tables.FindIndex(t => string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase));
+            int at = tables.FindIndex(t => names.Equals(t.Name, name));
             if (at >= 0) return at;
             TableDefinition definition = _database.Catalog.FindTable(name) ?? throw CheckConstraint.Refusal();
-            HashSet<string> read = [with(StringComparer.OrdinalIgnoreCase)];
+            HashSet<string> read = [with(names)];
             tables.Add((definition.Name, [.. definition.Columns.Select(c => c.Name)], read));
             return tables.Count - 1;
         }
@@ -193,10 +199,9 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         if (!BareWord.IsMatch(t))
         {
             Expression expression = _parser.ParseExpression(t);
-            _ = Planning.ColumnPruning.Walk(expression, node => node is ScalarSubquery or ExistsExpression or InSubqueryExpression
+            return ReadsTables(expression)
                 ? throw new SqlParseException($"A default value cannot read a table or query: '{text}'.")
-                : true);
-            return expression;
+                : expression;
         }
         Expression? parsed;
         try { parsed = _parser.ParseExpression(t); }
@@ -206,16 +211,72 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
             : new LiteralExpression(t);
     }
 
+    /// <summary>What a column's DEFAULT is worked out by, when it is declared and when a row takes it: no row, and the
+    /// rules of ACE's expression service, which works out an expression stored on a column as it does a calculated
+    /// column (<see cref="ExpressionEvaluator.Stored.RowOnly"/>).</summary>
+    private ExpressionEvaluator DefaultEvaluator() => new(new EvalScope([], [], null), _scalarRunner,
+        parameters: _parameters, stored: ExpressionEvaluator.Stored.RowOnly);
+
+    /// <summary>Refuses a DEFAULT its column cannot take when it is declared, rather than when a row first needs it
+    /// (verified vs ACE, for CREATE TABLE, ADD COLUMN and ALTER COLUMN alike: <c>DEFAULT 300</c>, <c>DEFAULT True</c>
+    /// and <c>DEFAULT 'abc'</c> on a BYTE fail the statement, as <c>DEFAULT True</c> does on a GUID). It is converted
+    /// as ALTER COLUMN converts a stored value — a Byte's range checked, where a write keeps the low byte — with a
+    /// Boolean the Int16 it is everywhere. A Yes/No column's default is checked as an Integer (Int16), so one outside
+    /// −32768..32767 fails the statement (verified vs ACE: <c>32768</c>, <c>CLng(70000)</c> and <c>#1/1/2000#</c> are
+    /// refused, <c>1.5</c> and <c>'5'</c> accepted). A default that cannot be worked out here is left to the
+    /// insert.</summary>
+    private void CheckDefault(JetDataType type, string column, string defaultSql)
+    {
+        if (PropertyBlob.IsGenUniqueId(defaultSql))
+            return;
+        Expression expression;
+        object? value;
+        try
+        {
+            expression = ParseDefaultExpression(defaultSql);
+            value = DefaultEvaluator().Evaluate(expression);
+        }
+        // A type mismatch fails the statement, as ACE's DDL refuses it (verified vs ACE: IIf('abc' <> False, 1, 0) and
+        // IIf('5' = 5, 1, 0) in CREATE TABLE, ADD COLUMN and ALTER COLUMN alike).
+#pragma warning disable CA1031 // any other default that cannot be evaluated when declared is evaluated, and refused, when a row takes it
+        catch (Exception e) when (e is not InvalidCastException) { return; }
+#pragma warning restore CA1031
+        JetDataType checkAs = type == JetDataType.Boolean ? JetDataType.Int16 : type;
+        // Whether it is a Currency is decided as the insert that applies it decides it (InsertNewRow). A default the type
+        // cannot hold is refused in ACE's words (verified vs ACE, in CREATE TABLE, ADD COLUMN and ALTER COLUMN alike):
+        // one past its range is "Overflow" — 300, -1, True, CCur(300), #1/1/2000# and 1E+300 on a BYTE, 70000 on a
+        // SHORT, CDbl(3000000000) on a LONG — but a written whole number past a Long's range is "Type mismatch", on a
+        // BYTE, a SHORT, a LONG and a Yes/No alike, as is text that is no number ('abc' on a BYTE, a LONG or a DATETIME).
+        if (value is not null)
+        {
+            try
+            {
+                _ = SchemaEditor.ConvertValue(LibRed.Storage.Types.JetTypeCodec.NumberFromText(checkAs, value), checkAs, column,
+                    currency: ExpressionEvaluator.IsCurrency(expression, [], _database.Catalog.Names));
+            }
+            catch (Exception e) when (e is InvalidCastException
+                || e is InvalidOperationException { InnerException: OverflowException or FormatException or InvalidCastException })
+            {
+                throw new InvalidOperationException(
+                    e.InnerException is OverflowException && value is not long ? "Overflow" : "Type mismatch", e);
+            }
+        }
+    }
+
     /// <summary>Rejects an insert that leaves a NOT NULL (Required) column null after defaults are applied —
     /// matching Access, which raises "You must enter a value in the 'Table.Column' field." AutoNumber columns
     /// are exempt: they are assigned during the write, not supplied here. And one that gives a column whose
-    /// AllowZeroLength is cleared a zero-length string, in ACE's words for it (measured).</summary>
-    private static void EnforceRequired(string table, IReadOnlyList<ColumnDef> columns, object?[] values)
+    /// AllowZeroLength is cleared a zero-length string, in ACE's words for it (measured). A Null in a row a cascade
+    /// writes (<paramref name="cascaded"/>: ON DELETE SET NULL, or ON UPDATE CASCADE of a unique key set to Null) is
+    /// refused in ACE's words for a cascade (both measured).</summary>
+    private static void EnforceRequired(string table, IReadOnlyList<ColumnDef> columns, object?[] values, bool cascaded)
     {
         foreach (ColumnDef column in columns)
         {
             if (!column.IsNullable && !column.IsAutoNumber && values[column.Index] is null)
-                throw new InvalidOperationException($"You must enter a value in the '{table}.{column.Name}' field.");
+                throw new InvalidOperationException(cascaded
+                    ? $"Cannot perform cascading operation. It would cause field '{table}.{column.Name}' to become Null, which is not allowed."
+                    : $"You must enter a value in the '{table}.{column.Name}' field.");
             if (!column.AllowZeroLength && values[column.Index] is string { Length: 0 })
                 throw new InvalidOperationException($"Field '{table}.{column.Name}' cannot be a zero-length string.");
         }
@@ -227,48 +288,125 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
     /// only when its expression is explicitly FALSE; NULL/unknown passes. A row a cascade wrote is refused in ACE's
     /// words for a cascade, and an expression that cannot be evaluated — a division by zero, an overflow, a type
     /// mismatch — with ACE's error for that rather than the evaluator's own.</summary>
-    private void EnforceCheckConstraints(TableDefinition definition, object?[] values, bool cascaded)
+    private void EnforceCheckConstraints(TableDefinition definition, object?[] values, bool cascaded) =>
+        Enforce(definition, values, cascaded,
+            [.. definition.CheckConstraints.Select(c => new StoredRule(c.Name, c.Name, definition.Name, null, c.Expression, null))]);
+
+    /// <summary>Rejects a row written against a column's or the table's <c>ValidationRule</c>: on INSERT every column's,
+    /// on UPDATE only those of the columns it writes, and the table's on both, in that order (all verified vs ACE). Called
+    /// as Required is, before the row is written — so a rule refuses ahead of a foreign key, a duplicate key and a CHECK,
+    /// and a refused row still uses up its AutoNumber — and never on DELETE. The rule sees the row as the columns store
+    /// it (verified: <c>&gt; 1.5</c> on a Currency column refuses 1.50001, which it stores as 1.5). A rule is refused in
+    /// its <c>ValidationText</c> where it has one; an error evaluating it is reported as a CHECK's, with no name.</summary>
+    private void EnforceValidationRules(TableDefinition definition, object?[] values, IEnumerable<ColumnDef> columns, bool cascaded)
     {
-        if (definition.CheckConstraints.Count == 0) return;
+        List<StoredRule> rules = [.. columns.Where(c => c.ValidationRule is not null).Select(c =>
+            new StoredRule(c.ValidationRule!.TrimEnd('\0'), "", $"{definition.Name}.{c.Name}", c.ValidationText,
+                c.ValidationRule.TrimEnd('\0'), c.Name))];
+        if (definition.ValidationRule is { } table)
+            rules.Add(new StoredRule(table.TrimEnd('\0'), "", definition.Name, definition.ValidationText, table.TrimEnd('\0'), null));
+        if (rules.Count == 0) return;
+
+        object?[] stored = (object?[])values.Clone();
+        foreach (ColumnDef column in definition.Columns)
+            if (stored[column.Index] is { } value && !column.IsCalculated
+                && column.Type is not (JetDataType.Memo or JetDataType.Ole or JetDataType.Boolean or JetDataType.Complex))
+                try
+                {
+                    stored[column.Index] = LibRed.Storage.Types.JetTypeCodec.Decode(column,
+                        LibRed.Storage.Types.JetTypeCodec.Encode(column, value, _database.Format));
+                }
+                catch (Exception e) when (e is InvalidOperationException or InvalidCastException or OverflowException
+                    or FormatException or NotSupportedException)
+                {
+                    // A value the column cannot store is the write's to refuse; the rule sees it as given.
+                }
+        Enforce(definition, stored, cascaded, rules);
+    }
+
+    /// <summary>A CHECK constraint or a <c>ValidationRule</c>: <paramref name="Name"/> is what a refusal names it by,
+    /// <paramref name="Evaluating"/> what an error evaluating it does, <paramref name="SetFor"/> the table or
+    /// <c>Table.Column</c> it is set for, <paramref name="Text"/> its <c>ValidationText</c>, and
+    /// <paramref name="ImpliedColumn"/> the column a field rule may leave unwritten (see
+    /// <see cref="ISqlParser.ParseExpression"/>).</summary>
+    private readonly record struct StoredRule(string Name, string Evaluating, string SetFor, string? Text, string Expression, string? ImpliedColumn);
+
+    /// <summary>Rejects <paramref name="values"/> where a rule is explicitly FALSE; NULL/unknown passes. A row a cascade
+    /// wrote is refused in ACE's words for a cascade, and an expression that cannot be evaluated — a division by zero, an
+    /// overflow, a type mismatch — with ACE's error for that rather than the evaluator's own (all verified).</summary>
+    private void Enforce(TableDefinition definition, object?[] values, bool cascaded, List<StoredRule> rules)
+    {
+        if (rules.Count == 0) return;
         // A runner of its own, not the statement's: that one keeps a subquery's answer once it has worked it out, as
         // a query can, and this statement has written rows since — a CHECK reading the table has to see them.
         // The row is named as ACE names it, by CheckConstraint.RowQualifier — not by the table's name, which inside a
         // subquery could be the subquery's own table.
         List<OutputColumn> row = [.. definition.Columns.Select(c => OutputColumn.Of(CheckConstraint.RowQualifier, definition, c))];
-        var evaluator = new ExpressionEvaluator(new EvalScope(row, values, null),
-            new QueryExecutor(_database, parameters, _session), _parameters, _session);
-        foreach (var (name, expression) in definition.CheckConstraints)
+        var scope = new EvalScope(row, values, null);
+        var runner = new QueryExecutor(_database, parameters, _session);
+        foreach (StoredRule rule in rules)
         {
-            Expression parsed = ParsedCheck(expression);
+            var (parsed, kind) = ParsedStored(rule.Expression, rule.ImpliedColumn);
+            // A rule naming a column the table no longer has — renamed under it, which leaves its text as written — is
+            // refused before it is evaluated, whatever the row holds (verified vs ACE, for a field's rule and a table's).
+            if (kind == ExpressionEvaluator.Stored.RowOnly)
+            {
+                string? missing = null;
+                _ = Planning.ColumnPruning.Walk(parsed, node =>
+                {
+                    if (missing is null && node is ColumnReference { Table: null } reference && definition.FindColumn(reference.Column) is null)
+                        missing = reference.Column;
+                    return missing is null;
+                });
+                if (missing is not null) throw new InvalidOperationException($"Could not find field '{missing}'.");
+            }
             object? holds;
             try
             {
-                holds = evaluator.Evaluate(parsed);
+                holds = new ExpressionEvaluator(scope, runner, _parameters, _session, kind).Evaluate(parsed);
             }
-            catch (Exception e) when (e is ArithmeticException or InvalidCastException or ArgumentException or InvalidOperationException)
+            catch (Exception e) when (ExpressionEvaluator.IsExpressionError(e))
             {
-                throw new InvalidOperationException($"Error evaluating {name} CHECK constraint. {name}", e);
+                throw new InvalidOperationException($"Error evaluating {rule.Evaluating} CHECK constraint. {rule.Evaluating}", e);
             }
             if (holds is false)
-                throw new InvalidOperationException(cascaded
-                    ? $"Cannot perform cascading operation. The value entered is prohibited by the validation rule '{name}' set for '{definition.Name}'."
-                    : $"One or more values are prohibited by the validation rule '{name}' set for '{definition.Name}'. " +
-                      "Enter a value that the expression for this field can accept.");
+                throw new InvalidOperationException(rule.Text is { } text
+                    ? cascaded ? $"Cannot perform cascading operation:  '{text}'." : text
+                    : cascaded
+                        ? $"Cannot perform cascading operation. The value entered is prohibited by the validation rule '{rule.Name}' set for '{rule.SetFor}'."
+                        : $"One or more values are prohibited by the validation rule '{rule.Name}' set for '{rule.SetFor}'. " +
+                          "Enter a value that the expression for this field can accept.");
         }
     }
 
-    private Expression ParsedCheck(string expression)
+    /// <summary>A CHECK's or a validation rule's text parsed, and which rules ACE compares in it by
+    /// (<see cref="ExpressionEvaluator.Stored"/>): one holding a subquery is a query's, one without works out as a
+    /// calculated column does. <paramref name="impliedColumn"/> is a field rule's column.</summary>
+    private (Expression Parsed, ExpressionEvaluator.Stored Kind) ParsedStored(string expression, string? impliedColumn)
     {
-        if (!_checkExpressions.TryGetValue(expression, out Expression? parsed))
-            _checkExpressions[expression] = parsed = _parser.ParseExpression(expression);
-        return parsed;
+        if (!_checkExpressions.TryGetValue((expression, impliedColumn), out var check))
+        {
+            Expression parsed = _parser.ParseExpression(expression, impliedColumn);
+            _checkExpressions[(expression, impliedColumn)] = check =
+                (parsed, ReadsTables(parsed) ? ExpressionEvaluator.Stored.ReadsTables : ExpressionEvaluator.Stored.RowOnly);
+        }
+        return check;
     }
 
-    /// <summary>The relationship a parsed foreign key creates on <paramref name="childTable"/>, for CREATE TABLE and
-    /// ALTER TABLE alike. A <c>REFERENCES table</c> with no column list names only its child columns; the table
-    /// creator resolves it to the parent's primary key.</summary>
-    private static RelationshipSpec ToRelationshipSpec(string childTable, ForeignKeyConstraint fk) => new(
-        Name: fk.Name ?? DefaultRelationshipName(childTable, fk),
+    /// <summary>Whether an expression holds a subquery, and so reads a table: a default may not, and a CHECK that does
+    /// is worked out as a query.</summary>
+    private static bool ReadsTables(Expression expression)
+    {
+        bool reads = false;
+        _ = Planning.ColumnPruning.Walk(expression, node => !(reads |= node is ScalarSubquery or ExistsExpression or InSubqueryExpression));
+        return reads;
+    }
+
+    /// <summary>The relationship a parsed foreign key creates, for CREATE TABLE and ALTER TABLE alike. A
+    /// <c>REFERENCES table</c> with no column list names only its child columns; the table creator resolves it to the
+    /// parent's primary key.</summary>
+    private static RelationshipSpec ToRelationshipSpec(ForeignKeyConstraint fk) => new(
+        Name: fk.Name ?? DefaultRelationshipName(),
         ReferencedTable: fk.ReferencedTable,
         Columns: fk.ReferencedColumns.Count == 0
             ? RelationshipSpec.ChildColumnsOnly(fk.Columns)
@@ -282,9 +420,10 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         ReferencesPrimaryKey: fk.ReferencedColumns.Count == 0,
         DeclaredAfter: fk.DeclaredAfter);
 
-    /// <summary>Access-style fallback name when the constraint is unnamed: "childparent".</summary>
-    private static string DefaultRelationshipName(string childTable, ForeignKeyConstraint fk) =>
-        $"{fk.ReferencedTable}{childTable}";
+    /// <summary>The name ACE gives an unnamed foreign key (measured): "Rel_" and the first three groups of a fresh GUID,
+    /// upper-case, underscores for the dashes, e.g. <c>Rel_6CF170F8_F50A_4F5C</c>.</summary>
+    private static string DefaultRelationshipName() =>
+        "Rel_" + Guid.NewGuid().ToString("D").ToUpperInvariant()[..18].Replace('-', '_');
 
     /// <summary>
     /// Rejects an insert whose foreign-key columns reference a non-existent parent row. NULL handling follows
@@ -305,14 +444,14 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
             // required self-ref, e.g. Inverse1Id = Id) satisfies the FK even though it isn't on disk yet — the
             // parent scan runs before the insert. Access allows this (EF's ComplexNavigations seed relies on it).
             if (!partialNull
-                && string.Equals(fk.ReferencedTable, childTable, StringComparison.OrdinalIgnoreCase)
+                && _database.Catalog.Names.Equals(fk.ReferencedTable, childTable)
                 && KeyEquals(values, ends.ParentColumns, target))
                 continue;
 
             if (partialNull || !ParentRowExists(ends, target))
             {
                 // ACE refuses the row at the relationship's index, the keys it gave the indexes ahead of it counted.
-                if (!update && table.Definition.Indexes.FirstOrDefault(i => i.Name.Equals(fk.Name, StringComparison.OrdinalIgnoreCase))
+                if (!update && table.Definition.Indexes.FirstOrDefault(i => table.Definition.Names.Equals(i.Name, fk.Name))
                     is { } refusing)
                     table.CountKeysBeforeRefusal(refusing, values);
                 throw new InvalidOperationException(
@@ -420,22 +559,23 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
             childColumns[i] = childColumn.ColumnId;
             parentColumns[i] = parentColumn.ColumnId;
         }
-        return new RelationshipIdentity(fk.Name, child.DefinitionPage, parent.DefinitionPage, childColumns, parentColumns);
+        return new RelationshipIdentity(fk.Name, child.DefinitionPage, parent.DefinitionPage, childColumns, parentColumns,
+            _database.Catalog.Names);
     }
 
     /// <summary>A relationship's name, and what it joins as <see cref="Identify"/> finds it: equal only for the same
-    /// relationship, so one dropped and added again under its name over other columns is another.</summary>
+    /// relationship, so one dropped and added again under its name over other columns is another. Names compare, and
+    /// hash, by <paramref name="Names"/>, the catalog's <see cref="JetCatalog.Names"/>.</summary>
     private sealed record RelationshipIdentity(
-        string Name, int ChildTable, int ParentTable, int[] ChildColumns, int[] ParentColumns)
+        string Name, int ChildTable, int ParentTable, int[] ChildColumns, int[] ParentColumns, IEqualityComparer<string> Names)
     {
         public bool Equals(RelationshipIdentity? other) => other is not null
-            && string.Equals(Name, other.Name, StringComparison.OrdinalIgnoreCase)
+            && Names.Equals(Name, other.Name)
             && ChildTable == other.ChildTable && ParentTable == other.ParentTable
             && ChildColumns.AsSpan().SequenceEqual(other.ChildColumns)
             && ParentColumns.AsSpan().SequenceEqual(other.ParentColumns);
 
-        public override int GetHashCode() =>
-            HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(Name), ChildTable, ParentTable);
+        public override int GetHashCode() => HashCode.Combine(Names.GetHashCode(Name), ChildTable, ParentTable);
     }
 
     /// <summary>A parent a transaction's write relied on: the relationship, and the key it was checked for. Equal
@@ -467,11 +607,11 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         for (int i = 0; i < key.Length; i++)
         {
             ColumnDef column = table.Definition.Columns.First(c => c.Index == columns[i]);
-            switch (ExpressionEvaluator.TryGetSeekKey(column, new LiteralExpression(key[i]), key[i], out seekKey[i]))
+            switch (ExpressionEvaluator.TryGetSeekKey(column, new LiteralExpression(key[i]), key[i], bound: false, out seekKey[i]))
             {
                 case ExpressionEvaluator.SeekKey.OtherKind:
                     return table.RowsWhere(columns, Holds);
-                case ExpressionEvaluator.SeekKey.PastRange or ExpressionEvaluator.SeekKey.Fraction:
+                case ExpressionEvaluator.SeekKey.None:
                     return [];   // a value its column cannot hold is in no row
             }
         }
@@ -508,6 +648,11 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
     private static InvalidOperationException RelatedRecords(ForeignKey fk) =>
         new($"The record cannot be deleted or changed because table '{fk.Table}' includes related records.");
 
+    /// <summary>ACE's refusal when that parent row was reached by a cascade rather than named by the statement.</summary>
+    private static InvalidOperationException CascadingRelatedRecords(ForeignKey fk) =>
+        new($"Cannot perform cascading operation. Since related records exist in table '{fk.Table}', "
+            + "referential integrity rules would be violated.");
+
     /// <summary>Child rows whose FK columns equal <paramref name="key"/>. Both callers skip a key with a null
     /// in it — nothing references one — so a null FK column simply fails the comparison.</summary>
     private List<(RowId Id, object?[] Values)> FindChildRows(RelationshipEnds ends, object?[] key) =>
@@ -517,53 +662,62 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
 
     /// <summary>
     /// Deletes the given root rows and everything ON DELETE CASCADE reaches from them, applying SET NULL and
-    /// NO ACTION as it goes. An explicit worklist replaces the former recursion: each row is scheduled at most
-    /// once (a <see cref="RowId"/> set makes cyclic and diamond-shaped FK graphs terminate and delete a shared
-    /// child exactly once), and rows are deleted in post-order — every cascade child before its parent — so no
-    /// row is removed while another still references it. Bounded by the number of rows in the database, so a
-    /// deep or cyclic chain can no longer overflow the call stack.
+    /// NO ACTION as it goes, in the sequence ACE does (measured): the roots in the order found, and for each row its
+    /// relationships in order — a CASCADE deleting the children then and there, depth first, a SET NULL nulling
+    /// them, a NO ACTION refusing while a child not yet deleted holds the row. So a row never holds itself, a child a
+    /// rule earlier in the statement detached is not cascaded to, and a root a cascade deleted earlier makes the scan
+    /// fail with "Record is deleted." when it reaches it — a DELETE with no WHERE included, unless it empties the
+    /// table in one go instead (see <see cref="Delete"/>). The walk is an explicit worklist, so a deep chain cannot
+    /// overflow the call stack, and each row is visited once, so a cycle ends. Every referential check runs before
+    /// the first row goes, so one refused deletes nothing; SET NULL's writes go back with the statement, as ACE's do.
     /// </summary>
     private void CascadeDelete(Table rootTable, IEnumerable<(RowId Id, object?[] Values)> roots)
     {
-        var scheduled = new HashSet<(string Table, RowId Id)>();
-        var order = new List<(Table Table, RowId Id, object?[] Values)>();
-        var stack = new Stack<(Table Table, RowId Id, object?[] Values, bool ChildrenExpanded)>();
+        var deleted = new HashSet<(string Table, RowId Id)>();
+        var order = new List<(Table Table, RowId Id, bool Cascaded)>();
+        var stack = new Stack<((Table Table, RowId Id) Row, bool Cascaded, IEnumerator<(Table, RowId, object?[])> Children)>();
 
-        // Pushed last first, so the roots come off the stack — and are deleted — in the order they were found, as
-        // ACE deletes them. The order shows in the file: a delete slides the rows below it up and leaves the old
-        // bytes in the space it frees, so deleting the same rows the other way round leaves different bytes.
-        foreach (var (id, values) in roots.Reverse())
-            if (scheduled.Add((rootTable.Name, id)))
-                stack.Push((rootTable, id, values, false));
-        var rootRows = new HashSet<(string Table, RowId Id)>(scheduled);
-
-        while (stack.Count > 0)
+        foreach (var (id, values) in roots)
         {
-            var (table, id, values, expanded) = stack.Pop();
-            if (expanded)
+            if (deleted.Contains((rootTable.Name, id))) throw new InvalidOperationException("Record is deleted.");
+            Begin(rootTable, id, values, cascaded: false);
+            while (stack.Count > 0)
             {
-                order.Add((table, id, values)); // its children are all below it on the stack / already emitted
-                continue;
+                var (row, cascaded, children) = stack.Peek();
+                if (children.MoveNext())
+                {
+                    var (table, cid, cvals) = children.Current;
+                    Begin(table, cid, cvals, cascaded: true);
+                }
+                else
+                {
+                    stack.Pop();
+                    order.Add((row.Table, row.Id, cascaded)); // its cascade children are all in the order already
+                }
             }
-            stack.Push((table, id, values, true)); // revisit to emit after its children
-            EnqueueCascadeChildren(table.Name, values, scheduled, stack);
         }
 
-        foreach (var (table, id, _) in order)
+        foreach (var (table, id, cascaded) in order)
         {
             table.Delete(id);
-            EnforceCheckConstraints(table.Definition, new object?[table.Definition.Columns.Count],
-                cascaded: !rootRows.Contains((table.Name, id)));
+            EnforceCheckConstraints(table.Definition, new object?[table.Definition.Columns.Count], cascaded);
+        }
+
+        void Begin(Table table, RowId id, object?[] values, bool cascaded)
+        {
+            deleted.Add((table.Name, id));
+            stack.Push(((table, id), cascaded,
+                ApplyDeleteRules(table.Name, values, deleted, cascaded).GetEnumerator()));
         }
     }
 
-    /// <summary>Applies each enforced relationship's ON DELETE action to a parent row about to be deleted:
-    /// CASCADE schedules its children for deletion (unless already scheduled), SET NULL nulls their FK columns
-    /// now, and NO ACTION rejects the delete if any child exists (matching Access's "record cannot be deleted…
-    /// includes related records").</summary>
-    private void EnqueueCascadeChildren(string parentTable, object?[] parentValues,
-        HashSet<(string Table, RowId Id)> scheduled,
-        Stack<(Table Table, RowId Id, object?[] Values, bool ChildrenExpanded)> stack)
+    /// <summary>Applies each enforced relationship's ON DELETE action to a parent row being deleted, relationship by
+    /// relationship: CASCADE yields its children not yet deleted that still hold the row, one at a time, for
+    /// <see cref="CascadeDelete"/> to delete (cascade and all) before this goes on; SET NULL nulls the children's FK
+    /// columns; NO ACTION refuses if a child not yet deleted holds the row — in ACE's words for a cascade when a
+    /// cascade reached the row (<paramref name="cascaded"/>).</summary>
+    private IEnumerable<(Table, RowId, object?[])> ApplyDeleteRules(string parentTable, object?[] parentValues,
+        HashSet<(string Table, RowId Id)> deleted, bool cascaded)
     {
         foreach (ForeignKey fk in ChildRelationshipsOf(parentTable))
         {
@@ -578,27 +732,25 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
 
             if (fk.CascadeDelete)
             {
-                // Pushed last first, as the roots are, so the children come off the stack in the order they were
-                // found — the order ACE deletes them in (measured, whole-file diff: a parent's two children left
-                // the leaf and the data page holding the second one's bytes, where the reverse leaves the first's).
-                foreach (var (cid, cvals) in Enumerable.Reverse(children))
-                    if (scheduled.Add((ends.Child.Name, cid)))
-                        stack.Push((ends.Child, cid, cvals, false));
+                // In the order found — the order ACE deletes them in (measured, whole-file diff: a parent's two
+                // children left the leaf and the data page holding the second one's bytes, where the reverse leaves
+                // the first's). Each is read again when its turn comes: the cascade under an earlier one may have
+                // nulled its key, and then ACE leaves it (measured).
+                foreach (var (cid, _) in children)
+                    if (!deleted.Contains((ends.Child.Name, cid))
+                        && ends.Child.GetRow(cid) is { } current && KeyEquals(current, ends.ChildColumns, key))
+                        yield return (ends.Child, cid, current);
             }
             else if (fk.DeleteSetNull)
+            {
+                // A child the statement has already deleted is left alone; one it is still to reach is nulled, as ACE
+                // nulls it (measured: a required column refuses the statement).
                 foreach (var (cid, cvals) in children)
-                {
-                    // A child this same statement is already deleting is left alone. Nulling it would rewrite a
-                    // row whose values the delete is still holding — captured when it was scheduled — so the
-                    // delete would then look its index entries up under a key the index no longer has
-                    // ("entry not found"). Reachable on a self-referencing table, where the parent and the
-                    // child are rows of one table and one DELETE can name both. Skipping costs nothing: the row
-                    // and its entries go in a moment either way, and nobody can observe the intermediate null.
-                    if (scheduled.Contains((ends.Child.Name, cid))) continue;
-                    SetChildKey(ends, cid, cvals, newKey: null);
-                }
-            else
-                throw RelatedRecords(fk);
+                    if (!deleted.Contains((ends.Child.Name, cid)))
+                        SetChildKey(ends, cid, cvals, newKey: null);
+            }
+            else if (children.Any(c => !deleted.Contains((ends.Child.Name, c.Id))))
+                throw cascaded ? CascadingRelatedRecords(fk) : RelatedRecords(fk);
         }
     }
 
@@ -671,48 +823,66 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
     /// reaches — after checking it against every rule an updated row is held to, then applies the ON UPDATE rules
     /// of any relationship whose key it changed. The one place a row is rewritten: a cascaded row is checked
     /// exactly as a directly updated one, and a cascade that changes a key others reference carries on down.
-    /// <paramref name="cascaded"/> says a cascade is writing it, which ACE words a refused CHECK differently for.
+    /// <paramref name="cascaded"/> says a cascade is writing it, which ACE words a refused CHECK or Required column
+    /// differently for. <paramref name="assigned"/> are the columns an UPDATE's SET names; null for a cascade, which
+    /// writes the key columns it changes.
     /// </summary>
     private void UpdateRow(Table table, RowId id, object?[] original, object?[] values,
-        Dictionary<(int Tdef, RowId Id), object?[]>? stillToWrite, bool cascaded)
+        Dictionary<(int Tdef, RowId Id), object?[]>? stillToWrite, bool cascaded, IReadOnlySet<int>? assigned = null)
     {
+        // A Null written to a Yes/No column is the False its row stores (verified vs ACE, a required column
+        // included), and every rule below sees that — as an inserted row's do, from RowInserter.
+        LibRed.Storage.RowInserter.NullFlagsAsFalse(table.Definition, values);
+
         var changed = new HashSet<int>();
         for (int i = 0; i < values.Length; i++)
             if (!Equals(original[i], values[i])) changed.Add(i);
-        if (changed.Count == 0)
+        // A column the SET names is written, and held to its declared width, even given the value it already had:
+        // ACE refuses UPDATE T SET V = V where a DEFAULT stored V past its BIGBINARY width (verified).
+        var written = new HashSet<int>(changed);
+        if (assigned is not null) written.UnionWith(assigned);
+        if (written.Count == 0)
         {
             stillToWrite?.Remove((table.Definition.DefinitionPage, id));
             return; // unchanged after all
         }
 
-        // UPDATE must preserve the same Required/NOT NULL invariant as INSERT. Check the complete
-        // post-assignment row before any referential action, row rewrite, or index mutation occurs.
-        EnforceRequired(table.Name, table.Definition.Columns, values);
+        // The rules an updated row is held to, checked as an inserted row's are: once its written long values are on
+        // their pages, before it is rewritten — the pages a refused row took stay held for the session (measured).
+        void Validate(object?[] row)
+        {
+            // UPDATE holds the columns it writes to the Required/NOT NULL rule INSERT holds a row to, before any
+            // referential action, row rewrite, or index mutation occurs. A Null a column held before it was made NOT NULL
+            // stands until the column is written (verified vs ACE: SET ID = ID passes over it, SET A = A is refused).
+            IReadOnlyList<ColumnDef> writtenColumns = [.. table.Definition.Columns.Where(c => written.Contains(c.Index))];
+            EnforceRequired(table.Name, writtenColumns, row, cascaded);
+            EnforceValidationRules(table.Definition, row, writtenColumns, cascaded);
 
-        // A changed primary-key or WITH DISALLOW NULL column must not become Null, the insert rule.
-        foreach (IndexDef index in table.Definition.Indexes
-            .Where(i => (i.IsPrimaryKey || i.Required) && i.Columns.Any(c => changed.Contains(c.Column.Index))))
-            if (index.Columns.FirstOrDefault(c => values[c.Column.Index] is null).Column is { } nullColumn)
-                throw new InvalidOperationException(
-                    $"Index or primary key cannot contain a Null value: column '{nullColumn.Name}' of "
-                    + $"'{table.Name}' is Null, and index '{index.Name}' does not allow it.");
+            // A changed primary-key or WITH DISALLOW NULL column must not become Null, the insert rule.
+            foreach (IndexDef index in table.Definition.Indexes
+                .Where(i => (i.IsPrimaryKey || i.Required) && i.Columns.Any(c => changed.Contains(c.Column.Index))))
+                if (index.Columns.FirstOrDefault(c => row[c.Column.Index] is null).Column is { } nullColumn)
+                    throw new InvalidOperationException(
+                        $"Index or primary key cannot contain a Null value: column '{nullColumn.Name}' of "
+                        + $"'{table.Name}' is Null, and index '{index.Name}' does not allow it.");
 
-        // Child side: a changed FK column must still reference an existing parent (like an insert).
-        if (ForeignKeysOf(table.Name).Any(f => EndsOf(f).ChildColumns.Any(changed.Contains)))
-            EnforceReferentialIntegrity(table.Name, table, values, update: true);
+            // Child side: a changed FK column must still reference an existing parent (like an insert).
+            if (ForeignKeysOf(table.Name).Any(f => EndsOf(f).ChildColumns.Any(changed.Contains)))
+                EnforceReferentialIntegrity(table.Name, table, row, update: true);
 
-        // A changed UNIQUE/PRIMARY key must not collide with another row (null keys are distinct — a
-        // unique index permits multiple nulls, so they're skipped, matching the insert rule).
-        foreach (IndexDef index in table.Definition.RealIndexes
-            .Where(i => i.IsUnique && i.Columns.Any(c => changed.Contains(c.Column.Index))))
-            if (!index.Columns.Any(c => values[c.Column.Index] is null) && table.HasDuplicateKey(index, values, id))
-                throw new ConstraintViolationException(
-                    $"Cannot update '{table.Name}': a row with the same " +
-                    $"{(index.IsPrimaryKey ? "primary key" : "unique key")} already exists (index '{index.Name}').",
-                    index.Name,
-                    index.IsPrimaryKey);
+            // A changed UNIQUE/PRIMARY key must not collide with another row (null keys are distinct — a
+            // unique index permits multiple nulls, so they're skipped, matching the insert rule).
+            foreach (IndexDef index in table.Definition.RealIndexes
+                .Where(i => i.IsUnique && i.Columns.Any(c => changed.Contains(c.Column.Index))))
+                if (!index.Columns.Any(c => row[c.Column.Index] is null) && table.HasDuplicateKey(index, row, id))
+                    throw new ConstraintViolationException(
+                        $"Cannot update '{table.Name}': a row with the same " +
+                        $"{(index.IsPrimaryKey ? "primary key" : "unique key")} already exists (index '{index.Name}').",
+                        index.Name,
+                        index.IsPrimaryKey);
+        }
 
-        table.Update(id, values, changed);
+        table.Update(id, values, changed, written, Validate);
         stillToWrite?.Remove((table.Definition.DefinitionPage, id));
 
         // The updated row must still satisfy every CHECK constraint.
@@ -741,8 +911,40 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
     private int ExecuteCreateView(CreateViewStatement statement)
     {
         // CREATE VIEW drops a leading space from the name, where every other route refuses one (verified vs ACE).
-        _database.CreateView(statement.Name.TrimStart(' '), BuildViewSpec(statement.Definition));
+        _database.CreateView(statement.Name.TrimStart(' '), BuildViewSpec(NamedColumns(statement)));
         return 0;
+    }
+
+    /// <summary>
+    /// The view's definition with its column list applied, as ACE stores one (verified): each output column row takes
+    /// its name in turn as its alias, in place of any the select list gives it, and a <c>*</c> is written out as the
+    /// columns it stands for, each qualified by its source (<c>Shippers.ShipperID AS A</c>). A list naming more or
+    /// fewer columns than the query returns is refused, a <c>*</c> counted as its columns.
+    /// </summary>
+    private ViewDefinition NamedColumns(CreateViewStatement statement)
+    {
+        ViewDefinition definition = statement.Definition;
+        if (statement.Columns.Count == 0)
+            return definition;
+
+        IReadOnlyList<OutputColumn> outputs = new QueryExecutor(_database, null, _session, describing: true)
+            .DescribeQuery(QueryPlanner.PlanStatement(statement.Query, _database));
+        List<OutputColumn> named = QueryExecutor.DerivedColumns(outputs, statement.Name, statement.Columns);
+
+        bool star = definition.AllFields || definition.Columns.Any(c => c.Expression.EndsWith(".*", StringComparison.Ordinal));
+        if (!star)
+            return definition with { Columns = [.. definition.Columns.Select((c, i) => c with { Alias = named[i].Name })] };
+        if (definition.Columns.Any(c => !c.Expression.EndsWith(".*", StringComparison.Ordinal)))
+            throw new NotSupportedException("A view's column list cannot yet name the columns of a * beside other select-list items.");
+        return definition with
+        {
+            AllFields = false,
+            Columns = [.. outputs.Select((c, i) => new ViewColumn(
+                c.Qualifier is { } qualifier
+                    ? $"{LibRed.Storage.Calculated.CalculatedExpression.Bracketed(qualifier)}.{LibRed.Storage.Calculated.CalculatedExpression.Bracketed(c.Name)}"
+                    : LibRed.Storage.Calculated.CalculatedExpression.Bracketed(c.Name),
+                named[i].Name))],
+        };
     }
 
     private int ExecuteCreateProcedure(CreateProcedureStatement statement)
@@ -874,18 +1076,29 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         ColumnDefinition column = add.Column;
         // NOT NULL and DEFAULT are written to the column's LvProp properties (Required / DefaultValue).
         ColumnSpec spec = AccessTypeMapper.ToColumnSpec(column);
+        if (column.Default is not null)
+            CheckDefault(spec.Type, spec.Name, column.Default);
         if (!_database.AddColumn(table, spec, column.Default))
             throw new InvalidOperationException($"ALTER TABLE '{table}' ADD COLUMN '{column.Name}': the column already exists.");
-        // The column's constraints apply to it as in CREATE TABLE — a primary key, a unique index, a relationship —
-        // in that order, as ACE's ADD COLUMN does. Each fails the whole statement when ACE's would: a second
-        // primary key, or a primary key over a column the existing rows leave NULL.
-        if (column.PrimaryKey)
-            AddPrimaryKey(table, new AddPrimaryKeyAction(add.PrimaryKeyName, [column.Name]));
-        if (add.Unique is { } unique)
-            AddUnique(table, new AddUniqueAction(unique));
-        if (add.References is { } references)
-            AddForeignKey(table, references);
+        AddColumnKeys(table, column.Name, column.PrimaryKey, add.PrimaryKeyName, add.Unique, add.References);
         return 0;
+    }
+
+    /// <summary>
+    /// A column's own constraints, as ADD COLUMN and ALTER COLUMN apply them — a primary key, a unique index, a
+    /// relationship — in that order, as ACE does. Each fails the whole statement when ACE's would: a second primary
+    /// key, a primary key over a column the existing rows leave NULL or repeat, or a relationship the existing rows
+    /// break.
+    /// </summary>
+    private void AddColumnKeys(string table, string column, bool primaryKey, string? primaryKeyName,
+        UniqueConstraint? unique, ForeignKeyConstraint? references)
+    {
+        if (primaryKey)
+            AddPrimaryKey(table, new AddPrimaryKeyAction(primaryKeyName, [column]));
+        if (unique is not null)
+            AddUnique(table, new AddUniqueAction(unique));
+        if (references is not null)
+            AddForeignKey(table, references);
     }
 
     private int DropColumn(string table, string column)
@@ -951,17 +1164,25 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         var colDef = new ColumnDefinition(alter.Field, alter.TypeName, alter.Size, alter.Scale, NotNull: false, PrimaryKey: false,
             Identity: alter.Identity);
         // A DEFAULT the new type refuses fails the statement, and its transaction takes the type change back with it.
-        _database.AlterColumn(table, alter.Field, AccessTypeMapper.ToColumnSpec(colDef));
-        // Apply DEFAULT before Required so the column's property map keeps ACE's order (DefaultValue, then Required).
+        ColumnSpec spec = AccessTypeMapper.ToColumnSpec(colDef);
+        if (alter.Default is not null)
+            CheckDefault(spec.Type, alter.Field, alter.Default);
+        _database.AlterColumn(table, alter.Field, spec);
+        // DEFAULT and NOT NULL / NULL each write the column's property map, in the order the statement gives them.
+        if (alter is { RequiredFirst: true, NotNull: bool first })
+            _database.SetColumnRequired(table, alter.Field, first);
         if (alter.Default is not null)   // ALTER COLUMN … DEFAULT: set the column's default after the type change
             _database.SetColumnDefault(table, alter.Field, alter.Default);
-        if (alter.NotNull is bool required)   // ALTER COLUMN … NOT NULL / NULL: set or clear the Required property
+        if (alter is { RequiredFirst: false, NotNull: bool required })   // ALTER COLUMN … NOT NULL / NULL
             _database.SetColumnRequired(table, alter.Field, required);
+        AddColumnKeys(table, alter.Field, alter.PrimaryKey, alter.PrimaryKeyName, alter.Unique, alter.References);
         return 0;
     }
 
     private int SetColumnDefault(string table, AlterColumnSetDefaultAction set)
     {
+        if (_database.Catalog.FindTable(table)?.FindColumn(set.Field) is { } column)
+            CheckDefault(column.Type, column.Name, set.Default);
         _database.SetColumnDefault(table, set.Field, set.Default);
         return 0;
     }
@@ -974,11 +1195,11 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
 
     private int AddForeignKey(string table, ForeignKeyConstraint fk)
     {
-        RelationshipSpec relationship = ToRelationshipSpec(table, fk);
+        RelationshipSpec relationship = ToRelationshipSpec(fk);
         _database.AddForeignKey(table, relationship);
 
         ForeignKey added = _database.Catalog.Relationships.Single(
-            r => string.Equals(r.Name, relationship.Name, StringComparison.OrdinalIgnoreCase));
+            r => _database.Catalog.Names.Equals(r.Name, relationship.Name));
         RelationshipIdentity identity = Identify(added)!;
         bool Holds() => CurrentRelationship(identity) is not { } current || _database.ExistingRowsHaveParents(current);
 
@@ -1070,7 +1291,7 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         // Both of these before a row is read (verified vs ACE): the same table as source and destination is reported
         // first, and a read-only database is refused straight after it. A table of that name in another file is
         // another table: ACE reports it as the name being taken.
-        if (TablesIn(statement.From).Any(t => string.Equals(t.Name, target, StringComparison.OrdinalIgnoreCase)
+        if (TablesIn(statement.From).Any(t => into.Catalog.Names.Equals(t.Name, target)
                 && ExternalDatabases.Open(_database, t.Database) == into))
             throw new InvalidOperationException(
                 $"Same table '{target}' referenced as both the source and destination in make-table query.");
@@ -1080,7 +1301,7 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         // materialise it. The rows have to exist before the table does: the source may read a table this
         // statement is about to change, and the row count is not known until the read completes.
         ResultSet source = _scalarRunner.ExecuteQuery(Planning.IndexSelection.Apply(
-            Planning.QueryPlanner.PlanSelect(statement with { Into = null }), _database));
+            Planning.QueryPlanner.PlanSelect(statement with { Into = null }, _database), _database));
         var rows = source.Rows.ToList();
 
         // A result column that IS a source column keeps that column's DEFINITION — its type, its declared
@@ -1172,7 +1393,7 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
     /// </remarks>
     private Dictionary<string, ColumnDef> SourceColumnsFor(SelectStatement statement)
     {
-        var available = new Dictionary<string, ColumnDef>(StringComparer.OrdinalIgnoreCase);
+        var available = new Dictionary<string, ColumnDef>(_database.Catalog.Names);
         foreach (NamedTable table in TablesIn(statement.From))
             if (ExternalDatabases.Open(_database, table.Database).Catalog.FindTable(table.Name) is { } def)
                 foreach (ColumnDef column in def.Columns)
@@ -1180,7 +1401,7 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
 
         if (statement.IsSelectStar) return available;
 
-        var byOutputName = new Dictionary<string, ColumnDef>(StringComparer.OrdinalIgnoreCase);
+        var byOutputName = new Dictionary<string, ColumnDef>(_database.Catalog.Names);
         foreach (SelectItem item in statement.Projection)
             if (item.Value is ColumnReference reference &&
                 available.TryGetValue(reference.Column, out ColumnDef? column))
@@ -1258,12 +1479,16 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
     /// if it has one. <paramref name="provided"/> is in the order the statement names the columns.</summary>
     /// <remarks>A Text column's default is cut to the column's width, where a value supplied for it is refused
     /// (verified vs ACE: <c>DEFAULT 'abcdefghijklmnopqrstuvwxyz'</c> on a <c>TEXT(20)</c> stores its first 20
-    /// characters, and <c>DEFAULT Now()</c> the first 20 of the date's text). A supplied column's default is evaluated
+    /// characters, and <c>DEFAULT Now()</c> the first 20 of the date's text). So is a BINARY or VARBINARY column's, to
+    /// its bytes, and a DECIMAL default too wide for the column's precision stores Null (both verified vs ACE:
+    /// <c>DEFAULT 1.5</c> on a <c>BINARY(4)</c> stores <c>31 00 2E 00</c>, and <c>DEFAULT 1000</c> on a
+    /// <c>DECIMAL(4,1)</c> Null). A BIGBINARY column's is stored whole past its width (verified vs ACE:
+    /// <c>DEFAULT 'abcdefghij'</c> on a <c>BIGBINARY(10)</c> stores all 20 bytes). A supplied column's default is evaluated
     /// too where it can size the record's slack — a variable column's, not a Memo's or OLE's: ACE writes the row
     /// over the record of them all (spec §5).</remarks>
     private object? InsertNewRow(string tableName, Table table, RowDefaults defaults, object?[] values, List<int> provided)
     {
-        var evaluator = new ExpressionEvaluator(new EvalScope([], [], null), _scalarRunner, parameters: _parameters);
+        var evaluator = DefaultEvaluator();
         var defaultRecord = new object?[values.Length];
         foreach (var (index, expression) in defaults.Columns)
         {
@@ -1278,9 +1503,20 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
 #pragma warning disable CA1031 // a supplied column's default only sizes the record's slack: one that cannot be evaluated adds none rather than failing a row that never takes it
                 catch (Exception) { value = null; }
 #pragma warning restore CA1031
+            value = LibRed.Storage.Types.JetTypeCodec.CurrencyAsStored(column.Type, value, ExpressionEvaluator.IsCurrency(expression, [], _database.Catalog.Names));
             if (column.Type == JetDataType.Text && value is not null && JetStoreType.MaxLength(column) is int width
-                && LibRed.Storage.Types.VbaText.Of(value) is var text && text.Length > width)
+                && (string)LibRed.Storage.Types.JetTypeCodec.ToStoredValue(column, column.Type, value) is var text
+                && text.Length > width)
                 value = text[..width];
+            if (column.Type == JetDataType.Binary && value is not null
+                && JetStoreType.MaxLength(column) is int byteWidth
+                && (byte[])LibRed.Storage.Types.JetTypeCodec.ToStoredValue(column, column.Type, value) is var bytes
+                && bytes.Length > byteWidth)
+                value = bytes[..byteWidth];
+            if (column.Type == JetDataType.FixedPoint && value is not null
+                && !LibRed.Storage.Types.JetTypeCodec.FitsNumeric(
+                    column, (decimal)LibRed.Storage.Types.JetTypeCodec.ToStoredValue(column, column.Type, value)))
+                value = null;
             defaultRecord[index] = value;
             if (!supplied) values[index] = value;
         }
@@ -1289,7 +1525,11 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         // AutoNumber; a reference once the row is written. Insert fills values[autoNumber.Index] with the generated
         // id (array mutated in place).
         table.Insert(values, defaultRecord, provided,
-            validate: row => EnforceRequired(tableName, table.Definition.Columns, row),
+            validate: row =>
+            {
+                EnforceRequired(tableName, table.Definition.Columns, row, cascaded: false);
+                EnforceValidationRules(table.Definition, row, table.Definition.Columns, cascaded: false);
+            },
             reference: row => EnforceReferentialIntegrity(tableName, table, row));
         EnforceCheckConstraints(table.Definition, values, cascaded: false);
         _database.AcceptCounters();   // the row stands: a later failure of the statement keeps its counting, as ACE's does
@@ -1314,6 +1554,11 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
             : statement.DefaultValues
                 ? []
                 : definition.Columns.Select(c => c.Name).ToList();
+        // Each target column, looked up once for the values and the write alike; null for a name the table lacks,
+        // which the write refuses (AppendRows). A bare VALUES names no column, so takes them by position.
+        ColumnDef?[] targetColumns = statement.Columns.Count > 0 || statement.DefaultValues
+            ? [.. targets.Select(definition.FindColumn)]
+            : [.. definition.Columns];
 
         var evaluator = new ExpressionEvaluator(
             new EvalScope([], [], null), _scalarRunner, parameters: _parameters);
@@ -1325,9 +1570,9 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
             // a table to itself otherwise feeds its own output back into the scan and never terminates.
             // Access's INSERT INTO t SELECT * FROM t doubles the table and stops, so the read completes
             // before the write begins.
-            ResultSet source = _scalarRunner.ExecuteQuery(
-                Planning.IndexSelection.Apply(Planning.QueryPlanner.PlanStatement(statement.Source), _database));
-            rows = source.Rows.ToList();
+            var (sourceColumns, sourceRows) = _scalarRunner.ExecuteOutput(
+                Planning.IndexSelection.Apply(Planning.QueryPlanner.PlanStatement(statement.Source, _database), _database));
+            rows = sourceRows.ToList();
 
             // With no column list the source's output NAMES choose the target columns — ACE resolves by name,
             // not by position. Measured, because the two only disagree when they disagree silently:
@@ -1339,18 +1584,35 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
             // An explicit column list is the other rule entirely: it names the targets and the source's
             // values map positionally onto IT, whatever the source calls them.
             if (statement.Columns.Count == 0)
-                targets = source.ColumnNames;
+            {
+                targets = [.. sourceColumns.Select(c => c.Name)];
+                targetColumns = [.. targets.Select(definition.FindColumn)];
+            }
+
+            // A Currency source column's values, as their target column takes a Currency (CurrencyAsStored). The rows
+            // are copied only when a Currency is selected.
+            ColumnDef?[] currencyInto = sourceColumns
+                .Select((c, i) => c.Currency && c.ClrType == typeof(decimal) && i < targetColumns.Length ? targetColumns[i] : null)
+                .ToArray();
+            if (currencyInto.Any(c => c is not null))
+                rows = rows.Select(r => r.Select((v, i) => i < currencyInto.Length && currencyInto[i] is { } column
+                    ? LibRed.Storage.Types.JetTypeCodec.CurrencyAsStored(column.Type, v, currency: true)
+                    : v).ToArray()).ToList();
         }
         else
             // Each row's values are evaluated as that row is written.
             rows = statement.Rows.Select(rowExprs => rowExprs
                 // DEFAULT is a marker, not something to evaluate — it is carried through as a sentinel so
                 // InsertRow can tell "take the column's default" apart from any value, NULL included.
-                .Select(e => e is DefaultValueExpression ? DefaultRowValue : evaluator.Evaluate(e))
+                .Select((e, i) => e is DefaultValueExpression ? DefaultRowValue
+                    : i < targetColumns.Length && targetColumns[i] is { } column
+                        ? LibRed.Storage.Types.JetTypeCodec.CurrencyAsStored(
+                            column.Type, evaluator.Evaluate(e), ExpressionEvaluator.IsCurrency(e, [], _database.Catalog.Names))
+                        : evaluator.Evaluate(e))
                 .ToArray());
 
         (int affected, object? lastIdentity, bool generates) = (0, null, false);
-        WriteIn(into, executor => (affected, lastIdentity, generates) = executor.AppendRows(statement.Table, targets, rows));
+        WriteIn(into, executor => (affected, lastIdentity, generates) = executor.AppendRows(statement.Table, targets, targetColumns, rows));
 
         // Publish @@ROWCOUNT (rows this insert affected) and @@IDENTITY (the last AutoNumber generated) so a
         // following SELECT in the same batch can read the store-generated key back — the shape EF Core emits.
@@ -1366,10 +1628,10 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
     }
 
     /// <summary>Appends an INSERT's rows to a table of this database, each given its values in the order of
-    /// <paramref name="targets"/>: how many it wrote, the last AutoNumber it generated, and whether the table has
-    /// one.</summary>
+    /// <paramref name="targets"/>, whose columns <paramref name="targetColumns"/> holds (null for a name the table
+    /// lacks): how many it wrote, the last AutoNumber it generated, and whether the table has one.</summary>
     private (int Affected, object? LastIdentity, bool Generates) AppendRows(
-        string tableName, IReadOnlyList<string> targets, IEnumerable<object?[]> rows)
+        string tableName, IReadOnlyList<string> targets, ColumnDef?[] targetColumns, IEnumerable<object?[]> rows)
     {
         Table table = _database.OpenTable(tableName);
         var columns = table.Definition.Columns;
@@ -1390,7 +1652,7 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
             var provided = new List<int>();
             for (int i = 0; i < targets.Count; i++)
             {
-                ColumnDef column = table.Definition.FindColumn(targets[i])
+                ColumnDef column = targetColumns[i]
                     ?? throw new InvalidOperationException($"Column '{targets[i]}' does not exist in '{tableName}'.");
 
                 // An explicit DEFAULT is not a value: leaving the column out of `provided` routes it through
@@ -1536,8 +1798,8 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
             // because the body runs once per outer row.
             var outerColumns = tables.SelectMany(t => t.Columns).ToList();
             Plan.PlanNode plan = Planning.ColumnPruning.Apply(Planning.IndexSelection.Apply(
-                Planning.QueryPlanner.PlanStatement(sq.Query), _database,
-                tables.Select(t => t.Alias).ToHashSet(StringComparer.OrdinalIgnoreCase)));
+                Planning.QueryPlanner.PlanStatement(sq.Query, _database), _database,
+                tables.Select(t => t.Alias).ToHashSet(_database.Catalog.Names)), _database.Catalog.Names);
 
             // The rows vary per outer row but the schema does not, and JoinRows needs it before reading any row.
             // Probe once against an all-null outer row and drop the rows unread, as QueryExecutor.ExecuteApply does.
@@ -1632,7 +1894,7 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
             int innerEnd = innerUnits < units.Count ? units[innerUnits] : end;
             bool left = j.Kind == JoinKind.Left;
             HashSet<string> readable = tables.Take(left ? first + tables[first].ComboWidth : innerEnd)
-                .Select(t => t.Alias).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                .Select(t => t.Alias).ToHashSet(_database.Catalog.Names);
             bool onFits = j.On is null || Planning.IndexSelection.ReferencesOnly(j.On, readable);
 
             if (!left && onFits)
@@ -1704,7 +1966,7 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
             for (int t = 0; t < inner.Count; t++)
             {
                 if (item.Value is StarExpression
-                    || item.Value is QualifiedStarExpression star && string.Equals(star.Table, inner[t].Alias, StringComparison.OrdinalIgnoreCase))
+                    || item.Value is QualifiedStarExpression star && _database.Catalog.Names.Equals(star.Table, inner[t].Alias))
                 {
                     for (int c = 0; c < inner[t].Columns.Count; c++) names[t][c] ??= inner[t].Columns[c].Name;
                 }
@@ -1713,7 +1975,7 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         ExpressionEvaluator Over(object?[] values) =>
             new(new EvalScope(innerColumns, values, null), _scalarRunner, _parameters, _session);
 
-        var rows = JoinRows(inner, kinds, ons, groupBases, select.Where, innerColumns);
+        var rows = JoinRows(inner, kinds, ons, groupBases, select.From, select.Where, asWritten: false, innerColumns);
         object?[] Flat((RowId Id, object?[] Values)[] combo) => combo.SelectMany(c => c.Values).ToArray();
         if (select.OrderBy.Count > 0)
         {
@@ -1762,13 +2024,13 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
 
     /// <summary>The table and position of every source column named <paramref name="column"/>: among the tables
     /// <paramref name="qualifier"/> names — by alias, or failing that by table name — or among all of them.</summary>
-    private static List<(int Table, int Position)> FindColumns(List<SourceTable> tables, string? qualifier, string column)
+    private List<(int Table, int Position)> FindColumns(List<SourceTable> tables, string? qualifier, string column)
     {
         IEnumerable<int> candidates = qualifier is null ? Enumerable.Range(0, tables.Count) : NamedTables(tables, qualifier);
         var found = new List<(int, int)>();
         foreach (int t in candidates)
             for (int c = 0; c < tables[t].Columns.Count; c++)
-                if (string.Equals(tables[t].Columns[c].Name, column, StringComparison.OrdinalIgnoreCase))
+                if (_database.Catalog.Names.Equals(tables[t].Columns[c].Name, column))
                     found.Add((t, c));
         return found;
     }
@@ -1781,7 +2043,7 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         // PlanStatement, not PlanSelect: EF puts a set operation here for Union/Except/Intersect/Concat before
         // an ExecuteUpdate, and a table value constructor for an inline collection. Same widening as the
         // subquery predicates needed, for the same reason - a derived table is a query expression.
-        var plan = Planning.IndexSelection.Apply(Planning.QueryPlanner.PlanStatement(query), _database);
+        var plan = Planning.IndexSelection.Apply(Planning.QueryPlanner.PlanStatement(query, _database), _database);
         ResultSet result = _scalarRunner.ExecuteQuery(plan);
         var columns = result.ColumnNames.Select((name, i) => new OutputColumn(alias, name, result.ColumnTypes[i])).ToList();
         return (columns, result.Rows.ToList());
@@ -1792,10 +2054,15 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
     /// in table order, that satisfies all ON conditions and the WHERE. A physical row's value array is shared
     /// across every join row it appears in (cached by alias+row id), so a SET that references the row's own
     /// value accumulates across matches — matching Access (e.g. a "one"-side counter incremented per match).
+    /// <para>Each table is read as a SELECT with the same FROM and WHERE reads it: the WHERE's conjuncts are placed
+    /// on <paramref name="from"/>'s tables as the SELECT places them, and a table carrying some is read through the
+    /// SELECT's index selection and executor, so they answer as its comparisons do; the other conjuncts are tested
+    /// on each joined row. With <paramref name="asWritten"/> the whole WHERE is also tested as written on each
+    /// joined row, as ACE's single-table UPDATE does (verified).</para>
     /// </summary>
     private List<(RowId Id, object?[] Values)[]> JoinRows(
-        List<SourceTable> tables, List<JoinKind> kinds, List<Expression?> ons, List<int?> groupBases, Expression? where,
-        IReadOnlyList<OutputColumn> columns)
+        List<SourceTable> tables, List<JoinKind> kinds, List<Expression?> ons, List<int?> groupBases, TableReference from,
+        Expression? where, bool asWritten, IReadOnlyList<OutputColumn> columns)
     {
         // A physical row's value array is shared across every join row it appears in (see the method summary).
         var cache = new Dictionary<(string, RowId), object?[]>();
@@ -1806,24 +2073,60 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
             return s;
         }
 
-        // Access's multi-table UPDATE/DELETE joins are equi-joins on keys; for each table after the first, if its
-        // ON equates one of its single-column-indexed columns to a column of an earlier table, seek it by that
-        // key instead of scanning it in full — turning an O(∏ rows) cartesian product into an index-nested-loop.
-        var seekPlan = new (IndexDef Index, Expression Key)?[tables.Count];
-        for (int i = 1; i < tables.Count; i++)
-            seekPlan[i] = SeekPlanFor(i, tables, ons[i]);
+        // The WHERE's conjuncts each table carries in the SELECT with this FROM and WHERE: a filter directly over the
+        // table's scan. A derived table's body is its own query, placed when it was resolved.
+        // And the kind of join each table is the right side of as the SELECT plans it: a LEFT join whose WHERE compares
+        // a column of its optional table is planned as an inner join (QueryPlanner.Place).
+        var placed = new Dictionary<string, Expression>(_database.Catalog.Names);
+        var plannedKinds = new Dictionary<string, JoinKind>(_database.Catalog.Names);
+        void Place(Plan.PlanNode node)
+        {
+            if (node is Plan.FilterNode { Input: Plan.ScanNode scan } filter)
+                placed[scan.Alias ?? scan.Table] = filter.Predicate;
+            if (node is Plan.JoinNode { Right: Plan.ScanNode or Plan.FilterNode { Input: Plan.ScanNode } } join)
+            {
+                var right = join.Right as Plan.ScanNode ?? (Plan.ScanNode)((Plan.FilterNode)join.Right).Input;
+                plannedKinds[right.Alias ?? right.Table] = join.Kind;
+            }
+            if (node is not Plan.DerivedTableNode)
+                foreach (Plan.PlanNode child in node.Children)
+                    Place(child);
+        }
+        if (where is not null)
+            Place(QueryPlanner.PushPredicates(QueryPlanner.PlanFrom(from, _database), where, _database));
 
-        // The first table has no ON to seek from, but a single-table UPDATE/DELETE's WHERE is the same shape:
-        // a conjunct equating one of its indexed columns to a constant is an access path. Safe because the
-        // WHERE is re-checked on the assembled row below, so an over-returning (collation-lossy) seek stays
-        // correct, and a row the seek skips is one the WHERE would have rejected anyway. Restricted to the
-        // single-table case: with a join, an UNQUALIFIED column in the WHERE could belong to another table.
-        if (tables.Count == 1)
-            seekPlan[0] = SeekPlanFor(0, tables, where);
-
-        // Only the columns the statement names are decoded; the rows it then writes are read again in full by
-        // CompleteRows before anything is written.
-        bool[]?[] decode = [.. tables.Select(t => t.Table is { } table ? Planning.ColumnPruning.Mask(table.Definition, _readNames) : null)];
+        // How each physical table is read, keyed by the rows joined before it where its ON seeks it. Only the columns
+        // the statement names are decoded; the rows it then writes are read again in full by CompleteRows before
+        // anything is written. A seek keyed off the ON serves a table whose own conjuncts gave no seek.
+        var reads = new Plan.PlanNode?[tables.Count];
+        var answered = new HashSet<Expression>(ReferenceEqualityComparer.Instance);
+        for (int i = 0; i < tables.Count; i++)
+        {
+            if (tables[i] is not { Table: { } table, Combos: null, InCombo: false })
+                continue;
+            var scan = new Plan.ScanNode(table.Name, tables[i].Alias) { Decode = _readNames, RowIds = true };
+            Plan.PlanNode read = scan;
+            if (placed.TryGetValue(tables[i].Alias, out Expression? predicate))
+            {
+                read = IndexSelection.Apply(new Plan.FilterNode(scan, predicate), _database);
+                answered.UnionWith(IndexSelection.Conjuncts(predicate));
+            }
+            if (kinds[i] == JoinKind.Left && plannedKinds.TryGetValue(tables[i].Alias, out JoinKind planned))
+                kinds[i] = planned;
+            // Access's multi-table UPDATE/DELETE joins are equi-joins on keys; each table after the first is looked up
+            // by its ON as a join's inner table is (IndexSelection.Lookup), keyed by any table read before it, instead
+            // of scanned in full — turning an O(∏ rows) cartesian product into an index-nested-loop. A derived table
+            // has no index to seek, and a writable one's rows are already chosen.
+            if (i > 0 && ons[i] is { } on && read is Plan.ScanNode or Plan.FilterNode { Input: Plan.ScanNode }
+                && IndexSelection.Lookup(on, scan, table.Definition,
+                    tables.Take(i).Select(t => t.Alias).ToHashSet(_database.Catalog.Names), _ => null, _database.Catalog.Names) is { } seek)
+                read = read is Plan.FilterNode filter ? filter with { Input = seek } : seek;
+            reads[i] = read;
+        }
+        Expression? rest = asWritten ? where
+            : IndexSelection.Conjuncts(where).Where(c => !answered.Contains(c)).ToList() is { Count: > 0 } unanswered
+                ? QueryPlanner.CombineAnd(unanswered)
+                : null;
 
         // Precompute the accumulated columns visible when seeking/evaluating an ON at each depth.
         var colsUpTo = new List<OutputColumn>[tables.Count + 1];
@@ -1856,7 +2159,7 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         {
             if (i == tables.Count)
             {
-                if (Holds(where, tables.Count))
+                if (Holds(rest, tables.Count))
                     result.Add(((RowId, object?[])[])acc.Clone());
                 return;
             }
@@ -1894,7 +2197,7 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
             }
 
             // A derived table's rows are already materialised and have no RowId (never a target). A physical
-            // table is seeked when its ON allows (index-nested-loop), else scanned.
+            // table is read as planned above, with the rows joined before it in scope.
             IEnumerable<(RowId Id, object?[] Values)> rows;
             if (tables[i].Lateral is { } lateral)
             {
@@ -1908,16 +2211,11 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
             {
                 rows = tables[i].DerivedRows!.Select(v => (default(RowId), v));
             }
-            else if (seekPlan[i] is { } p)
-            {
-                var keyEval = new ExpressionEvaluator(new EvalScope(colsUpTo[i], Flatten(acc, i), null), _scalarRunner, _parameters, _session);
-                var keyValues = new object?[tables[i].Table!.Definition.Columns.Count];
-                keyValues[p.Index.Columns[0].Column.Index] = keyEval.Evaluate(p.Key);
-                rows = tables[i].Table!.SeekRowsWithIds(p.Index, keyValues, decode[i]);
-            }
             else
             {
-                rows = tables[i].Table!.Rows(decode[i]).WithIds();
+                // The read carries each record's id after its columns (ScanNode.RowIds).
+                var (_, read) = _scalarRunner.ExecuteCorrelated(reads[i]!, new EvalScope(colsUpTo[i], Flatten(acc, i), null));
+                rows = read.Select(v => (RowId.FromPacked((int)v[^1]!), v[..^1]));
             }
 
             // The ON (also the seek's residual re-check — index keys can over-return) gates each candidate.
@@ -1992,67 +2290,30 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         return flat;
     }
 
-    /// <summary>If table <paramref name="i"/>'s own join <paramref name="on"/> has an equality between one of its
-    /// single-column-indexed columns and an expression over the earlier tables, returns that index and key
-    /// expression (to seek it per outer row); else null (scan it).</summary>
-    private static (IndexDef Index, Expression Key)? SeekPlanFor(int i, List<SourceTable> tables, Expression? on)
-    {
-        // A derived table has no index to seek, and a writable one's rows are already chosen.
-        if (on is null || tables[i].Table is null || tables[i].Combos is not null || tables[i].InCombo) return null;
-        TableDefinition def = tables[i].Table!.Definition;
-        string alias = tables[i].Alias;
-        HashSet<string> earlier = tables.Take(i).Select(t => t.Alias).ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        foreach (Expression conjunct in Conjuncts(on))
-        {
-            if (conjunct is not BinaryExpression { Operator: BinaryOperator.Equal } eq)
-                continue;
-            if (MatchSeek(eq.Left, eq.Right, alias, def, earlier) is { } a) return a;
-            if (MatchSeek(eq.Right, eq.Left, alias, def, earlier) is { } b) return b;
-        }
-        return null;
-    }
-
-    private static IEnumerable<Expression> Conjuncts(Expression e) =>
-        e is BinaryExpression { Operator: BinaryOperator.And } b
-            ? Conjuncts(b.Left).Concat(Conjuncts(b.Right))
-            : [e];
-
-    private static (IndexDef Index, Expression Key)? MatchSeek(
-        Expression colSide, Expression keySide, string alias, TableDefinition def, HashSet<string> earlier)
-    {
-        if (colSide is not ColumnReference c
-            || (c.Table is { } t && !string.Equals(t, alias, StringComparison.OrdinalIgnoreCase))
-            || !def.Columns.Any(cd => string.Equals(cd.Name, c.Column, StringComparison.OrdinalIgnoreCase)))
-            return null;
-
-        IndexDef? index = def.Indexes.FirstOrDefault(ix => ix.RootPage > 0 && ix.Columns.Count == 1
-            && string.Equals(ix.Columns[0].Column.Name, c.Column, StringComparison.OrdinalIgnoreCase));
-        return index is not null && IndexSelection.ReferencesOnly(keySide, earlier) ? (index, keySide) : null;
-    }
-
     /// <summary>The tables a qualifier names: by alias, or failing that by table name.</summary>
-    private static List<int> NamedTables(List<SourceTable> tables, string qualifier)
+    private List<int> NamedTables(List<SourceTable> tables, string qualifier)
     {
+        IEqualityComparer<string> names = _database.Catalog.Names;
         var byAlias = Enumerable.Range(0, tables.Count)
-            .Where(t => string.Equals(tables[t].Alias, qualifier, StringComparison.OrdinalIgnoreCase)).ToList();
+            .Where(t => names.Equals(tables[t].Alias, qualifier)).ToList();
         return byAlias.Count > 0
             ? byAlias
             : Enumerable.Range(0, tables.Count)
-                .Where(t => string.Equals(tables[t].Table?.Name, qualifier, StringComparison.OrdinalIgnoreCase)).ToList();
+                .Where(t => names.Equals(tables[t].Table?.Name, qualifier)).ToList();
     }
 
     /// <summary>The source table a DELETE removes rows from: the one its <c>target.*</c> names, or the only one (a
     /// join without a target is ambiguous). A writable derived table over a join is never one, as in ACE (verified:
     /// "Could not delete from specified tables").</summary>
-    private static int DeleteTarget(List<SourceTable> tables, string? qualifier)
+    private int DeleteTarget(List<SourceTable> tables, string? qualifier)
     {
         List<int> named = qualifier is null ? [.. Enumerable.Range(0, tables.Count)] : NamedTables(tables, qualifier);
         if (named.Any(t => tables[t].ComboWidth > 1 || tables[t].InCombo))
             throw new InvalidOperationException("Could not delete from specified tables.");
         if (qualifier is null)
             return tables.Count == 1 ? 0
-                : throw new InvalidOperationException("DELETE target must be table-qualified when the statement joins several tables.");
+                // ACE's message, for DELETE and DELETE * alike (verified).
+                : throw new InvalidOperationException("Specify the table containing the records you want to delete.");
         return named.Count > 0
             ? named[0]
             : throw new InvalidOperationException($"DELETE target '{qualifier}' is not one of the statement's tables.");
@@ -2079,7 +2340,7 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
     /// </summary>
     private int ExecuteUpdate(UpdateStatement statement)
     {
-        _readNames = Planning.ColumnPruning.ReferencedNames(statement);
+        _readNames = Planning.ColumnPruning.ReferencedNames(statement, _database.Catalog.Names);
         try
         {
             return Update(statement);
@@ -2125,13 +2386,17 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         // Once the SET targets are resolved and before the joined rows are read: ACE refuses a read-only database
         // after a missing table or column and before the values it would write (verified).
         _database.RefuseIfReadOnly(ReadOnlyWrite.Row);
-        List<(RowId Id, object?[] Values)[]> joinRows = JoinRows(tables, kinds, ons, groupBases, statement.Where, columns);
+        List<(RowId Id, object?[] Values)[]> joinRows = JoinRows(
+            tables, kinds, ons, groupBases, statement.From, statement.Where, asWritten: statement.From is NamedTable, columns);
         CompleteRows(joinRows, tables, targets.Select(t => t.TableIndex));
 
         // Apply SETs to the shared value arrays; snapshot each touched row's original bytes on first touch.
-        var dirty = new Dictionary<(string, RowId), (Table Table, RowId Id, object?[] Original, object?[] Values)>();
+        var dirty = new Dictionary<(string, RowId), (Table Table, RowId Id, object?[] Original, object?[] Values, HashSet<int> Assigned)>();
         // A null-extended side's value array is the joined row's own, so it keys the new row it becomes.
         var newRows = new Dictionary<object?[], (Table Table, List<int> Provided)>(ReferenceEqualityComparer.Instance);
+        bool[] currency = targets
+            .Select(t => ExpressionEvaluator.IsCurrency(t.Value, columns, _database.Catalog.Names))
+            .ToArray();
         foreach (var combo in joinRows)
         {
             // Every SET of this joined row reads the row as it was before any of them.
@@ -2152,9 +2417,11 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
                 else
                 {
                     var key = (tables[ti].CacheKey, combo[ti].Id);
-                    if (!dirty.ContainsKey(key)) dirty[key] = (TargetTable(tables, ti), combo[ti].Id, (object?[])shared.Clone(), shared);
+                    if (!dirty.TryGetValue(key, out var row))
+                        dirty[key] = row = (TargetTable(tables, ti), combo[ti].Id, (object?[])shared.Clone(), shared, []);
+                    row.Assigned.Add(col.Index);
                 }
-                shared[col.Index] = results[i];
+                shared[col.Index] = LibRed.Storage.Types.JetTypeCodec.CurrencyAsStored(col.Type, results[i], currency[i]);
             }
         }
 
@@ -2165,11 +2432,11 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         // shape that does this. An entry is dropped once its row has been written, after which a cascade
         // reaching it writes the row as usual.
         var stillToWrite = new Dictionary<(int Tdef, RowId Id), object?[]>();
-        foreach (var (table, id, _, values) in dirty.Values)
+        foreach (var (table, id, _, values, _) in dirty.Values)
             stillToWrite[(table.Definition.DefinitionPage, id)] = values;
 
-        foreach (var (table, id, original, values) in dirty.Values)
-            UpdateRow(table, id, original, values, stillToWrite, cascaded: false);
+        foreach (var (table, id, original, values, assigned) in dirty.Values)
+            UpdateRow(table, id, original, values, stillToWrite, cascaded: false, assigned);
 
         var newRowDefaults = new Dictionary<int, RowDefaults>();
         foreach (var (values, (table, provided)) in newRows)
@@ -2197,7 +2464,7 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
     /// </summary>
     private int ExecuteDelete(DeleteStatement statement)
     {
-        _readNames = Planning.ColumnPruning.ReferencedNames(statement);
+        _readNames = Planning.ColumnPruning.ReferencedNames(statement, _database.Catalog.Names);
         try
         {
             return Delete(statement);
@@ -2220,15 +2487,16 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         _database.RefuseIfReadOnly(ReadOnlyWrite.RowDelete);
 
         // With no WHERE over one table, ACE empties the table in one go rather than row by row — unless an enforced
-        // relationship names it as the parent, when it deletes row by row as below (measured, whole-file diff:
-        // WholeFileParityProbeTest). The test is the WHERE's absence, not every row matching: WHERE 1 = 1 deletes
-        // row by row. So does a table with a CHECK constraint, pages and all, its checks evaluated as each row goes
-        // (verified: whole-file diff, and a check that fails only once some rows are gone). A table holding a complex
-        // column takes this path too, and its values' flat rows stay where they are, owned by no row (verified through
-        // DAO and ACE's OLE DB alike). No row is read but to be counted.
-        if (statement.Where is null && statement.From is NamedTable
-            && ChildRelationshipsOf(target.Name).Length == 0
-            && target.Definition.CheckConstraints.Count == 0)
+        // relationship from another table names it as the parent, when it deletes row by row as below; its own
+        // relationships alone leave it emptied in one go (both measured, whole-file diff: WholeFileParityProbeTest).
+        // The test is the WHERE's absence, not every row matching: WHERE 1 = 1 deletes row by row. So does a table
+        // with a CHECK constraint, pages and all, its checks evaluated as each row goes (verified: whole-file diff,
+        // and a check that fails only once some rows are gone). A table holding a complex column takes this path
+        // too, and its values' flat rows stay where they are, owned by no row (verified through DAO and ACE's OLE DB
+        // alike). No row is read but to be counted.
+        bool wholeTable = statement.Where is null && statement.From is NamedTable
+            && ChildRelationshipsOf(target.Name).All(r => _database.Catalog.Names.Equals(r.Table, target.Name));
+        if (wholeTable && target.Definition.CheckConstraints.Count == 0)
         {
             int rows = target.Rows(target.DecodeOnly([])).Count();
             target.Truncate();
@@ -2236,7 +2504,8 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
             return rows;
         }
 
-        List<(RowId Id, object?[] Values)[]> joinRows = JoinRows(tables, kinds, ons, groupBases, statement.Where, columns);
+        List<(RowId Id, object?[] Values)[]> joinRows = JoinRows(
+            tables, kinds, ons, groupBases, statement.From, statement.Where, asWritten: false, columns);
         CompleteRows(joinRows, tables, [ti]);
 
         var deleted = new Dictionary<RowId, object?[]>();

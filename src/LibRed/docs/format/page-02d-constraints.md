@@ -33,7 +33,9 @@ statistics:
     Null more than once, and a repeat adds nothing (verified).
   - Keys are compared as index keys, so
     collation-equal text (`'a'`, `'A'`) is one key; a **Null is a key** like any other (a second Null adds
-    nothing), except in an **IGNORE NULL** index, which does not hold it and so never counts it. A key whose
+    nothing), except in an **IGNORE NULL** index, which does not hold a key whose **every** column is Null and
+    so never counts it — a multi-column key with only **some** columns Null is held and counted (verified,
+    below). A key whose
     last row was deleted **counts again** when it returns. A multi-column index compares the whole tuple.
   - An **UPDATE never advances it**, even one that gives a row a key no other row has (it can lower it — see
     "On update").
@@ -78,15 +80,15 @@ differently from a delete:
   matter, and the new key advances nothing. So an index at 6/4 reads 5/4 after one row's key changes (to a key
   it already held or to one it did not), one at 11/11 reads 6/6 after five rows' keys change, and changing
   every key of a 6/4 index takes it to 0/0.
-- An index the row is absent from before the update — a Null key in an IGNORE NULL index — is not touched,
+- An index the row is absent from before the update — an all-Null key in an IGNORE NULL index — is not touched,
   even when the update brings the row in.
 
 > An index built empty does not show the update rule: its zero total leaves the pair alone whatever the update
 > does, so on such an index an UPDATE appears to change neither count.
 
   LibRed maintains both this way — inserts, deletes and updates in `RowInserter`, builds in `SchemaEditor`'s index
-  back-fill, and the Memo/OLE retype (which LibRed does by rebuilding the whole table) restores every other
-  index's counts afterwards — and exposes `+4` as `IndexDef.UniqueEntryCount`.
+  back-fill, which a retype runs only for the indexes over the changed column, Memo/OLE included — and exposes
+  `+4` as `IndexDef.UniqueEntryCount`.
 
 
 ### 3.5 Index-data block (52 bytes)
@@ -99,7 +101,7 @@ differently from a delete:
 | `0x23` | 3 | Usage-map page |
 | `0x26` | 4 | **B-tree root page** |
 | `0x2A` | 4 | Unknown / reserved (zero). Not read by ACE, and zeroed when it rewrites the TDEF (verified) |
-| `0x2E` | 2 | Flags: `0x01` unique, `0x02` ignore-nulls (`WITH IGNORE NULL` — null-keyed rows excluded from the index), `0x08` required (`WITH DISALLOW NULL` / part of a primary key), `0x80` always-set (Access 2000+), `0x0200` an index over a **complex** (multi-value / attachment) column. Verified vs ACE: a plain index is `0x0080`, `IGNORE NULL` `0x0082`, `DISALLOW NULL` `0x0088`, a PK `0x0089`. Every index Access writes over a complex column is `0x0289` — unique, required, always-set and `0x0200` — and no other index carries `0x0200` (verified). A foreign key's child block (§3.6) carries `0x01` exactly when the relationship is one-to-one
+| `0x2E` | 2 | Flags: `0x01` unique, `0x02` ignore-nulls (`WITH IGNORE NULL` — rows whose key is Null in every column excluded from the index), `0x08` required (`WITH DISALLOW NULL` / part of a primary key), `0x80` always-set (Access 2000+), `0x0200` the index a **complex** (multi-value / attachment) column is made with. Verified vs ACE: a plain index is `0x0080`, `IGNORE NULL` `0x0082`, `DISALLOW NULL` `0x0088`, a PK `0x0089`. The index every complex column gets when it is made is `0x0289` — unique, required, always-set and `0x0200` — and no other index carries `0x0200`: one created over a complex column afterwards is flagged as over any column (`CREATE INDEX` `0x0080`, unique `0x0081`, `DISALLOW NULL` `0x0088`, a foreign key's `0x0080`) and takes a data block of its own, a unique `DISALLOW NULL` one (`0x0089`) included (verified). DAO's `Indexes` collection does not list the `0x0200` index. A foreign key's child block (§3.6) carries `0x01` exactly when the relationship is one-to-one
 (`MSysRelationships.grbit` `0x01`), and **this bit, not `grbit`, is what ACE enforces**: made to disagree, a
 child index with the bit refuses a second child row with the same key although `grbit` says one-to-many, and
 one without it accepts the duplicate although `grbit` says one-to-one (verified vs ACE). There is **no clustered flag**: `CLUSTERED`/`NONCLUSTERED` after `PRIMARY KEY` or `UNIQUE` in a constraint is accepted and stores nothing (the file is byte-identical without it), and DAO's `Index.Clustered` reads `False` even on an index created with it set. |
@@ -116,14 +118,21 @@ one without it accepts the duplicate although `grbit` says one-to-one (verified 
 > reads happily, holding an index over different columns from the ones requested.
 
 > **Unique (`0x01`) enforcement treats NULLs as distinct (verified vs ACE).** A `UNIQUE` index (that is
-> **not** `WITH IGNORE NULL`) rejects a duplicate **non-null** key but permits **multiple NULL** keys — two
+> `WITH IGNORE NULL` or not) rejects a duplicate **non-null** key but permits **multiple NULL** keys — two
 > rows may both be null in the indexed column(s). So uniqueness is enforced only over the non-null keys; a
 > row with a null in any indexed column is exempt (matching SQL's "nulls are distinct"). LibRed enforces
 > this on insert/update (`IndexTree.KeyExists`, skipping null-keyed rows), and rejects
 > `CREATE UNIQUE INDEX` when the rows that already exist are not unique — scanned up front, before the
 > TDEF is written, so a rejected statement leaves the file untouched. A `WITH IGNORE NULL` index
-> (`0x02`) additionally leaves null-keyed rows out of the B-tree entirely; a PK (`0x08` required) forbids
-> nulls, so the question doesn't arise.
+> (`0x02`) additionally leaves out of the B-tree entirely a row whose key is Null in **every** column; a row
+> whose key has only **some** columns Null is held and counted like any other (verified vs ACE: a two-column
+> `WITH IGNORE NULL` index over rows `(1, Null)`, `(Null, Null)`, `(1, 2)` holds the first and third rows in
+> its leaf, unique entry count 2). The two rules differ on a multi-column key: uniqueness exempts a Null in
+> **any** column, IGNORE NULL leaves out only Null in **all**; over one column they coincide. A
+> `UNIQUE ... WITH IGNORE NULL` index follows both rules at once (verified vs ACE: over `(A, B)`, the key `(1, Null)`
+> is accepted twice and both rows are held in the leaf; statistics are 2 entries / 1 unique when the index is built over
+> the two rows and 0 / 1 when filled by the inserts). A PK (`0x08`
+> required) forbids nulls, so the question doesn't arise.
 
 > **Required (`0x08`) and the primary key over existing rows (verified vs ACE).** A table has **one** primary
 > key: adding a second — by `ALTER TABLE … ADD CONSTRAINT … PRIMARY KEY` or `ADD COLUMN … PRIMARY KEY` — is
@@ -236,13 +245,26 @@ physical (data-block) index, prefer a real index's name over a foreign-key relat
 > hidden `.r` names first (verified vs ACE under General v0 and v1, Spanish, Swedish/Finnish,
 > Norwegian/Danish, Czech, Turkish and French). Names equal in that collation are one name: ACE refuses an
 > index `ss` beside `ß`, and `ae` beside `æ` except in Norwegian/Danish, where `æ` is a letter. `index_num` is
-> assigned in creation order (a table's own indexes first, then relationships as added), and a new block —
+> assigned in creation order: within one `CREATE TABLE` the blocks are numbered in the order declared — keys,
+> unique constraints and foreign keys alike — a self-reference's incoming block taking the number straight after
+> its outgoing one (verified vs ACE: a primary key, a self-referencing FK, a `UNIQUE` and a second self-referencing
+> FK are numbered 0; 1 and 2; 3; 4 and 5, so the incoming blocks are `.rC` and `.rF`). A new block —
 > an index, an outgoing or an incoming relationship block — takes the **lowest number no block holds**
 > (verified vs ACE: with 1 and 2 free below a live 3, a new index takes 1; a parent's incoming block likewise
 > takes its lowest free number). Dropping an index or a relationship removes a block *without* renumbering the
 > survivors' `index_num` (only their data ordinals shift), so the free numbers are gaps: neither the logical
 > block count (which collides with a live block, leaving two blocks claiming the number each end's `0x0D`
 > cross-link names) nor `max(index_num) + 1` is the number ACE uses.
+>
+> **The incoming blocks' stored order — sorted by their `.r` names — is the order ACE applies a deleted or
+> re-keyed row's relationships in** (verified vs ACE): a self-referencing table with a NO ACTION and an ON DELETE
+> CASCADE relationship, its child row held by both, is deleted when the cascade's incoming block comes first and
+> refused when the NO ACTION's does. It is the stored order, not `index_num` order: with the NO ACTION's block
+> numbered 2 (`.rC`) and the cascade's 17 (`.rBB`, stored first), the row is deleted. Nor `MSysRelationships` row
+> order, nor the child's data-block order: a relationship dropped and added again takes back its freed lowest
+> number, so its `.r` name and its place among the incoming blocks, and ACE applies it first again although its
+> `MSysRelationships` row and its data block now come last. A key `UPDATE` refused by two NO ACTION children
+> names the same first one.
 >
 > **One data block, several logical indexes.** A new index over exactly the columns, directions and flags
 > (§3.5 `0x2E`) of a data block the table already has takes no block of its own: its logical block names that
@@ -285,9 +307,9 @@ physical (data-block) index, prefer a real index's name over a foreign-key relat
 >
 > **Self-reference** (a table whose FK targets itself): both ends live in the **one** TDEF, each with
 > `0x11` = the table's own page — an outgoing `0x02` block (`index_num2` → the FK-column index) and an
-> incoming `0x01` block (`index_num2` → the referenced-key index), cross-referenced by `index_num`. The
-> incoming block is numbered after the data-block logical indexes (`index_num` = data-block count).
-> Verified byte-for-byte vs ACE. Added to an existing table, the outgoing
+> incoming `0x01` block (`index_num2` → the referenced-key index), cross-referenced by `index_num`. In a
+> `CREATE TABLE` the incoming block takes the number straight after its outgoing one (verified byte-for-byte vs
+> ACE; see the numbering rule above). Added to an existing table, the outgoing
 > block takes the lowest free number and the incoming block the next free one above it (verified: with 1 free
 > below a live 2, outgoing 1 and incoming 3, named `.rD`).
 
@@ -299,6 +321,8 @@ physical (data-block) index, prefer a real index's name over a foreign-key relat
 > each **incoming** relationship (same `index_num2`, `fkTablePage` = the child table), while its
 > **outgoing** FK relationships map to the child-column real indexes. So `index_num2` points to the real
 > index on this table's side — the child FK column for an outgoing FK, the referenced key (PK) for an
-> incoming one — which is exactly mdbtools' "index into index cols list". LibRed's reader keys off
-> `0x08` (its `DataNumber`) and does not use `0x04`.
+> incoming one — which is exactly mdbtools' "index into index cols list". LibRed's reader resolves an index's
+> columns, root and name through `0x08` (`LogicalIndexSpec.DataOrdinal`); `0x04` (`Number`) pairs a
+> relationship's incoming block with its child's when a parent's relationships are put in order, and the
+> writers number a new block and cross-link the two ends by it.
 

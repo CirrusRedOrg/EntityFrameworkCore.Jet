@@ -162,7 +162,6 @@ public sealed class QueryEngine
 
     private CommandResult ExecuteCore(SqlStatement parsed, IReadOnlyDictionary<string, object?>? parameters)
     {
-        if (parsed is ExecuteStatement exec) return ExecuteProcedure(exec, parameters);
         SqlStatement ast = ViewExpander.Expand(parsed, _database, _parser);
         BoundStatement bound = _binder.Bind(ast);
         return Route(bound.Statement, parameters);
@@ -180,12 +179,14 @@ public sealed class QueryEngine
         }
     }
 
-    /// <summary>Routes an already-bound statement to the right executor (system-variable select, IF…THEN,
+    /// <summary>Routes an already-bound statement to the right executor (system-variable select, IF…THEN, EXECUTE,
     /// query, or a DML/DDL non-query). Split out so IF…THEN can run its guarded body through the same path.</summary>
     private CommandResult Route(SqlStatement statement, IReadOnlyDictionary<string, object?>? parameters)
     {
         switch (statement)
         {
+            case ExecuteStatement exec:
+                return ExecuteProcedure(exec, parameters);
             case SystemVariableSelectStatement sysSelect:
                 return new CommandResult(
                     new QueryExecutor(_database, parameters, _session).ExecuteSystemVariableSelect(sysSelect), -1);
@@ -259,7 +260,7 @@ public sealed class QueryEngine
     /// (or, for NOT EXISTS, when it doesn't). @@ROWCOUNT reflects the THEN, or 0 when the guard skips it.</summary>
     private CommandResult ExecuteIfThen(IfThenStatement ifThen, IReadOnlyDictionary<string, object?>? parameters)
     {
-        var condPlan = IndexSelection.Apply(QueryPlanner.PlanStatement(ifThen.Condition), _database);
+        var condPlan = IndexSelection.Apply(QueryPlanner.PlanStatement(ifThen.Condition, _database), _database);
         bool hasRows = new QueryExecutor(_database, parameters, _session).ExecuteQuery(condPlan).Rows.Any();
         if (hasRows == ifThen.Negated)
             return new CommandResult(ResultSet.Empty, 0); // guard not satisfied — skip the body
@@ -269,14 +270,14 @@ public sealed class QueryEngine
     /// <summary>Plans a bound statement, then applies index selection (turning scans into index seeks where a
     /// predicate allows). Root-query column pruning runs at the executor's shared entry.</summary>
     private PlanNode PlanWithIndexes(BoundStatement bound) =>
-        IndexSelection.Apply(QueryPlanner.Plan(bound), _database);
+        IndexSelection.Apply(QueryPlanner.Plan(bound, _database), _database);
 
     /// <summary>The optimised plan for a query — exposed for tests to assert the chosen access path/strategy
     /// (e.g. that an unindexed equi-join becomes a hash join).</summary>
     internal PlanNode PlanFor(string sql)
     {
         SqlStatement ast = ViewExpander.Expand(_parser.ParseStatement(sql), _database, _parser);
-        return ColumnPruning.Apply(PlanWithIndexes(_binder.Bind(ast)));
+        return ColumnPruning.Apply(PlanWithIndexes(_binder.Bind(ast)), _database.Catalog.Names);
     }
 
     /// <summary>The stored query <paramref name="name"/> names, for running it and describing it alike; a missing one

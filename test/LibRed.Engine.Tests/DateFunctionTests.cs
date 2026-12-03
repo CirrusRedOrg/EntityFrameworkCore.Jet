@@ -255,15 +255,27 @@ public class DateFunctionTests(DateFunctionTests.Database database)
     public void Values_past_their_type_overflow(string expression) =>
         Assert.Throws<OverflowException>(() => Scalar(expression));
 
-    // DATEDIFF counts into a Long Integer and gives Null for a span that will not fit — what ACE's result
-    // column gives, measured over OLE DB, rather than an error. Minutes and seconds are the intervals that
-    // can pass it; DATEDIFF_BIG is the one that counts the same span in an Int64.
+    // A DATEDIFF count past a Long Integer is a Double, which a plain Long result column cannot hold: as a bare result
+    // it is the overflow (measured against ACE 2010 and Microsoft 365, on this table). Minutes and seconds are the
+    // intervals that can pass it, and LibRed's 'ms' (ACE has no such interval) follows the same rule; DATEDIFF_BIG is
+    // the one that counts the same span in an Int64.
     [Theory]
     [InlineData("DATEDIFF('s', #0100-01-01#, #9999-12-31#)")]
     [InlineData("DATEDIFF('n', #0100-01-01#, #9999-12-31#)")]
     [InlineData("DATEDIFF('ms', #0100-01-01#, #9999-12-31#)")]
-    public void A_count_past_a_long_integer_is_null(string expression) =>
-        Assert.Null(Scalar(expression));
+    public void A_count_past_a_long_integer_overflows_a_long_result(string expression) =>
+        Assert.Throws<OverflowException>(() => Scalar(expression));
+
+    // Inside an expression the count past a Long is that Double, and compares, divides and converts as it (measured
+    // against ACE 2010 and Microsoft 365: VarType 5, -58979923200, half of it, not Null, and less than 0).
+    [Theory]
+    [InlineData("VarType(DATEDIFF('s', #1970-01-01#, #0101-01-01#))", "5")]
+    [InlineData("CDbl(DATEDIFF('s', #1970-01-01#, #0101-01-01#))", "-58979923200")]
+    [InlineData("DATEDIFF('s', #1970-01-01#, #0101-01-01#) / 2", "-29489961600")]
+    [InlineData("IsNull(DATEDIFF('s', #1970-01-01#, #0101-01-01#))", "False")]
+    [InlineData("DATEDIFF('s', #1970-01-01#, #0101-01-01#) < 0", "True")]
+    public void A_count_past_a_long_integer_is_a_double(string expression, string expected) =>
+        Assert.Equal(expected, Convert.ToString(Scalar(expression), CultureInfo.InvariantCulture));
 
     [Theory]
     [InlineData("DATEDIFF_BIG('s', #0100-01-01#, #9999-12-31#)")]
@@ -271,6 +283,14 @@ public class DateFunctionTests(DateFunctionTests.Database database)
     [InlineData("DATEDIFF_BIG('ms', #0100-01-01#, #9999-12-31#)")]
     public void DateDiff_Big_counts_the_same_span(string expression) =>
         Assert.IsType<long>(Scalar(expression));
+
+    // Timer is a Single in ACE (TypeName(Timer()) is "Single"), the seconds since midnight.
+    [Fact]
+    public void Timer_is_a_single()
+    {
+        Assert.IsType<float>(Scalar("TIMER()"));
+        Assert.Equal([typeof(float)], database.Query("SELECT TIMER() FROM T", EnAu).ColumnTypes);
+    }
 
     [Theory]
     [InlineData("DATEVALUE(43832.5)")]
@@ -303,5 +323,5 @@ public class DateFunctionTests(DateFunctionTests.Database database)
     // ACE rounds a date to the second; LibRed keeps milliseconds, so 0.864 seconds is still second 0.
     [Fact]
     public void Second_keeps_the_fraction_of_a_second() =>
-        Assert.Equal(0, Scalar("SECOND(0.00001)"));
+        Assert.Equal((short)0, Scalar("SECOND(0.00001)"));
 }

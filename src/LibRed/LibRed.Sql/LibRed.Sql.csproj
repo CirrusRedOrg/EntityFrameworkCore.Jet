@@ -17,6 +17,11 @@
     <PackageReference Include="Antlr4.Runtime.Standard" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- The #…# date-literal reader, shared with LibRed.Core: a query's literal reads as a calculated column's does. -->
+    <Compile Include="..\..\Shared\LibRed\AccessDateLiteral.cs" Link="Parsing\AccessDateLiteral.cs" />
+  </ItemGroup>
+
   <!-- ANTLR-generated code is not nullable-annotated; don't fail the build on its warnings. -->
   <ItemGroup>
     <Compile Update="Grammar\Generated\*.cs">

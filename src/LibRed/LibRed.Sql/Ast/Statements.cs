@@ -75,7 +75,7 @@ public sealed record TransformStatement(
 /// <summary>A fixed crosstab heading from a PIVOT's IN list: the literal it matches and the text it was written as,
 /// which names the column — a string's value, any other literal's own spelling, and nothing for Null (verified vs ACE:
 /// <c>True</c> names a column <c>True</c>, <c>#2020-01-02#</c> one <c>#2020-01-02#</c>, Null one <c>&lt;&gt;</c>).</summary>
-public sealed record PivotHeading(LiteralExpression Value, string Text);
+public sealed record PivotHeading(LiteralExpression Value, string Text) : SqlNode;
 
 /// <summary><c>EXECUTE|EXEC procedure [arg, …]</c> — invokes a stored procedure/query by name, passing
 /// positional argument values that bind to its declared parameters (in declaration order).</summary>
@@ -174,13 +174,15 @@ public sealed record ColumnDefinition(
     string? Calculated = null,
     /// <summary>A trailing <c>IDENTITY [(seed [, increment])]</c> attribute, or null when the column has none.
     /// The last one written wins when several are.</summary>
-    IdentitySpec? Identity = null);
+    IdentitySpec? Identity = null,
+    /// <summary>NOT NULL is written before the first DEFAULT, or with none, so its Required is stored first.</summary>
+    bool RequiredFirst = false) : SqlNode;
 
 /// <summary>ACE's <c>IDENTITY [(seed [, increment])]</c> column attribute. It makes a Long column an AutoNumber
 /// counting from its seed by its increment — each 1 when omitted, replacing any the type declared — and is
 /// ignored on every other type. (Named for the SQL clause, not for <see cref="System.Attribute"/>, which is
 /// why it is not spelled with that suffix.)</summary>
-public sealed record IdentitySpec(int? Seed, int? Increment);
+public sealed record IdentitySpec(int? Seed, int? Increment) : SqlNode;
 
 /// <summary>Referential action for a foreign key's ON DELETE / ON UPDATE clause. Jet records only
 /// enforce + cascade-update + cascade-delete, so NoAction/SetNull/SetDefault collapse to "no cascade".</summary>
@@ -198,20 +200,22 @@ public sealed record ForeignKeyConstraint(
     ReferentialAction OnDelete,
     ReferentialAction OnUpdate,
     bool NoIndex = false,
-    int DeclaredAfter = 0);
+    int DeclaredAfter = 0) : SqlNode;
 
 /// <summary>A UNIQUE constraint (table-level, or a column-level UNIQUE) over one or more columns.
 /// <para><b>DeclaredAfter</b> is how many of the statement's columns and key constraints (PRIMARY KEY, UNIQUE,
 /// FOREIGN KEY) it declares before this constraint. It carries the constraint's place in the CREATE TABLE element
 /// list through to the storage layer, which numbers the indexes and lays out their usage-map rows in that order.
 /// </para></summary>
-public sealed record UniqueConstraint(string? Name, IReadOnlyList<string> Columns, int DeclaredAfter = 0);
+public sealed record UniqueConstraint(string? Name, IReadOnlyList<string> Columns, int DeclaredAfter = 0) : SqlNode;
 
 /// <summary>A CHECK constraint: an optional name and the raw expression text.
 /// <para><b>ColumnsBefore</b> is, in CREATE TABLE, how many of the statement's columns it declares before this
 /// constraint — the ones it may name, as ACE resolves it where it is written. ALTER TABLE ADD CONSTRAINT leaves it
-/// unused: the table's columns all exist by then.</para></summary>
-public sealed record CheckConstraint(string? Name, string Expression, int ColumnsBefore = 0)
+/// unused: the table's columns all exist by then.</para>
+/// <para><b>DeclaredAfter</b> is its place among the key constraints, counted as theirs is (see
+/// <see cref="UniqueConstraint"/>): ACE writes the statement's constraint objects in the order declared.</para></summary>
+public sealed record CheckConstraint(string? Name, string Expression, int ColumnsBefore = 0, int DeclaredAfter = 0) : SqlNode
 {
     /// <summary>The qualifier a stored CHECK names the row it is checking by: U+FFFE, which ACE writes where the
     /// statement qualified a column with the table's own name inside a subquery (verified).</summary>
@@ -253,19 +257,19 @@ public enum ViewJoinKind { Inner, Left, Right }
 
 /// <summary>A source in a view's FROM: either a named table (<paramref name="Table"/> set) or a derived
 /// table (<paramref name="SubquerySql"/> = the verbatim inner subquery text, with a required alias).</summary>
-public sealed record ViewSource(string? Table, string? Alias, string? SubquerySql = null);
+public sealed record ViewSource(string? Table, string? Alias, string? SubquerySql = null) : SqlNode;
 
 /// <summary>A join in a view: its kind, the verbatim ON condition, and the two tables it joins (from the
 /// condition), which Access stores as the join row's Name1/Name2.</summary>
-public sealed record ViewJoin(ViewJoinKind Kind, string Condition, string LeftAlias, string RightAlias);
+public sealed record ViewJoin(ViewJoinKind Kind, string Condition, string LeftAlias, string RightAlias) : SqlNode;
 
 /// <summary>An output column of a view: the verbatim expression text and its optional alias (stored in the
 /// MSysQueries column row's Expression and Name1).</summary>
-public sealed record ViewColumn(string Expression, string? Alias);
+public sealed record ViewColumn(string Expression, string? Alias) : SqlNode;
 
 /// <summary>An ORDER BY key of a view: the verbatim sort expression and its direction (stored as an
 /// MSysQueries <c>Attribute=0x0B</c> row — Expression = the sort column, Name1 = "d" for descending).</summary>
-public sealed record ViewOrderBy(string Expression, bool Descending);
+public sealed record ViewOrderBy(string Expression, bool Descending) : SqlNode;
 
 /// <summary>A view's decomposed SELECT (columns/tables/joins/where/group-by/having, all as verbatim text),
 /// which Access stores as MSysQueries rows. A GROUP BY makes it a "totals" query (aggregate columns are
@@ -294,26 +298,30 @@ public sealed record ViewDefinition(
     ExternalDatabase? Database = null,
     ViewCrosstab? Crosstab = null,
     bool AllFields = false,
-    bool DistinctRow = false);
+    bool DistinctRow = false) : SqlNode;
 
 /// <summary>What a crosstab adds to its SELECT, each as its verbatim text: the TRANSFORM <paramref name="Value"/> and
 /// its alias, the <paramref name="Pivot"/> field, and <paramref name="PivotColumn"/> — the PIVOT clause's whole text,
 /// its IN list included, which ACE stores as one column row while the field alone is a GROUP BY row (verified).</summary>
-public sealed record ViewCrosstab(string Value, string? ValueAlias, string Pivot, string PivotColumn);
+public sealed record ViewCrosstab(string Value, string? ValueAlias, string Pivot, string PivotColumn) : SqlNode;
 
-/// <summary>CREATE VIEW view [(fields)] AS select — a stored query, decomposed for byte-faithful storage.</summary>
+/// <summary>CREATE VIEW view [(fields)] AS select — a stored query, decomposed for byte-faithful storage.
+/// <paramref name="Columns"/> name the view's output columns in order, replacing any alias the select list gives
+/// them, and <paramref name="Query"/> is the select itself, bound before the view is stored, as ACE resolves a view's
+/// sources when it creates it (verified).</summary>
 public sealed record CreateViewStatement(
     string Name,
     IReadOnlyList<string> Columns,
     ViewDefinition Definition,
-    string QuerySql) : SqlStatement;
+    string QuerySql,
+    SqlStatement Query) : SqlStatement;
 
 /// <summary>A CREATE PROCEDURE parameter: a name and its declared Access SQL type, with the
 /// <paramref name="Size"/> and <paramref name="Scale"/> it declares. The size also decides the type code —
 /// <c>Text(50)</c> is a Text parameter where a bare <c>Text</c> is a memo — and both are stored alongside it.</summary>
 /// <summary>A declared parameter. <paramref name="Name"/> is the name it binds by; <paramref name="Stored"/> is the
 /// spelling Access stores, which keeps a bracketed name's brackets.</summary>
-public sealed record ProcedureParameter(string Name, string TypeName, int? Size = null, int? Scale = null, string? Stored = null);
+public sealed record ProcedureParameter(string Name, string TypeName, int? Size = null, int? Scale = null, string? Stored = null) : SqlNode;
 
 /// <summary>CREATE PROCEDURE name [param datatype, …] AS select — a parameterized stored query. Stored like
 /// a view (the decomposed <see cref="Definition"/>) plus a parameter row per declared parameter.</summary>
@@ -330,7 +338,7 @@ public enum ProcedureActionKind { DataDefinition, Append, Update, Delete, MakeTa
 /// verbatim value text, or one assignment of an UPDATE (whose <paramref name="Column"/> is table-qualified
 /// when the update runs over a join). Access stores both the same way. An INSERT … VALUES that lists no columns has
 /// none, and its values fill the table's in order.</summary>
-public sealed record AppendColumn(string? Column, string ValueExpression);
+public sealed record AppendColumn(string? Column, string ValueExpression) : SqlNode;
 
 /// <summary>
 /// A CREATE PROCEDURE whose body is an action query (not a plain SELECT). A
@@ -357,7 +365,7 @@ public sealed record CreateActionProcedureStatement(
     ExternalDatabase? TargetDatabase = null) : SqlStatement;
 
 /// <summary>One action of an ALTER TABLE statement (Access allows exactly one per statement).</summary>
-public abstract record AlterTableAction;
+public abstract record AlterTableAction : SqlNode;
 
 /// <summary>ADD [COLUMN] field type … — add a new column with its inline constraints: a PRIMARY KEY
 /// (<see cref="ColumnDefinition.PrimaryKey"/>, named <see cref="PrimaryKeyName"/> when a CONSTRAINT name was given),
@@ -380,11 +388,15 @@ public sealed record AddUniqueAction(UniqueConstraint Unique) : AlterTableAction
 /// <summary>ADD CONSTRAINT … CHECK (…) — add a check constraint.</summary>
 public sealed record AddCheckAction(CheckConstraint Check) : AlterTableAction;
 
-/// <summary>ALTER COLUMN field type[(size[,scale])] [NOT NULL|NULL] [DEFAULT expr] — change a column's data
+/// <summary>ALTER COLUMN field type[(size[,scale])] with NOT NULL, NULL and DEFAULT expr in any order but NULL after
+/// DEFAULT — change a column's data
 /// type, and optionally its nullability (<see cref="NotNull"/>: true = NOT NULL, false = NULL, null = leave
-/// as-is) and default.</summary>
+/// as-is) and default. <see cref="RequiredFirst"/>: NOT NULL is written before the first DEFAULT, or with none, which
+/// ACE applies in that order. The column's PRIMARY KEY (named <see cref="PrimaryKeyName"/> when a CONSTRAINT name was
+/// given), <see cref="Unique"/> and <see cref="References"/> constraints apply to it as ADD COLUMN's do.</summary>
 public sealed record AlterColumnAction(string Field, string TypeName, int? Size, int? Scale, string? Default = null, bool? NotNull = null,
-    IdentitySpec? Identity = null) : AlterTableAction;
+    IdentitySpec? Identity = null, bool RequiredFirst = false, bool PrimaryKey = false, string? PrimaryKeyName = null,
+    UniqueConstraint? Unique = null, ForeignKeyConstraint? References = null) : AlterTableAction;
 
 /// <summary>ALTER COLUMN field SET DEFAULT expr — set (replace) a column's default, without retyping it.</summary>
 public sealed record AlterColumnSetDefaultAction(string Field, string Default) : AlterTableAction;

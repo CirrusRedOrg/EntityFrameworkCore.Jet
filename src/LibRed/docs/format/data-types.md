@@ -21,9 +21,9 @@
 | `0x0F` | GUID | 16 raw bytes. Stored as a *variable*-length column when declared through SQL (see below) |
 | `0x10` | FixedPoint (Numeric/Decimal) | 17 bytes: sign byte (`0x80` = negative) + 128-bit magnitude (four 32-bit little-endian words, low word last); value = magnitude / 10^scale. Precision/scale from the column descriptor (§3.4) |
 | `0x11` | BigBinary — **BIGBINARY(n)** | raw bytes, inline, up to 4000 (see below) |
-| `0x12` | Complex (multi-value / attachment) | descriptor parsed; contents not materialized (out of scope for SQL/EF) |
+| `0x12` | Complex (multi-value / attachment) | 4 bytes: the row's Int32 complex id. The values are rows of the column's flat table ([system-catalog](system-catalog.md), *Complex columns*) |
 | `0x13` | Int64 — **BIGINT** (ACE 16 / Access 2016) | 8-byte little-endian signed integer. Stored as a *variable*-length column (see below) |
-| `0x14` | DateTimeExtended — **DATETIME2** (ACE 17 / Access 2019+) | fixed 42-byte ASCII `<day>:<time>:<precision>` (see below) |
+| `0x14` | DateTimeExtended — **DATETIME2** (ACE 17 / Access 2019+) | fixed 42-byte ASCII `<day>:<time>:<precision>`, or an OLE DB `DBTIMESTAMP` (see below) |
 
 > **`0x0D` and `0x0E` are not types ACE has** (verified). ACE treats a column carrying either as present but
 > unusable, not as a damaged table: the database and the table open, the other columns read and take inserts —
@@ -114,7 +114,9 @@ a declaration to something its existing data would violate.
 
 > Scale is treated differently and is **not** refused: excess decimals are coerced, and **ACE truncates toward
 > zero**. `1.23456` into a `DECIMAL(18,4)` stores `1.2345`, `1.99999` stores `1.9999`, `-1.23455` stores
-> `-1.2345` — truncation in every case, over both midpoint parities and both signs.
+> `-1.2345` — truncation in every case, over both midpoint parities and both signs. That is an SQL statement's
+> route; DAO's object model refuses the same values instead, *"Scaling of decimal value resulted in data
+> truncation"* (verified, ACE 2010 and Microsoft 365).
 >
 > LibRed matches it in `JetTypeCodec.EncodeNumeric`, and `IndexKeyCodec.EncodeFixedPoint` **must** quantise
 > identically: the key is the same unscaled integer the row stores, so quantising one differently files a value
@@ -151,27 +153,58 @@ push a 250-column GUID table that ACE creates without complaint past the declare
 > outright ("Type name is invalid"), and `Double` (5) is the trap: it succeeds quietly for small values and
 > overflows near ±2⁶³. EFCore.Jet's `JetLongTypeMapping.ConfigureParameter` forces OLE DB 131 / ODBC 7 for its
 > own `long` parameters for the same defect, though that mapping targets a `decimal(20,0)` column rather than a
-> real `0x13` one.
+> real `0x13` one. Every binding through OLE DB, ODBC and DAO, on Microsoft 365 and ACE 2010, is tabulated in
+> [`docs/int64-values.md`](../../../../docs/int64-values.md).
 
 **New-type format versions — the two are NOT the same version**, which is the natural assumption and is
 wrong. **`BIGINT` (Large Number)** requires the **ACE 16 / Access 2016** format (`0x05`); **`DATETIME2`
 (Date/Time Extended)** requires the **ACE 17 / Access 2019+** format (`0x06`) — it arrived later (Access for
-Microsoft 365). LibRed gates each accordingly (`AccessTypeMapper`). Both thresholds are verified — see
-[page-00 §2](page-00-database.md), which owns the version byte. `DATETIME2` is a fixed 42-byte ASCII string
-of three colon-separated fields: the .NET **day number**, the count of **100-ns ticks within the
-day**, and the fractional **precision** (e.g. `7`). The first two are zero-padded to 19 digits so
-that byte order equals chronological order (an order-preserving inline encoding). The value is
-`new DateTime(day * TicksPerDay + time)`; e.g. `…693593:…0:7` is the 1899-12-30 epoch and
-`…737590:…495300000000:7` is 2020-06-15 13:45:30. Sub-second precision (to 100 ns) is preserved.
+Microsoft 365). LibRed holds each to its own threshold (`JetDataTypeVersions.Required`) and, as ACE does,
+raises an older `.accdb` to it when DDL introduces the type (`SchemaEditor.RaiseFormatFor`). Both thresholds
+are verified — see [page-00 §2](page-00-database.md), which owns the version byte. `DATETIME2` is a fixed 42-byte ASCII string
+of three colon-separated fields: the .NET **day number**, the **time within the day** in units of
+10^-*precision* seconds, and that fractional **precision**, one digit from `0` to `7`. The first two are
+zero-padded to 19 digits. The value is `new DateTime(day * TicksPerDay + time * 10^(7 - precision))`: at
+precision 7 the time is in 100-ns ticks — `…693593:…0:7` is the 1899-12-30 epoch and `…737590:…495300000000:7`
+is 2020-06-15 13:45:30 — and at precision 0 in whole seconds, so `…737790:0000000000000011045:0` is 2021-01-01
+03:04:05 (verified: ACE's `Hour`, `Minute` and `Second` read 3, 4 and 5 from it).
 
 Those three fields occupy **41** characters (19 + 1 + 19 + 1 + 1); the 42nd byte is a **NUL (`0x00`), not a
 space** (verified vs ACE: `… 3A 37 00`). The distinction is not cosmetic: the whole
 42 bytes go into the index key verbatim, so a space there would put every key out of step with ACE's and make
 its seeks miss those rows.
 
+**The precision a value is stored in depends on the statement and on the column** (verified):
+
+- **`INSERT`** stores precision `7`, whatever the column — a literal, text, a parameter and `INSERT … SELECT` alike
+  (an `INSERT … SELECT` of a value stored at another precision copies its bytes unchanged).
+- **`UPDATE`** stores the column's own fractional precision, descriptor byte `0x0C`
+  ([page-02b §3.4](page-02b-columns.md)), truncating: with `0x0C` = 0 an update to `05:06:07.9` stores
+  `…18367:0`, with 3 `…18367765:3` from `.7654321`, with 7 every place. `SET V = V` rewrites the value in that
+  precision too.
+- **DAO's `AddNew` and `Edit`** store the column's precision as well: on a column with `0x0C` = 7 both keep
+  `.1234567`, on one with 0 both store whole seconds.
+- **Access's table designer writes `0x0C` = 7; ACE's SQL DDL writes 0**, and DAO's `CreateField` (type 26)
+  writes 0 as well. So a column created through SQL loses every fraction an `UPDATE` writes to it. LibRed creates
+  every Date/Time Extended column with Access's 7, and reads and keeps whatever a column carries.
+
+**ACE compares the stored bytes, not the instant.** An indexed `=` and `ORDER BY` both go by the 42 bytes, so the
+same instant stored at precision 0 and at 7 is two different values to ACE: an `=` seek finds only the one its
+literal encodes to (precision 7), and `ORDER BY` puts a precision-0 value before every precision-7 value of the
+same day. Without an index, `=` and a range over the column fail with *"Internal error"*. LibRed decodes before it
+compares, so it orders and matches by the instant.
+
+**A second stored form: OLE DB's `DBTIMESTAMP`.** Through an ADO Recordset's `AddNew` or `Update`, ACE's OLE DB
+provider stores the 16-byte `DBTIMESTAMP` it converts the value to — year, month, day, hour, minute and second as
+little-endian uint16, the fraction in nanoseconds as a uint32 — followed by 26 zero bytes, in place of the text:
+2021-03-04 05:06:07 is `E5070300 04000500 06000700 00000000` (verified; the month is right on this path, and a
+fraction is rounded to the second). ACE evaluates nothing over such a value — `Year`, `Hour` and the rest fail —
+though the row's other columns read. The text form always has a colon at offset 19 where this one has zeros;
+LibRed reads it as the date it holds and never writes it.
+
 **Indexing.** ACE does permit an index on the type, and keys the 42 bytes verbatim through its `Binary`
-chunking rather than folding the value to a number — which it can do precisely because the stored form
-above is already order-preserving. The encoding itself is
+chunking rather than folding the value to a number — which it can do because the stored form is
+order-preserving within one precision. The encoding itself is
 [§10.4](page-03-04-index-btree.md).
 
 The bytes on disk are correct, but **ACE's own OLE DB provider cannot read this type back** — see the
@@ -301,17 +334,59 @@ Points verified against ACE that aren't obvious from that page:
 - **Text stored into a number or Yes/No column is read as VBA reads text as a number** (verified; `INSERT` and
   `ALTER COLUMN` alike): in the regional decimal and group separators and currency symbol, with a sign before or
   after, brackets for negative, and `&H`/`&O` and `e`/`d` exponents — `'$5'`, `'(5)'`, `'5-'`, `'1,000'`, `'&H10'`
-  and `'1d2'` all store as numbers (`VbaText.TextAsNumber`). Text that is not a number is refused, `'True'` and
-  `'Yes'` into a Yes/No column included.
+  and `'1d2'` all store as numbers (`VbaText.TextAsNumber`). A value written into a Large Number or a Decimal column
+  (`INSERT`, `UPDATE`, a `DEFAULT`) reads exactly, not through a Double (verified: `'9007199254740993'` stores
+  unrounded into a `BIGINT` and a `DECIMAL(20,0)`, `'9223372036854775807'` whole, and `'2.5000000000000001'` 3 and
+  `'9007199254740993.4'` 9007199254740993 into a `BIGINT`). `ALTER COLUMN` to `BIGINT` reads a whole number exactly
+  but a fraction through a Double (verified: `'9007199254740993'` converts whole, `'9007199254740993.4'` to
+  9007199254740994, `'2.5000000000000001'` to 2). Text that is not a number is refused, `'True'` and `'Yes'` into a
+  Yes/No column included. DAO's object model takes `'True'` into a Yes/No column as True (verified, ACE 2010 and
+  Microsoft 365).
 - **A date stored into a number or Yes/No column is its OLE Automation serial, and a number stored into a date
   column is the date at that serial** (verified, on `INSERT`, `ALTER COLUMN` and as a column default): `Time()` at 20:58 stores
   0.874 into a `DOUBLE`, 1 into a `LONG` and True into a Yes/No; `Now()` into a `LONG` stores the day number; 0
   into a `DATETIME` stores 1899-12-30, 1000 stores 1902-09-26, and `True` (-1) 1899-12-29.
 - **A whole-number column rounds half to even**, from a number or text alike (verified: `'2.5'` stores 2, `'3.5'` 4).
   A **Byte keeps the low byte** of that whole number rather than refusing one past its range (verified, on
-  `INSERT`: 256 stores 0, -1 255, 300 44, 255.5 0); `SHORT` and `LONG` refuse one past theirs.
+  `INSERT`: 256 stores 0, -1 255, 300 44, 255.5 0); `SHORT` and `LONG` refuse one past theirs. DAO's object model
+  refuses a Byte past its range too, *"Data type conversion error"*, and rounds a `SHORT` half to even as SQL does
+  (verified, ACE 2010 and Microsoft 365).
+- **A Double or Single stored into a Currency column is its exact binary value × 10000, rounded half to even** —
+  not its 15 (or 7) significant digits first (verified, on `INSERT` and `ALTER COLUMN`: the Double 0.00005 stores
+  0.0001, 1.00005 1.0001, 2.00005 2.0000, -0.00005 -0.0001; the Single 0.00005 stores 0, 2.00005 2.0001; the ties
+  0.03125 and 0.09375 store 0.0312 and 0.0938). A calculated Currency column's cached result over a Double is the
+  same (verified), and over a Decimal or text it is that decimal value exactly, half to even (verified: 1.00005 is
+  1.0000, 0.00015 0.0002). `CCur` converts a Double or Single the same way.
+- **A Boolean stored into a column that is not Yes/No is the Int16 -1 or 0, and from there that number** (verified,
+  on `INSERT`, `UPDATE`, `INSERT … SELECT` and as a parameter: `True` stores what `CInt(True)` stores — -1 in a
+  number, 255 in a `BYTE`, `-1` in text, 1899-12-29 in a date). A Yes/No column retyped by `ALTER COLUMN` converts
+  the same way, and its True becomes 255 in a `BYTE` where a `SHORT` holding -1 fails the same `ALTER`.
+- **A number stored into a binary column is its own little-endian bytes** (verified, on `INSERT`, `UPDATE`, a
+  `DEFAULT` and `ALTER COLUMN`, into `BINARY`, `VARBINARY` and `LONGBINARY`): an Int16 two — so `True` stores
+  `FF FF` — a Long and a stored Byte four, a Single four, a Double and a date (its serial) eight, and a **Currency
+  its eight-byte scaled integer** (`CCur(1)`, and a `CURRENCY` 1 written by `INSERT … SELECT` or `UPDATE … JOIN` or
+  retyped, store `10 27 00 00 00 00 00 00`); a fixed-width column zero-pads it and one too narrow refuses it. A
+  Decimal and a Large Number (`BIGINT`) store the UTF-16 bytes of their text, as a string does (`1.5` stores
+  `31 00 2E 00 35 00`, a `BIGINT` 1 `31 00`), and **a GUID its sixteen bytes** in `ToByteArray` order
+  (`{00000001-0002-0003-0004-000000000005}` stores `01 00 00 00 02 00 03 00 00 04 00 00 00 00 00 05`) — on
+  `INSERT`, `INSERT … SELECT`, `UPDATE` and `ALTER COLUMN` alike, text wider than the column being refused (verified).
+- **A Long or a Byte stored into a GUID column is the GUID's first four bytes** (verified: 1 stores
+  `{00000001-0000-0000-0000-000000000000}`, -1 `{FFFFFFFF-0000-…}`). **Text that is not a GUID depends on the
+  engine** — on `INSERT`, `UPDATE`, `INSERT … SELECT`, `ALTER COLUMN` and a DEFAULT alike (verified): the Microsoft 365
+  runtime stores the zero GUID; ACE 2010 and the ACE 2016 redistributable store sixteen bytes of uninitialised memory —
+  address-shaped (`54 78 5A 0B 59 CF FF 79 00 00 00 00 00 00 23 1A` from an x86 process), different on every write,
+  and stored in the row itself, so every later read returns them. LibRed stores the zero GUID. **A Decimal, a Large
+  Number and a binary value are their bytes as a binary column stores them, which are the GUID when there are
+  sixteen** (verified: the Decimal 1.234567 stores `{002E0031-0032-0033-3400-350036003700}`,
+  and a `BINARY(16)` retyped to GUID keeps its bytes); fewer are refused, ACE reporting that the field is too small
+  (1.5, a `BIGINT` 1). An Int16 — a Boolean among them — a Single, a Double and a Currency are refused as a data type
+  mismatch. All of
+  this holds on `INSERT`, `INSERT … SELECT`, `UPDATE` and `ALTER COLUMN` alike.
 - **A Yes/No column stores whether the number rounded half to even is not 0** (verified: 0.5, -0.5 and 0.0001
-  store False; 0.6, 1.5 and 2.5 True).
+  store False; 0.6, 1.5 and 2.5 True), on an SQL statement's route, text `'0.5'` included. DAO's object model stores
+  any non-zero number as True without rounding — 0.4, 0.5 and `'0.5'` are True (verified, ACE 2010 and Microsoft 365). **A Null written to it is stored as False, and is False to everything that
+  checks the row** (verified): a `NOT NULL` Yes/No accepts it, a unique index refuses a second one as a duplicate
+  key, an `IGNORE NULL` index holds its key, and `CHECK (F IS NULL)` refuses it.
 - **Narrowing an existing column is checked against its rows.** `ALTER TABLE … ALTER COLUMN c TEXT(5)` on a
   column holding wider values is refused rather than leaving rows that violate the declaration — and so is a
   retype whose converted values are too wide: a Memo or a `LONG` to `TEXT(1)`, a `LONG` to `BINARY(1)`. ACE

@@ -1,16 +1,14 @@
-using LibRed.Sql.Ast;
-using LibRed.Storage.Types;
 using System.Globalization;
 using System.Text;
 
-namespace LibRed.Engine.Execution;
+namespace LibRed.Storage.Types;
 
 /// <summary>
 /// Access <c>Format</c>, <c>FormatNumber</c>, <c>FormatCurrency</c>, <c>FormatPercent</c> and <c>FormatDateTime</c>
 /// (verified vs ACE). Output follows the current culture's separators, names and patterns, as ACE follows the
 /// system's regional settings.
 /// </summary>
-internal sealed partial class ExpressionEvaluator
+internal abstract partial class ExpressionFunctions<TExpression>
 {
     private enum FormatKind
     {
@@ -34,7 +32,7 @@ internal sealed partial class ExpressionEvaluator
     /// date formats. A Null value is empty text, or the format's Null section. A Null format or setting gives Null
     /// where ACE raises an error.
     /// </summary>
-    private string? FormatValue(FunctionCall f)
+    private string? FormatValue(Call f)
     {
         object? value = Evaluate(f.Arguments[0]);
         string format = "";
@@ -107,7 +105,7 @@ internal sealed partial class ExpressionEvaluator
 
     /// <summary>The number a value stands for in a number format: a number, a Boolean, a date's serial, or text that
     /// reads as a number or else as a date. Null for other text, which the format leaves as it is.</summary>
-    private static object? FormatNumberOperand(object value) => value switch
+    private static object? FormatNumberOperand(object value) => VbaBoolean.Plain(value)! switch
     {
         string or char => VbaText.TryTextAsNumber(value.ToString()!) is { } number ? number
             : VbaDateText.TryParse(value.ToString()!, CultureInfo.CurrentCulture, out DateTime date) ? date.ToOADate()
@@ -115,7 +113,7 @@ internal sealed partial class ExpressionEvaluator
         DateTime date => date.ToOADate(),
         bool b => b ? -1 : 0,
         Guid or byte[] => null,
-        _ => value,
+        var plain => plain,
     };
 
     /// <summary>The date a value stands for in a date format, or null for text that is neither a number nor a date.
@@ -226,7 +224,7 @@ internal sealed partial class ExpressionEvaluator
             }
         }
         if (lower != upper)
-            text = lower ? text.ToLowerInvariant() : text.ToUpperInvariant();
+            text = lower ? TextFold.Lower(text) : TextFold.Fold(text, TextFold.Letters.None, out _);
 
         int placeholders = items.Count(item => item.Placeholder != '\0');
         var output = new StringBuilder();
@@ -745,7 +743,7 @@ internal sealed partial class ExpressionEvaluator
     /// setting), and anything else is an invalid procedure call. A Null value is empty text; a Null setting gives Null
     /// where ACE raises a type mismatch.
     /// </summary>
-    private string? FormatStyled(FunctionCall f, NumberStyle style)
+    private string? FormatStyled(Call f, NumberStyle style)
     {
         int[] settings = [-1, -2, -2, -2];
         for (int i = 1; i < f.Arguments.Count; i++)
@@ -838,7 +836,7 @@ internal sealed partial class ExpressionEvaluator
     /// date, 3 the long time and 4 the 24-hour hh:mm time. A format outside 0-4 is an invalid procedure call even for
     /// a Null date, which is empty text. The date is read as CDate reads it.
     /// </summary>
-    private string? FormatDateTime(FunctionCall f)
+    private string? FormatDateTime(Call f)
     {
         if (Optional(f, 1, 0, v => Setting(v, 0, 4)) is not { } format)
             return null;

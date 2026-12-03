@@ -143,8 +143,8 @@ public static class SchemaRowsets
         switch (Canonical(collection))
         {
             case "Tables":
-                // Tables and views together, ordered by name, as ACE returns them. A stored query with declared
-                // parameters is a procedure rather than a view, so it appears in neither this rowset nor Views.
+                // Tables and views together, ordered by name, as ACE returns them. A stored query that is a
+                // procedure rather than a view (StoredQuery.IsView) appears in neither this rowset nor Views.
                 foreach (TableDefinition t in catalog.Tables)
                     if (TableType(t) is { } type)
                         rows.Add([null, null, t.Name, type, null, null, null, null, null]);
@@ -161,7 +161,7 @@ public static class SchemaRowsets
                     if (TableType(t) is not { } type || type == "SYSTEM TABLE") continue;
                     foreach (ColumnDef c in t.Columns)
                         rows.Add([null, null, t.Name, c.Name, null, null, (long)(c.Index + 1),
-                            c.DefaultValue is not null, c.DefaultValue, ColumnFlags(c), Nullable(c),
+                            c.DefaultValue is not null, c.DefaultValue, ColumnFlags(c), JetStoreType.IsNullable(c),
                             DataTypeCode(c), null, CharacterMaxLength(c), CharacterOctetLength(c),
                             NumericPrecision(c), NumericScale(c), DateTimePrecision(c),
                             null, null, null, null, null, null, null, null, null, null,
@@ -180,7 +180,7 @@ public static class SchemaRowsets
                     {
                         var column = described[i];
                         ColumnDef? c = column.Source?.Column;
-                        bool nullable = c is not null ? ViewNullable(c) : column.ClrType != typeof(bool);
+                        bool nullable = ViewColumnNullable(column);
                         rows.Add(c is not null
                             ? [null, null, view, column.Name, null, null, (long)(i + 1),
                                 false, null, ViewColumnFlags(c, column.Origin), nullable,
@@ -232,11 +232,11 @@ public static class SchemaRowsets
                 break;
 
             case "Procedures":
-                // A stored query is a procedure when it declares parameters, and an action query always is.
+                // Every stored query that is not a view (StoredQuery.IsView).
                 // ACE's PROCEDURE_DEFINITION carries the PARAMETERS clause ahead of the statement; LibRed does
                 // not reconstruct the parameters' declared types yet, so the statement alone is reported.
                 foreach ((string name, StoredQuery query) in catalog.Queries)
-                    if (query.IsAction || query is { Sql: not null, Parameters.Count: > 0 })
+                    if (!query.IsView)
                         rows.Add([null, null, name, ProcedureTypeReturnsRows, query.Sql, null, null, null]);
                 rows.Sort(ByName(database, 2));
                 break;
@@ -377,8 +377,7 @@ public static class SchemaRowsets
             foreach (IndexDef ix in t.Indexes.Where(ix => ix.IsUnique && !ix.IsPrimaryKey))
                 yield return (t, ix.Name, "UNIQUE", ix, null);
 
-            foreach (ForeignKey fk in catalog.Relationships.Where(fk =>
-                fk.Table.Equals(t.Name, StringComparison.OrdinalIgnoreCase)))
+            foreach (ForeignKey fk in catalog.Relationships.Where(fk => catalog.Names.Equals(fk.Table, t.Name)))
                 yield return (t, fk.Name, "FOREIGN KEY", BackingIndex(fk, t), fk);
         }
     }
@@ -386,7 +385,7 @@ public static class SchemaRowsets
     /// <summary>The index on the child table that stores a relationship's key columns.</summary>
     private static IndexDef? BackingIndex(ForeignKey fk, TableDefinition child)
     {
-        var columns = fk.Columns.Select(c => c.Column).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var columns = fk.Columns.Select(c => c.Column).ToHashSet(child.Names);
         return child.Indexes.FirstOrDefault(ix =>
             ix.Columns.Count == columns.Count && ix.Columns.All(c => columns.Contains(c.Column.Name)));
     }
@@ -398,7 +397,7 @@ public static class SchemaRowsets
         TableDefinition? parent = catalog.FindTable(fk.ReferencedTable);
         if (parent is null) return null;
 
-        var columns = fk.Columns.Select(c => c.ReferencedColumn).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var columns = fk.Columns.Select(c => c.ReferencedColumn).ToHashSet(parent.Names);
         bool Covers(IndexDef ix) => ix.Columns.Count == columns.Count && ix.Columns.All(c => columns.Contains(c.Column.Name));
         return (parent.Indexes.FirstOrDefault(ix => ix.IsPrimaryKey && Covers(ix))
             ?? parent.Indexes.FirstOrDefault(ix => ix.IsUnique && Covers(ix)))?.Name;
@@ -420,8 +419,11 @@ public static class SchemaRowsets
 
     /// <summary>Describes a query's output columns for the ADO layer's <c>GetSchemaTable</c> /
     /// <c>GetColumnSchema</c>: each column's type and, where a stored column stands behind it, that column's
-    /// table, declared facets and constraints. Same rules as the <c>Columns</c> collection, so a caller reading
-    /// a query's schema and one reading the table's metadata are told the same thing.</summary>
+    /// table, declared facets and constraints, by the same rules as the <c>Columns</c> collection — nullability
+    /// included, so a column passed through keeps its declared nullability and a computed one is as nullable as its
+    /// type, either way nullable where an outer join pads it. DELIBERATE DIVERGENCE FROM ACE (owner's decision,
+    /// 2026-12-02; src/LibRed/README.md): ACE's reader calls every column nullable without KeyInfo, and with it only
+    /// a primary key's columns not nullable.</summary>
     internal static IReadOnlyList<Execution.ResultColumn> Describe(IReadOnlyList<Execution.OutputColumn> columns)
     {
         var described = new List<Execution.ResultColumn>(columns.Count);
@@ -432,7 +434,8 @@ public static class SchemaRowsets
             if (column.Source is not (var owner, var c))
             {
                 described.Add(new Execution.ResultColumn(
-                    column.Name, clrType, AllowNull: clrType != typeof(bool), IsExpression: true, IsReadOnly: true,
+                    column.Name, clrType, AllowNull: JetStoreType.ClrTypeHoldsNull(column.ClrType) || column.Padded,
+                    IsExpression: true, IsReadOnly: true,
                     Size: (int?)ComputedTextLength(column.ClrType, column.Origin),
                     // A Decimal's own precision (verified vs ACE: DECIMAL(10,2) * 2 reports 12, see NumberTypeOf).
                     Precision: column.Precision ?? ComputedPrecision(column.ClrType, column.Currency), Scale: column.Scale,
@@ -443,10 +446,10 @@ public static class SchemaRowsets
 
             described.Add(new Execution.ResultColumn(
                 column.Name, clrType, owner.Name, c.Name,
-                AllowNull: Nullable(c),
+                AllowNull: JetStoreType.IsNullable(c) || column.Padded,
                 IsExpression: false,
                 IsAutoIncrement: c.IsAutoNumber,
-                IsKey: owner.Indexes.Any(ix => ix.IsPrimaryKey && Covers(ix, c)),
+                IsKey: PrimaryKey(owner) is { } pk && Covers(pk, c),
                 IsUnique: owner.Indexes.Any(ix => ix.IsUnique && ix.Columns.Count == 1 && Covers(ix, c)),
                 IsLong: IsLong(c),
                 // A calculated column cannot be written, and neither can a value a query computed from one.
@@ -462,13 +465,16 @@ public static class SchemaRowsets
 
         static bool Covers(IndexDef index, ColumnDef column) =>
             index.Columns.Any(c => ReferenceEquals(c.Column, column));
+
+        // A table has one primary key at most: ACE refuses a second, as SchemaEditor does.
+        static IndexDef? PrimaryKey(TableDefinition table) => table.Indexes.FirstOrDefault(ix => ix.IsPrimaryKey);
     }
 
     /// <summary>The provider's name for a column's type, as the DataTypes collection spells it — which for text
     /// and binary means naming the fixed-length forms apart from the variable ones, since the two are different
     /// types there (Char/VarChar, Binary/VarBinary) even though ACE's own flags collapse binary into one.
     /// </summary>
-    private static string ProviderTypeName(ColumnDef c) => EffectiveType(c) switch
+    private static string ProviderTypeName(ColumnDef c) => c.ReportedType switch
     {
         JetDataType.Text => c.IsFixedLength ? "Char" : "VarChar",
         JetDataType.Binary => c.IsFixedLength ? "Binary" : "VarBinary",
@@ -525,11 +531,11 @@ public static class SchemaRowsets
             .ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase);
     }
 
-    /// <summary>The stored SELECT queries that are views, with their SQL: a query declaring parameters is a procedure,
-    /// and one that does not reconstruct has no SQL to report.</summary>
+    /// <summary>The stored queries that are views (<see cref="StoredQuery.IsView"/>), with their SQL: one that does not
+    /// reconstruct has no SQL to report.</summary>
     private static IEnumerable<(string Name, string Sql)> Views(JetCatalog catalog) =>
         catalog.Queries
-            .Where(q => q.Value is { IsAction: false, Sql: not null, Parameters.Count: 0 })
+            .Where(q => q.Value is { IsView: true, Sql: not null })
             .Select(q => (q.Key, q.Value.Sql!));
 
     /// <summary>Orders rows by the name in <paramref name="column"/>, then by <paramref name="thenBy"/>, as ACE does: in
@@ -552,7 +558,7 @@ public static class SchemaRowsets
 
     /// <summary>The OLE DB type code ACE reports for a column. A memo and a text column share one code, as do an
     /// OLE and a binary column; what separates them is the long-value flag in <see cref="ColumnFlags"/>.</summary>
-    private static int DataTypeCode(ColumnDef c) => DataTypeCodeOf(EffectiveType(c));
+    private static int DataTypeCode(ColumnDef c) => DataTypeCodeOf(c.ReportedType);
 
     /// <inheritdoc cref="DataTypeCode"/>
     private static int DataTypeCodeOf(JetDataType type) => type switch
@@ -601,12 +607,40 @@ public static class SchemaRowsets
             // Describing: the plan is built for its shape alone, so reporting a view's columns reads no rows —
             // it would otherwise sort and buffer the whole of any view with an ORDER BY — and a view with
             // declared parameters describes without values nobody supplied.
-            return new Execution.QueryExecutor(database, describing: true).DescribeQuery(plan);
+            return Execution.QueryExecutor.HandedOut(new Execution.QueryExecutor(database, describing: true).DescribeQuery(plan));
         }
         catch (Exception)
         {
             return [];
         }
+    }
+
+    /// <summary>A view's columns, each with its name in the view: the table column it reads where it reads one
+    /// straight through, and otherwise a column of the Jet type whose OLE DB code ACE reports for it, text with no
+    /// length being long text. A view LibRed cannot plan has none (<see cref="ViewColumns"/>).</summary>
+    public static IReadOnlyList<(string Name, ColumnDef Column, bool Nullable)> ViewColumnDefinitions(JetDatabase database, string view) =>
+        [.. ViewColumns(database, view).Select(c => (c.Name, c.Source?.Column ?? ColumnOf(c), ViewColumnNullable(c)))];
+
+    /// <summary>Whether a view's column can be Null: as its type allows, a table column's Required property aside
+    /// (see <see cref="JetStoreType.TypeHoldsNull"/>) — and a Yes/No column from the side an outer join pads, which
+    /// LibRed returns as Null where ACE reads False and reports it not nullable (src/LibRed/README.md).</summary>
+    private static bool ViewColumnNullable(Execution.OutputColumn column) =>
+        (column.Source?.Column is { } c ? JetStoreType.TypeHoldsNull(c) : JetStoreType.ClrTypeHoldsNull(column.ClrType))
+        || column.Padded && column.ClrType == typeof(bool);
+
+    /// <summary>A view column no table column stands behind, as the Jet type whose OLE DB code ACE reports for it.</summary>
+    private static ColumnDef ColumnOf(Execution.OutputColumn column)
+    {
+        int code = ComputedDataTypeCode(column.ClrType, column.Currency);
+        long? length = ComputedTextLength(column.ClrType, column.Origin);
+        return new ColumnDef
+        {
+            Name = column.Name,
+            Type = length == 0 ? JetDataType.Memo : Enum.GetValues<JetDataType>().First(t => DataTypeCodeOf(t) == code),
+            Length = (int)(length ?? 0) * 2,
+            Precision = (byte)(column.Precision ?? ComputedPrecision(column.ClrType, column.Currency) ?? 0),
+            Scale = (byte)(column.Scale ?? 0),
+        };
     }
 
     /// <summary>A view's column is writable, where a stored one's writability is unknown — except an
@@ -616,13 +650,9 @@ public static class SchemaRowsets
         FlagsEveryColumn
         | (c.IsAutoNumber || origin != Execution.ColumnOrigin.Expression ? FlagWriteUnknown : FlagWrite)
         | (IsFixedLength(c) ? FlagIsFixedLength : 0)
-        | (ViewNullable(c) ? FlagIsNullable : 0)
+        // A view carries the type's own nullability but not the table's Required property.
+        | (JetStoreType.TypeHoldsNull(c) ? FlagIsNullable : 0)
         | (IsLong(c) ? FlagIsLong : 0);
-
-    /// <summary>Whether a view reports the column as nullable. A view carries the type's own nullability but
-    /// not the table's Required property, so a required text column reads as nullable through a view while an
-    /// AutoNumber or Yes/No column — which the type itself forbids nulls in — still does not.</summary>
-    private static bool ViewNullable(ColumnDef c) => !c.IsAutoNumber && c.Type != JetDataType.Boolean;
 
     /// <summary>A computed view column's flags. What a column is computed from changes them: a value read out
     /// of one row is not writable at all and, when it is text, is reported as a long one of no declared length;
@@ -703,14 +733,14 @@ public static class SchemaRowsets
     private static long ColumnFlags(ColumnDef c) =>
         FlagsEveryColumn | (c.IsCalculated ? 0 : FlagWriteUnknown)
         | (IsFixedLength(c) ? FlagIsFixedLength : 0)
-        | (Nullable(c) ? FlagIsNullable : 0)
+        | (JetStoreType.IsNullable(c) ? FlagIsNullable : 0)
         | (IsLong(c) ? FlagIsLong : 0);
 
     /// <summary>Whether ACE calls the column fixed-length: a scalar type always is, whatever its descriptor
     /// says (Access's own system tables carry Long columns the descriptor marks variable, and ACE still
     /// reports them fixed); text and binary follow their descriptor, so a designer-made fixed-width text
     /// column is fixed while one declared through SQL is not; and memo/OLE never are.</summary>
-    private static bool IsFixedLength(ColumnDef c) => EffectiveType(c) switch
+    private static bool IsFixedLength(ColumnDef c) => c.ReportedType switch
     {
         JetDataType.Memo or JetDataType.Ole or JetDataType.Complex => false,
         // A text column is fixed when its descriptor says so — CHAR(n) and NCHAR(n) are, TEXT(n)/VARCHAR(n)
@@ -726,25 +756,11 @@ public static class SchemaRowsets
     };
 
     private static bool IsLong(ColumnDef c) =>
-        EffectiveType(c) is JetDataType.Memo or JetDataType.Ole or JetDataType.Complex;
-
-    /// <summary>The type a column reports as. A calculated column reports what its expression yields, which
-    /// need not be the type its descriptor declares for storage — Access keeps a Yes/No expression in a
-    /// two-byte integer, and reports it as Yes/No.</summary>
-    private static JetDataType EffectiveType(ColumnDef c) =>
-        c.IsCalculated && c.CalculatedResultType is { } result ? result : c.Type;
-
-    /// <summary>Whether a stored column reports as nullable. A complex column's values live outside the row, so
-    /// the AutoNumber flag its descriptor carries (for the complex id) says nothing about nulls; a calculated
-    /// one is as nullable as the type it yields.</summary>
-    private static bool Nullable(ColumnDef c) =>
-        c.IsCalculated ? EffectiveType(c) != JetDataType.Boolean
-        : c.Type == JetDataType.Complex ? c.IsNullable
-        : JetStoreType.IsNullable(c);
+        c.ReportedType is JetDataType.Memo or JetDataType.Ole or JetDataType.Complex;
 
     /// <summary>CHARACTER_MAXIMUM_LENGTH: the declared length in characters for text and bytes for binary, zero
     /// for the unbounded memo/OLE types, and — as ACE reports it — two for a Yes/No column.</summary>
-    private static long? CharacterMaxLength(ColumnDef c) => EffectiveType(c) switch
+    private static long? CharacterMaxLength(ColumnDef c) => c.ReportedType switch
     {
         JetDataType.Text or JetDataType.Binary or JetDataType.BigBinary => JetStoreType.MaxLength(c),
         JetDataType.Memo or JetDataType.Ole or JetDataType.Complex => 0L,
@@ -753,7 +769,7 @@ public static class SchemaRowsets
     };
 
     /// <summary>CHARACTER_OCTET_LENGTH: the storage width of the same, so twice the character count for text.</summary>
-    private static long? CharacterOctetLength(ColumnDef c) => EffectiveType(c) switch
+    private static long? CharacterOctetLength(ColumnDef c) => c.ReportedType switch
     {
         JetDataType.Text => JetStoreType.MaxLength(c) * 2L,
         JetDataType.Binary or JetDataType.BigBinary => JetStoreType.MaxLength(c),
@@ -762,7 +778,7 @@ public static class SchemaRowsets
     };
 
     private static int? NumericPrecision(ColumnDef c) =>
-        EffectiveType(c) == JetDataType.FixedPoint ? c.Precision : NumericPrecisionOf(EffectiveType(c));
+        c.ReportedType == JetDataType.FixedPoint ? c.Precision : NumericPrecisionOf(c.ReportedType);
 
     /// <inheritdoc cref="NumericPrecision"/>
     private static int? NumericPrecisionOf(JetDataType type) => type switch
@@ -780,9 +796,9 @@ public static class SchemaRowsets
         _ => null,
     };
 
-    private static short? NumericScale(ColumnDef c) => EffectiveType(c) == JetDataType.FixedPoint ? c.Scale : null;
+    private static short? NumericScale(ColumnDef c) => c.ReportedType == JetDataType.FixedPoint ? c.Scale : null;
 
-    private static long? DateTimePrecision(ColumnDef c) => EffectiveType(c) == JetDataType.DateTime ? 0L : null;
+    private static long? DateTimePrecision(ColumnDef c) => c.ReportedType == JetDataType.DateTime ? 0L : null;
 
     /// <summary>NULLS: whether the index refuses null keys, ignores them, or takes them as keys like any other.</summary>
     private static int Nulls(IndexDef ix) => ix.Required ? 1 : ix.IgnoreNulls ? 2 : 0;

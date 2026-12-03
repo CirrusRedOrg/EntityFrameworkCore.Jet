@@ -105,6 +105,29 @@ public class JetTypeCodecBoundaryTests
         Assert.Equal(expected, JetTypeCodec.Decode(Column(JetDataType.DateTimeExtended), encoded));
     }
 
+    // The bytes ACE's UPDATE writes, precision 0: the time field counts whole seconds (verified vs ACE: an UPDATE to
+    // #2021-01-01 03:04:05# stores this, and ACE's Hour, Minute and Second read it as 3, 4 and 5).
+    [Fact]
+    public void DateTimeExtended_decodes_a_precision_zero_value_in_whole_seconds()
+    {
+        byte[] encoded = [.. Encoding.ASCII.GetBytes("0000000000000737790:0000000000000011045:0"), 0x00];
+
+        Assert.Equal(new DateTime(2021, 1, 1, 3, 4, 5),
+            JetTypeCodec.Decode(Column(JetDataType.DateTimeExtended), encoded));
+    }
+
+    // The bytes ACE's OLE DB provider stores through an ADO Recordset's AddNew: its DBTIMESTAMP struct, zero-padded
+    // (verified vs ACE: 2021-12-31 23:59:59 stores these). ACE evaluates nothing over it; LibRed reads the date it holds.
+    [Fact]
+    public void DateTimeExtended_decodes_the_ole_db_timestamp_form()
+    {
+        byte[] encoded = new byte[42];
+        Convert.FromHexString("E5070C001F0017003B003B0000000000").CopyTo(encoded, 0);
+
+        Assert.Equal(new DateTime(2021, 12, 31, 23, 59, 59),
+            JetTypeCodec.Decode(Column(JetDataType.DateTimeExtended), encoded));
+    }
+
     [Fact]
     public void Compressed_and_uncompressed_empty_text_are_distinct_encodings_of_the_same_value()
     {

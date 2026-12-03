@@ -294,13 +294,16 @@ Any page set in the released-pages map is likewise **never allocated**, and at c
 the free map and the map is left empty. Before that merge, the close sizes the map to cover every page released.
 An inline record that already covers them stays as it is. Otherwise, in order of preference:
 
-- **Lengthen it.** Keeping its start page, the record grows, never shrinks, to the shortest that covers the
-  highest page released: 5 header bytes plus `roundUp(⌈(highest + 1 − start) / 8⌉, 4)` bitmap bytes — page 569
-  gives a 77-byte record, page 728 a 97-byte one. The record grows only while its holder keeps **4 bytes free**,
-  the same limit as the free map's growth below.
-- **Move its window.** When that is too long, the start page becomes the lowest page released rounded down to a
-  multiple of 8, and the record is sized the same way from there — pages 32,819–33,825 released into a 69-byte
-  record starting at page 0 give start page 32,816 and a 133-byte record.
+- **Lengthen it** — only when its window already reaches the lowest page released. Keeping its start page, the
+  record grows, never shrinks, to the shortest that covers the highest page released: 5 header bytes plus
+  `roundUp(⌈(highest + 1 − start) / 8⌉, 4)` bitmap bytes — pages below 512 released with pages up to 1,969 give
+  a 253-byte record from page 0. The record grows only while its holder
+  keeps **4 bytes free**, the same limit as the free map's growth below.
+- **Move its window.** When every page released lies past the window, or lengthening is too long, the start page
+  becomes the lowest page released rounded down to a multiple of 8, and the record is sized the same way from
+  there, never shrinking — pages 664–669 released into a 69-byte record starting at page 0 give start page 664 and
+  the same 69 bytes, though lengthening would have taken only 89; pages 32,819–33,825 give start page 32,816 and a
+  133-byte record.
 - **Convert it to reference form.** When even the moved window is too long:
   1. the inline record grows at its old start just far enough to cover the highest released page it can reach
      — at most 4,005 bytes beside a 69-byte free map, covering 32,000 pages — and the released pages it covers
@@ -367,6 +370,15 @@ statement is rolled back, its writes go but the session's reservation stays, cle
 refilled: the pages the undone writes took from it go to the free map, and the next request takes the
 reservation's next page. Those pages are left free below it, as zero pages once the file has grown past them. The
 undone writes are never on disk — inside a transaction ACE writes only the reservation's bits to the free map.
+A refused row has stored its long values by then: ACE checks a Required column, a `ValidationRule` and an index that
+disallows Null once the row's long values are on their pages, on `INSERT` and `UPDATE` alike, so a refused row's
+chained value takes its pages from the reservation and a later statement of the session goes past them, as after a
+refused CHECK (measured). **A failed statement's single-page long values are the exception:** the pages they took from
+the reservation go back into it, so the session's next request — a single-page value, a chained one's first page —
+takes them again. That holds for every single-page value the statement wrote, the rows of an `INSERT … SELECT` it
+finished before the refused one included, and for a statement failing inside a user transaction; a chained value's
+pages, written in the same row or not, and the pages of a `ROLLBACK` (single-page values included) stay taken
+(measured).
 This is allocation policy, not an on-disk requirement; see `docs/design/page-allocation.md`.
 
 > LibRed allocates **through** this map (the `PageChannel`'s single `PageAllocator`, which also owns file growth), found as ACE finds it — through page 0's `0x18`
@@ -403,19 +415,25 @@ This is allocation policy, not an on-disk requirement; see `docs/design/page-all
 > file of 1,761 pages carries a 229-byte record, covering 1,792 — and a page freed above the original 512-page
 > window is marked in it like any other. A page the map has no bit for is therefore a malformed map, not an
 > ordinary state, and cannot be recorded as free: nothing else remembers it, so a writer that drops it there
-> loses it for good.
+> loses it for good. LibRed refuses to free such a page into an inline map (`InvalidDataException`); in a
+> reference-form map, a page in a range that has no bitmap page is left unrecorded.
 >
 > **Release at close.** The frees ACE holds go through `Release`, which keeps the page in a list on the handle
 > — staged with the open transaction, kept on commit, dropped on rollback or on a rollback to a savepoint
 > taken before it. Closing a writable `JetDatabase` returns those pages and any already set in the
 > released-pages map to the free map, clears the released map and first sizes it as above, all in one
 > transaction. A close that released nothing and wrote nothing writes
-> nothing. Only an `UPDATE`'s replaced long value goes through `Free` at once — after the new value is written,
-> so, as in ACE, the `UPDATE` that frees those pages does not reuse them (the whole file then matches ACE's).
+> nothing. The two kinds ACE frees sooner (above) go through `Free`: a chained long value's pages, at once
+> — an `UPDATE`'s after the new value is written, so, as in ACE, the `UPDATE` that frees those pages does not
+> reuse them (the whole file then matches ACE's) — and a rewritten definition's old continuation pages, when
+> the statement's transaction commits. So do the pages of a calculated Memo's old result when an `UPDATE`
+> recomputes it, a packed page it empties included: the whole file matches ACE's.
 >
 > **Where LibRed differs from ACE.** Held pages live in the handle, not in the released-pages map — which is
 > ACE's own behaviour (above), the difference being only that each LibRed handle releases its own at its own
-> close, while other handles stay open.
+> close, while other handles stay open. And a page a recomputed calculated Memo's result emptied is not taken
+> by a later `INSERT`'s long values in the same session in ACE, which extends the file instead; LibRed takes
+> it. With a plain Memo written the same values the two agree.
 >
 > **Global-map growth.** The inline growth rule in §9 applies, but ACE leaves **4 bytes free in the
 > holder page** before promoting the global map to reference form. With a 69-byte companion row,
@@ -497,5 +515,6 @@ and how close a LibRed drop lands to an ACE one are in [page-08](page-08-release
 
 Deleting the last live row on a table's data page, or the last value that shared a packed long-value page,
 releases the page and stamps it **`0x09`**, clearing it from the owning maps here — the table's for a data
-page, the column's for a long-value one. A table's **first** data page is the exception and is never
-released. That mechanism, and the page it leaves behind, are in [page-09](page-09-released-data.md).
+page, the column's for a long-value one. An emptied data page that is the lowest its table's free-pages map
+marks is the exception and is kept. That mechanism, and the page it leaves behind, are in
+[page-09](page-09-released-data.md).

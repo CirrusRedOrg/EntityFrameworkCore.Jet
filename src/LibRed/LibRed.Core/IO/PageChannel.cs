@@ -258,12 +258,10 @@ public sealed class PageChannel : IDisposable
             stream.Seek(0, SeekOrigin.Begin);
             stream.ReadExactly(page0);
             int databaseKey = DatabaseDefinitionPage.ReadDatabaseKey(page0, format);
-            // A nonzero database key means the pages are encrypted. ACE (.accdb) uses Office Agile encryption
-            // (with a password); the pre-ACE Jet 3/4 formats (.mdb and the .mdw workgroup file) use the legacy
-            // RC4 scheme keyed by the database key alone (no password).
-            // ACE (.accdb) may use Agile (XML descriptor) or the older Office "Standard"/CryptoAPI scheme (binary
-            // descriptor) — detect by descriptor, trying Agile first then Standard. The pre-ACE Jet 3/4 formats
-            // (.mdb and the .mdw workgroup file) use the legacy RC4 scheme keyed by the database key alone.
+            // A nonzero database key means the pages are encrypted. ACE (.accdb) may use Agile (XML descriptor) or
+            // the older Office "Standard"/CryptoAPI scheme (binary descriptor), each with a password — detect by
+            // descriptor, trying Agile first then Standard. The pre-ACE Jet 4 format (.mdb and the .mdw workgroup
+            // file) uses the legacy RC4 scheme keyed by the database key alone (no password).
             IPageCodec? codec = format.IsAccdb
                 ? (IPageCodec?)AgileEncryption.TryCreate(page0, databaseKey, password, format)
                     ?? OfficeStandardEncryption.TryCreate(page0, databaseKey, password, format)
@@ -273,6 +271,20 @@ public sealed class PageChannel : IDisposable
             // is unsupported — fail clearly rather than decoding ciphertext as plaintext (which corrupts downstream).
             if (databaseKey != 0 && codec is null)
                 throw new NotSupportedException("The database is encrypted with an unsupported scheme.");
+
+            // An .mdb's database password guards the open alone — its pages stay plaintext — so it is checked here,
+            // where the .accdb codecs check theirs. As ACE: the supplied password must equal the stored one exactly
+            // (case and spaces count), none or an empty one is refused like a wrong one, and a file with no password
+            // opens whatever password is given.
+            if (!format.IsAccdb)
+            {
+                string stored = System.Text.Encoding.Unicode
+                    .GetString(DatabaseDefinitionPage.ReadPassword(page0, format)).TrimEnd('\0');
+                if (stored.Length != 0 && !string.Equals(stored, password, StringComparison.Ordinal))
+                    throw string.IsNullOrEmpty(password)
+                        ? new InvalidOperationException("Not a valid password.")
+                        : new UnauthorizedAccessException("Not a valid password.");
+            }
 
             return new PageChannel(stream, format, readOnly, path, codec, locks) { IsExclusive = exclusive };
         }
@@ -615,7 +627,7 @@ public sealed class PageChannel : IDisposable
         _schemaDirty = false;
         _active = null;
         ResyncFormatVersion();   // a discarded format raise must not stay raised in memory
-        if (allocation is not null) Allocator.RollBackTo(allocation);
+        if (allocation is not null) Allocator.RollBackTo(allocation, failed);
         RestoreKeptCounters(failed);
         _keptCounters.Clear();
     }
@@ -790,7 +802,7 @@ public sealed class PageChannel : IDisposable
         Storage.PageAllocator.AllocationState? allocation = _active.AllocationAt(savepoint);
         var (before, pageCount) = _active.TakeForRollbackTo(savepoint);
         RestoreOverlay(before, pageCount);
-        if (allocation is not null) Allocator.RollBackTo(allocation);
+        if (allocation is not null) Allocator.RollBackTo(allocation, failed);
         RestoreKeptCounters(failed);
         _releasing.RemoveRange(releaseCount, _releasing.Count - releaseCount);
         // The writes that needed them are undone, so the conditions are no longer anything to hold the commit to —

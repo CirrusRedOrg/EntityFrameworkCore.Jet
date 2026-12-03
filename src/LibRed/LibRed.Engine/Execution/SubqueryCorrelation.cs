@@ -41,6 +41,11 @@ internal readonly record struct CorrelationSplit(
 /// </summary>
 internal static class SubqueryCorrelation
 {
+    /// <summary>Whether ACE looks the outer row up in a positive EXISTS's <paramref name="body"/>: not where the body
+    /// groups (verified vs ACE: <c>EXISTS (SELECT S.Y FROM S WHERE S.Y = T.V GROUP BY S.Y)</c> and <c>… HAVING S.Y =
+    /// T.V</c> find only what T.V equals as a number, where the ungrouped body finds T.V 1 and 2 by truth).</summary>
+    internal static bool IsLookup(SqlStatement body) => body is not SelectStatement { GroupBy.Count: > 0 };
+
     /// <summary>
     ///     Splits <paramref name="subquery" />'s WHERE, or returns null when decorrelating would not be sound.
     ///     <paramref name="outerColumns" /> supplies the outer side's types, since a hash is only consistent with
@@ -50,7 +55,8 @@ internal static class SubqueryCorrelation
         SelectStatement subquery,
         IReadOnlyList<OutputColumn> outerColumns,
         HashSet<string> outerAliases,
-        JetDatabase database)
+        JetDatabase database,
+        bool lookup = false)
     {
         if (subquery is not { From: not null })
         {
@@ -60,21 +66,26 @@ internal static class SubqueryCorrelation
         PlanNode plan;
         try
         {
-            plan = QueryPlanner.PlanSelect(subquery);
+            plan = QueryPlanner.PlanSelect(subquery, database);
         }
         catch (Exception)
         {
             return null; // Unplannable here is not our problem to report; let the normal path raise it.
         }
 
-        HashSet<string> innerAliases = QueryPlanner.SubtreeAliases(plan);
+        IEqualityComparer<string> names = database.Catalog.Names;
+        HashSet<string> innerAliases = QueryPlanner.SubtreeAliases(plan, names);
 
         var innerKeys = new List<Expression>();
         var outerKeys = new List<Expression>();
         var nullSafe = new List<bool>();
         var keyTypes = new List<Type?>();
+        var keys = new List<Expression>();
+        var asWritten = new List<Expression>();
         var residual = new List<Expression>();
         var residualHaving = new List<Expression>();
+        // The keys hashed by their truth (SameKind), which the lookup read for each outer row must take so too.
+        var truthKeys = new List<Expression>();
 
         // HAVING is searched for correlations too, but only for conjuncts whose subquery side is a GROUPING KEY.
         // Such a predicate is constant within a group, so it selects whole groups rather than filtering rows
@@ -93,25 +104,48 @@ internal static class SubqueryCorrelation
             (Expression Left, Expression Right)? operands = conjunct switch
             {
                 BinaryExpression { Operator: BinaryOperator.Equal } eq => (eq.Left, eq.Right),
-                _ => NullSafeEquality(conjunct),
+                _ => NullSafeEquality(conjunct, names),
             };
 
             if (operands is var (left, right)
                 && Orient(left, right, innerAliases, outerAliases) is var (inner, outer)
                 && inner is ColumnReference innerCol
-                && (!fromHaving || IsGroupingKey(inner, subquery.GroupBy))
-                && SameKind(innerCol, plan, database, outer, outerColumns, out Type? keyType))
+                && (!fromHaving || IsGroupingKey(inner, subquery.GroupBy, plan, database))
+                && SameKind(innerCol, plan, database, outer, outerColumns, lookup, out Type? keyType, out bool byTruth))
             {
                 innerKeys.Add(inner);
                 outerKeys.Add(outer);
                 nullSafe.Add(conjunct is not BinaryExpression { Operator: BinaryOperator.Equal });
                 keyTypes.Add(keyType);
+                // A Yes/No key beside a value a lookup takes by its truth is hashed as written where the body is not a
+                // lookup, which compares it by truth only where it reads an index for it: it is checked below.
+                (!lookup && byTruth ? asWritten : keys).Add(conjunct);
+                if (keyType == typeof(bool))
+                    truthKeys.Add(conjunct);
             }
             else
             {
                 (fromHaving ? residualHaving : residual).Add(conjunct);
             }
         }
+
+        // The body is read for each outer row until reading it once pays (DecorrelationGate), so the two readings must
+        // agree: where a Yes/No comparison left in the body is answered from one index beside the keys and from
+        // another without them, or a key hashed as written is compared by truth when the body is read for each outer
+        // row, or a key hashed by truth is not (beside another key on a column that leads an index ACE looks the row
+        // up by that index and compares the Yes/No column as a number — verified vs ACE: s.ID = t.ID AND s.Y = t.V
+        // with ID the primary key), the body stays read for each outer row.
+        if (IndexSelection.TruthDependsOn(keys, [.. residual, .. residualHaving, .. asWritten], truthKeys, plan, database, outerAliases))
+            return null;
+
+        // A body that aggregates is read once grouped by its keys, which refuses a Yes/No key an outer join leaves
+        // Null for an unmatched row (QueryExecutor); read for each outer row, the key's own condition drops that row
+        // before any grouping does, so the body stays read for each outer row.
+        if (QueryPlanner.IsGrouped(subquery)
+            && OuterJoined(plan)
+            && innerKeys.Any(key => key is ColumnReference column
+                && IndexSelection.ResolveColumn(column, plan, database) is { Column.Type: JetDataType.Boolean }))
+            return null;
 
         // Every outer reference must have been consumed as a key, or the body would still vary per outer row.
         //
@@ -139,14 +173,28 @@ internal static class SubqueryCorrelation
 
         static Expression? And(List<Expression> conjuncts)
             => conjuncts.Count == 0 ? null : conjuncts.Aggregate((a, b) => new BinaryExpression(BinaryOperator.And, a, b));
+
+        static bool OuterJoined(PlanNode node)
+            => node is JoinNode { Kind: not (JoinKind.Inner or JoinKind.Cross or JoinKind.CrossApply) }
+                    or HashJoinNode { Kind: not (JoinKind.Inner or JoinKind.Cross or JoinKind.CrossApply) }
+                || node.Children.Any(OuterJoined);
     }
 
     /// <summary>
     ///     Whether <paramref name="inner" /> is one of the GROUP BY key expressions — the condition for lifting a
-    ///     correlation out of HAVING.
+    ///     correlation out of HAVING. Two columns are the same key when they name the same column of the same
+    ///     source of <paramref name="from" />, written with or without its qualifier (verified vs ACE) — the one
+    ///     output column the executor's grouping check finds for each (QueryExecutor.RequireGrouped). A name more
+    ///     than one source has binds to none, and two names for one stored column are two columns (verified vs ACE:
+    ///     <c>HAVING d.B &gt; 1</c> where d's A and B both read ID is refused under GROUP BY d.A).
     /// </summary>
-    private static bool IsGroupingKey(Expression inner, IReadOnlyList<Expression> groupBy)
-        => groupBy.Any(k => SameOperand(k, inner));
+    internal static bool IsGroupingKey(Expression inner, IReadOnlyList<Expression> groupBy, PlanNode from, JetDatabase database)
+        => groupBy.Any(k => SameOperand(k, inner, database.Catalog.Names)
+            || (k is ColumnReference key && inner is ColumnReference column
+                && database.Catalog.Names.Equals(key.Column, column.Column)
+                && IndexSelection.ResolveColumn(key, from, database) is { } a
+                && IndexSelection.ResolveColumn(column, from, database) is { } b
+                && database.Catalog.Names.Equals(a.Alias, b.Alias)));
 
     /// <summary>
     ///     Recognises EF's null-safe equality — <c>a = b OR (a IS NULL AND b IS NULL)</c> — returning the two
@@ -163,7 +211,7 @@ internal static class SubqueryCorrelation
     ///         is true exactly when both are non-null and equal, or both are null.
     ///     </para>
     /// </remarks>
-    private static (Expression Left, Expression Right)? NullSafeEquality(Expression conjunct)
+    private static (Expression Left, Expression Right)? NullSafeEquality(Expression conjunct, IEqualityComparer<string> names)
     {
         if (conjunct is not BinaryExpression { Operator: BinaryOperator.Or } or)
         {
@@ -179,8 +227,8 @@ internal static class SubqueryCorrelation
                 continue;
             }
 
-            if ((IsNullTestOf(and.Left, eq.Left) && IsNullTestOf(and.Right, eq.Right))
-                || (IsNullTestOf(and.Left, eq.Right) && IsNullTestOf(and.Right, eq.Left)))
+            if ((IsNullTestOf(and.Left, eq.Left, names) && IsNullTestOf(and.Right, eq.Right, names))
+                || (IsNullTestOf(and.Left, eq.Right, names) && IsNullTestOf(and.Right, eq.Left, names)))
             {
                 return (eq.Left, eq.Right);
             }
@@ -190,20 +238,18 @@ internal static class SubqueryCorrelation
     }
 
     /// <summary>Whether <paramref name="test" /> is <c>operand IS NULL</c> for that same operand.</summary>
-    private static bool IsNullTestOf(Expression test, Expression operand)
-        => test is UnaryExpression { Operator: UnaryOperator.IsNull, Operand: { } tested } && SameOperand(tested, operand);
+    private static bool IsNullTestOf(Expression test, Expression operand, IEqualityComparer<string> names)
+        => test is UnaryExpression { Operator: UnaryOperator.IsNull, Operand: { } tested } && SameOperand(tested, operand, names);
 
     /// <summary>
-    ///     Whether two operands of the null-safe form are the same expression. Column references compare
-    ///     case-insensitively, since SQL identifiers are; anything else falls back to the AST's own structural
-    ///     equality (the expression records are value types by construction).
+    ///     Whether two operands of the null-safe form are the same expression. Column references compare by
+    ///     <paramref name="names" />, the database's <see cref="LibRed.Catalog.JetCatalog.Names" />; anything else falls
+    ///     back to the AST's own structural equality (the expression records are value types by construction).
     /// </summary>
-    private static bool SameOperand(Expression a, Expression b)
+    private static bool SameOperand(Expression a, Expression b, IEqualityComparer<string> names)
         => (a, b) switch
         {
-            (ColumnReference x, ColumnReference y) =>
-                string.Equals(x.Column, y.Column, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(x.Table, y.Table, StringComparison.OrdinalIgnoreCase),
+            (ColumnReference x, ColumnReference y) => names.Equals(x.Column, y.Column) && names.Equals(x.Table, y.Table),
             _ => a.Equals(b),
         };
 
@@ -222,7 +268,10 @@ internal static class SubqueryCorrelation
     ///     <c>'5' ≠ '5.0'</c>), so a cross-kind correlation must stay a per-row comparison.
     ///     <paramref name="keyType" /> is the type both sides are hashed as where a Single meets another number, as
     ///     the per-row comparison compares them (measured against ACE): as Singles, but as Doubles where the
-    ///     subquery's column is an indexed Double, which the comparison seeks.
+    ///     subquery's column is an indexed Double, which the comparison seeks. <paramref name="lookup" /> says the
+    ///     subquery asks only whether a matching row exists — EXISTS, IN — which ACE answers by looking the outer
+    ///     value up in the subquery's column, in that column's type. <paramref name="byTruth" /> says such a lookup
+    ///     compares the two by the outer value's truth, whether or not this is one.
     /// </summary>
     internal static bool SameKind(
         ColumnReference innerCol,
@@ -230,9 +279,12 @@ internal static class SubqueryCorrelation
         JetDatabase database,
         Expression outer,
         IReadOnlyList<OutputColumn> outerColumns,
-        out Type? keyType)
+        bool lookup,
+        out Type? keyType,
+        out bool byTruth)
     {
         keyType = null;
+        byTruth = false;
         if (IndexSelection.ResolveColumn(innerCol, innerPlan, database) is not { } inner
             || IndexSelection.Classify(inner.Column.Type) is not { } innerKind)
         {
@@ -246,11 +298,27 @@ internal static class SubqueryCorrelation
             return false;
         }
 
-        Type? clr = outerColumns
-            .Where(c => string.Equals(c.Name, outerCol.Column, StringComparison.OrdinalIgnoreCase)
-                && (outerCol.Table is null || string.Equals(c.Qualifier, outerCol.Table, StringComparison.OrdinalIgnoreCase)))
-            .Select(c => c.ClrType)
-            .FirstOrDefault();
+        // An outer name more than one outer column has is the evaluator's ambiguity to report, row by row.
+        if (OutputColumn.Find(outerColumns, outerCol, database.Catalog.Names) is not { } outerColumn)
+        {
+            return false;
+        }
+        Type? clr = outerColumn.ClrType;
+
+        // A Yes/No column beside a column that computes its value (OutputColumn.Projected) compares it as the expression
+        // written there is, which the body read for each outer row answers (IndexSelection.SoughtAsIndexed).
+        if (inner.Column.Type == JetDataType.Boolean && outerColumn.Projected is { } projected && ExpressionEvaluator.IsComputed(projected))
+            return false;
+
+        // A number or date looked up in a Yes/No column is compared by its truth, so both sides are hashed as
+        // Booleans (verified vs ACE: EXISTS (… WHERE s.Y = t.V) holds for a t.V of 1 or 2 where s.Y is True). A
+        // Decimal is compared as the number it is; a Currency is not a Decimal here.
+        byTruth = inner.Column.Type == JetDataType.Boolean && ExpressionEvaluator.ComparedByTruth(clr, outerColumn.Currency);
+        if (lookup && byTruth)
+        {
+            keyType = typeof(bool);
+            return true;
+        }
 
         if (clr is null || KindOf(clr) != innerKind)
         {
@@ -269,7 +337,7 @@ internal static class SubqueryCorrelation
 
     private static IndexSelection.TypeKind? KindOf(Type t)
     {
-        Type u = Nullable.GetUnderlyingType(t) ?? t;
+        Type u = LibRed.Storage.Types.VbaByte.AsOperand(Nullable.GetUnderlyingType(t) ?? t);
         if (u == typeof(string)) return IndexSelection.TypeKind.Text;
         if (u == typeof(byte[])) return IndexSelection.TypeKind.Binary;
         if (u == typeof(DateTime)) return IndexSelection.TypeKind.Temporal;

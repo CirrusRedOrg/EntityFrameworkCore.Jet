@@ -305,7 +305,8 @@ The bytes on disk are correct, but **ACE's own OLE DB provider cannot read this 
 
 A text value that begins with the 2-byte marker `FF FE` is **compressed**: the following bytes
 are one per character (ASCII range), not UTF-16. Otherwise the value is UTF-16LE. Applies to
-both `Text` and resolved `Memo`.
+both `Text` and resolved `Memo`. Each two bytes are a character: half a surrogate pair, such as a default cut inside
+one leaves (`'ab😀'` on a `TEXT(3)`), is stored and read as it is (verified).
 
 > **A leading U+FEFF is indistinguishable from the marker, and the format does not resolve it.** U+FEFF in
 > UTF-16LE *is* `FF FE`, so a value whose first character is one cannot be told from a compressed value by its
@@ -461,8 +462,10 @@ Points verified against ACE that aren't obvious from that page:
   (`{00000001-0002-0003-0004-000000000005}` stores `01 00 00 00 02 00 03 00 00 04 00 00 00 00 00 05`) — on
   `INSERT`, `INSERT … SELECT`, `UPDATE` and `ALTER COLUMN` alike, text wider than the column being refused (verified).
 - **A Long or a Byte stored into a GUID column is the GUID's first four bytes** (verified: 1 stores
-  `{00000001-0000-0000-0000-000000000000}`, -1 `{FFFFFFFF-0000-…}`). **Text that is not a GUID depends on the
-  engine** — on `INSERT`, `UPDATE`, `INSERT … SELECT`, `ALTER COLUMN` and a DEFAULT alike (verified): the Microsoft 365
+  `{00000001-0000-0000-0000-000000000000}`, -1 `{FFFFFFFF-0000-…}`). **Text is a GUID only as `8-4-4-4-12` hex digits,
+  bare or in braces, in either case; other text of 36 or 38 characters is refused as a type mismatch** (verified on the
+  Microsoft 365 runtime, a DEFAULT's declaration included). LibRed also takes the quoted `'{guid {…}}'` as the GUID in
+  it. **Text of any other length depends on the engine** — on `INSERT`, `UPDATE`, `INSERT … SELECT`, `ALTER COLUMN` and a DEFAULT alike (verified): the Microsoft 365
   runtime stores the zero GUID; ACE 2010 and the ACE 2016 redistributable store sixteen bytes of uninitialised memory —
   address-shaped (`54 78 5A 0B 59 CF FF 79 00 00 00 00 00 00 23 1A` from an x86 process), different on every write,
   and stored in the row itself, so every later read returns them. LibRed stores the zero GUID. **A Decimal, a Large

@@ -36,6 +36,13 @@ public class RowByteParityAccessTests(ITestOutputHelper output) : TempDatabaseTe
             "INSERT INTO W (A, M) VALUES (1, 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx')" },
         { "CREATE TABLE W (A LONG, M LONGTEXT)",
             "INSERT INTO W (A, M) VALUES (1, '中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中')" },
+        // Half a surrogate pair, in each kind of text and as binary, and a default cut inside a pair.
+        { "CREATE TABLE W (A LONG, T TEXT(20))", "INSERT INTO W (A, T) VALUES (1, 'a' & ChrW(-10179) & 'b')" },
+        { "CREATE TABLE W (A LONG, T TEXT(20) WITH COMPRESSION)", "INSERT INTO W (A, T) VALUES (1, 'aaaa' & ChrW(-10179) & 'b')" },
+        { "CREATE TABLE W (A LONG, T CHAR(5))", "INSERT INTO W (A, T) VALUES (1, 'a' & ChrW(-8704))" },
+        { "CREATE TABLE W (A LONG, M LONGTEXT)", "INSERT INTO W (A, M) VALUES (1, 'aaaaaa' & ChrW(-8704))" },
+        { "CREATE TABLE W (A LONG, B VARBINARY(20), O LONGBINARY)", "INSERT INTO W (A, B, O) VALUES (1, 'a' & ChrW(-10179), ChrW(-8704))" },
+        { "CREATE TABLE W (A LONG, T TEXT(3) DEFAULT 'ab😀')", "INSERT INTO W (A) VALUES (1)" },
         // A BigBinary value stays inline at any size, where VARBINARY stops at 510.
         { "CREATE TABLE W (A LONG, B BIGBINARY)", "INSERT INTO W (A, B) VALUES (1, 0x0102030405)" },
         { "CREATE TABLE W (A LONG, B BIGBINARY)", $"INSERT INTO W (A, B) VALUES (1, 0x{string.Concat(Enumerable.Repeat("0A1B2C", 1000))})" },

@@ -299,7 +299,7 @@ public static class SchemaRowsets
             case "ReferentialConstraints":
                 // ACE repeats the relationship's own name as the unique constraint it references, rather than
                 // naming the parent's key, and reports every Jet relationship as MATCH FULL — a row with some
-                // key columns null and others not is rejected rather than ignored.
+                // key columns null and others not is held to the relationship rather than ignored.
                 foreach (ForeignKey fk in catalog.Relationships)
                     rows.Add([null, null, fk.Name, null, null, fk.Name, "FULL",
                         RefAction(fk.CascadeUpdate, fk.UpdateSetNull), RefAction(fk.CascadeDelete, fk.DeleteSetNull), null]);

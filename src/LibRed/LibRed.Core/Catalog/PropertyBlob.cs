@@ -356,12 +356,12 @@ public static class PropertyBlob
     }
 
     /// <summary>Extracts each column's <c>DefaultValue</c> (column name → value text), its owners matched as
-    /// <see cref="RowWriteOwners"/> matches them, the later of two for one column winning (verified vs ACE for two
+    /// <see cref="JetTextComparer.SpacedNames"/> matches them, the later of two for one column winning (verified vs ACE for two
     /// blocks differing in case). An entry without the DDL flag is not a default: ACE ignores it (verified).</summary>
     public static IReadOnlyDictionary<string, string> ReadColumnDefaults(
         IReadOnlyList<Property> properties, IEqualityComparer<string> names)
     {
-        var result = new Dictionary<string, string>(new RowWriteOwners(names));
+        var result = new Dictionary<string, string>(new JetTextComparer.SpacedNames(names));
         foreach (Property p in properties)
             if (p.BlockType == ColumnBlock && p.Name == DefaultValueProperty && (p.Flags & DdlFlag) != 0)
                 result[p.Owner] = p.Value;
@@ -372,31 +372,18 @@ public static class PropertyBlob
     /// <c>Required</c> set (NOT NULL — Access omits the property for a nullable column), or <c>AllowZeroLength</c>
     /// cleared (DAO writes it on every text field it creates, 0 unless asked; a column SQL DDL creates carries none and
     /// takes a zero-length string — measured). An entry without the DDL flag is not enforced: ACE ignores it (verified
-    /// for <c>Required</c>). Owners are matched as <see cref="RowWriteOwners"/> matches them, and a column is in the
+    /// for <c>Required</c>). Owners are matched as <see cref="JetTextComparer.SpacedNames"/> matches them, and a column is in the
     /// set when any block naming it says so (verified vs ACE: a block's Required applies beside another block's
     /// DefaultValue).</summary>
     public static IReadOnlySet<string> ReadColumnsWith(
         IReadOnlyList<Property> properties, string name, bool value, IEqualityComparer<string> names)
     {
-        var result = new HashSet<string>(new RowWriteOwners(names));
+        var result = new HashSet<string>(new JetTextComparer.SpacedNames(names));
         string text = value ? "1" : "0";
         foreach (Property p in properties)
             if (p.BlockType == ColumnBlock && p.Name == name && p.Value == text && (p.Flags & DdlFlag) != 0)
                 result.Add(p.Owner);
         return result;
-    }
-
-    /// <summary>An owner and a column's name as a row write matches them, finding the column's <c>DefaultValue</c>,
-    /// <c>Required</c> and <c>AllowZeroLength</c>: equal in the database's collation (<paramref name="names"/>), and
-    /// ending in as many spaces, which the collation does not weigh (verified vs ACE: case, width, kana type and
-    /// <c>ß</c> for <c>ss</c> fold; a long s, a soft hyphen and a space more or fewer at the end do not).</summary>
-    private sealed class RowWriteOwners(IEqualityComparer<string> names) : IEqualityComparer<string>
-    {
-        public bool Equals(string? x, string? y) =>
-            x is null || y is null ? x is null && y is null
-                : JetTextComparer.TrailingSpaces(x) == JetTextComparer.TrailingSpaces(y) && names.Equals(x, y);
-
-        public int GetHashCode(string text) => names.GetHashCode(text);
     }
 
     /// <summary>Extracts the <c>ValidationRule</c>/<c>ValidationText</c> designer properties for the given
@@ -630,7 +617,7 @@ public static class PropertyBlob
     /// <c>01</c> and <c>FF</c>). A value no reading fits comes back as its bytes.</summary>
     private static object? Decode(JetDataType type, ReadOnlySpan<byte> raw)
     {
-        if (IsText(type)) return Encoding.Unicode.GetString(raw);
+        if (IsText(type)) return JetTypeCodec.DecodeUtf16(raw);
         switch (type)
         {
             case JetDataType.Boolean:
@@ -682,7 +669,7 @@ public static class PropertyBlob
     private static byte[] Encode(JetDataType type, string value)
     {
         var invariant = System.Globalization.CultureInfo.InvariantCulture;
-        if (IsText(type)) return Encoding.Unicode.GetBytes(value);
+        if (IsText(type)) return JetTypeCodec.EncodeUtf16(value);
         return type switch
         {
             JetDataType.Boolean => [(byte)(value is "1" or "-1" or "true" or "True" ? 1 : 0)],
@@ -703,7 +690,7 @@ public static class PropertyBlob
     private static byte[] Encode(JetDataType type, object value)
     {
         var invariant = System.Globalization.CultureInfo.InvariantCulture;
-        if (IsText(type)) return Encoding.Unicode.GetBytes(Convert.ToString(value, invariant) ?? "");
+        if (IsText(type)) return JetTypeCodec.EncodeUtf16(Convert.ToString(value, invariant) ?? "");
         byte[] b;
         switch (type)
         {

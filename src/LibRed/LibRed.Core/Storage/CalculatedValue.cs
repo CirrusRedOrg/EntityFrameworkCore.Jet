@@ -42,9 +42,11 @@ internal static class CalculatedValue
 
     /// <summary>Evaluates a calculated column's expression against one row and coerces the result to the
     /// type its payload is stored in. <paramref name="databaseCollation"/> is the database's collation, which its text
-    /// compares in and an InStr that names no comparison compares under; without it such an expression is refused.</summary>
-    public static object? Evaluate(ColumnDef column, IReadOnlyList<ColumnDef> columns, object?[] values,
-        Collation? databaseCollation)
+    /// compares in and an InStr that names no comparison compares under; without it such an expression is refused.
+    /// <paramref name="calculated"/> gives another calculated column's result as the row stores it, whose empty text the
+    /// expression reads as Null (verified vs ACE, for Text and Memo).</summary>
+    public static object? Evaluate(ColumnDef column, TableDefinition table, object?[] values,
+        Collation? databaseCollation, Func<ColumnDef, object?> calculated)
     {
         if (column.CalculatedExpression is not { Length: > 0 } text)
             throw new Calculated.CalculatedExpressionException(
@@ -65,13 +67,20 @@ internal static class CalculatedValue
         try
         {
             Calculated.CalcNode expression = Calculated.CalculatedExpression.ParseCached(text);
+            // A table renamed by ACE leaves the old name here, and ACE then caches an error (verified).
+            if (Calculated.CalculatedExpression.References(expression).FirstOrDefault(c => c.Table is { } t && t != table.Name) is { } other)
+                throw new Calculated.CalculatedExpressionException(
+                    $"Calculated column '{column.Name}' refers to another table: [{other.Table}].");
             JetDataType type = StoredType(column, 0);
             object? Value(string name)
             {
-                int index = Lookup(column, columns, name).Index;
-                return index < values.Length ? values[index] : null;
+                ColumnDef read = Definition(name);
+                if (read.IsCalculated) return calculated(read) is not "" and var result ? result : null;
+                return read.Index < values.Length ? values[read.Index] : null;
             }
-            ColumnDef Definition(string name) => Lookup(column, columns, name);
+            ColumnDef Definition(string name) => Lookup(table, name)
+                ?? throw new Calculated.CalculatedExpressionException(
+                    $"Calculated column '{column.Name}' refers to '{name}', which this table does not have.");
 
             if (type == JetDataType.DateTimeExtended
                 && Calculated.CalculatedEvaluator.IsExtendedDateTimeError(expression, Value, databaseCollation, Definition))
@@ -90,33 +99,29 @@ internal static class CalculatedValue
         }
     }
 
-    /// <summary>The <see cref="ColumnDef.Index"/> of every column the expression reads. An UPDATE recomputes
-    /// only when one of these is in its changed set — ACE leaves the cached value alone otherwise, and
-    /// recomputing anyway would write bytes it never would (§3.4a).</summary>
-    public static IReadOnlySet<int> ReferencedIndexes(ColumnDef column, IReadOnlyList<ColumnDef> columns)
+    /// <summary>The <see cref="ColumnDef.Index"/> of every column the expression reads, itself or through a calculated
+    /// column it reads (verified vs ACE). An UPDATE recomputes only when one of these is in its changed set — ACE leaves
+    /// the cached value alone otherwise, and recomputing anyway would write bytes it never would (§3.4a).</summary>
+    public static IReadOnlySet<int> ReferencedIndexes(ColumnDef column, TableDefinition table)
     {
         var indexes = new HashSet<int>();
-        if (column.CalculatedExpression is not { Length: > 0 } text) return indexes;
-
-        foreach (string name in Calculated.CalculatedExpression.ReferencedColumns(
-                     Calculated.CalculatedExpression.ParseCached(text)))
-            foreach (ColumnDef candidate in columns)
-                if (string.Equals(candidate.Name, name, StringComparison.OrdinalIgnoreCase))
-                    indexes.Add(candidate.Index);
+        Add(column);
         return indexes;
+
+        void Add(ColumnDef reader)
+        {
+            if (reader.CalculatedExpression is not { Length: > 0 } text) return;
+            foreach (string name in Calculated.CalculatedExpression.ReferencedColumns(
+                         Calculated.CalculatedExpression.ParseCached(text)))
+                if (Lookup(table, name) is { } read && indexes.Add(read.Index)) Add(read);
+        }
     }
 
-    /// <summary>The column of <paramref name="columns"/> the expression of <paramref name="column"/> names
-    /// <paramref name="name"/>.</summary>
-    private static ColumnDef Lookup(ColumnDef column, IReadOnlyList<ColumnDef> columns, string name)
-    {
-        foreach (ColumnDef candidate in columns)
-            if (string.Equals(candidate.Name, name, StringComparison.OrdinalIgnoreCase))
-                return candidate;
-
-        throw new Calculated.CalculatedExpressionException(
-            $"Calculated column '{column.Name}' refers to '{name}', which this table does not have.");
-    }
+    /// <summary>The column of <paramref name="table"/> an expression names <paramref name="name"/>, or null: a space more or
+    /// fewer at the end names another (<see cref="JetTextComparer.SpacedNames"/>).</summary>
+    private static ColumnDef? Lookup(TableDefinition table, string name) =>
+        table.FindColumn(name) is { } column && new JetTextComparer.SpacedNames(table.Names).Equals(column.Name, name)
+            ? column : null;
 
     /// <summary>Builds the envelope for <paramref name="value"/> — the inverse of
     /// <see cref="Decode"/>. A Null result is a zero-length payload, not an absent one: the column's
@@ -165,7 +170,7 @@ internal static class CalculatedValue
                     // compresses is cut too. A longer payload is a row ACE's OLE DB reader refuses.
                     int fits = (column.Length - MinimumSize) / 2;
                     if (!column.HasLongValueMap && text.Length > fits) text = text[..fits];
-                    byte[] utf16 = System.Text.Encoding.Unicode.GetBytes(text);
+                    byte[] utf16 = Types.JetTypeCodec.EncodeUtf16(text);
                     if (column.HasLongValueMap) return utf16;        // a calculated Memo: never compressed
                     return Types.JetTypeCodec.TryCompressText(column, text, requireCapableFlag: false) ?? utf16;
                 }

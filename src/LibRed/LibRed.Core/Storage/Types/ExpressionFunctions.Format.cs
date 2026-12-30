@@ -390,14 +390,16 @@ internal abstract partial class ExpressionFunctions<TExpression>
 
     /// <summary>
     /// A number format of up to four sections: positive, negative, zero and Null. A negative value with no negative
-    /// section uses the first with a minus sign. A value that the section rounds to zero is a zero, and a zero uses the
-    /// third section, or the first when there is none or it is empty. An empty first section writes nothing.
+    /// section uses the first with a minus sign. A value that the section rounds to zero (see
+    /// <see cref="NumberSection.LeftOfZero"/>) and a zero use the third section, or the first when there is none or it is
+    /// empty. An empty first section writes nothing.
     /// </summary>
     private static string FormatNumberSections(object? value, IReadOnlyList<string> sections)
     {
         string Section(int i) => i < sections.Count ? sections[i] : "";
+        NumberSection Read(int i) => new(Section(i), i > 0 && Read(i - 1).PlaceholderSeen);
         if (value is null)
-            return sections.Count > 3 ? new NumberSection(sections[3]).Write(default) : "";
+            return sections.Count > 3 ? Read(3).Write(default) : "";
         if (value is string { Length: 0 })
             return "";
         if (FormatNumberOperand(value) is not { } number)
@@ -407,15 +409,15 @@ internal abstract partial class ExpressionFunctions<TExpression>
         if (!digits.IsZero)
         {
             bool negativeSection = digits.Negative && Section(1).Length > 0;
-            var section = new NumberSection(negativeSection ? Section(1) : Section(0));
+            NumberSection section = Read(negativeSection ? 1 : 0);
             if (section.Text.Length == 0)
                 return "";
             FormatDigits magnitude = digits with { Negative = false };
-            if (!section.RoundsToZero(magnitude))
+            if (section.LeftOfZero(magnitude) is not { } left)
                 return (digits.Negative && !negativeSection ? "-" : "") + section.Write(magnitude);
+            digits = left;
         }
-        string zero = Section(2).Length > 0 ? Section(2) : Section(0);
-        return new NumberSection(zero).Write(default);
+        return Read(Section(2).Length > 0 ? 2 : 0).Write(digits);
     }
 
     /// <summary>
@@ -511,9 +513,11 @@ internal abstract partial class ExpressionFunctions<TExpression>
     /// One section of a number format. <c>0</c> is a digit or a zero and <c>#</c> a digit or nothing; the leftmost
     /// integer placeholder takes any further digits. The first <c>.</c> is the decimal point. A comma after an integer
     /// placeholder groups thousands when another integer placeholder follows it, and otherwise divides by 1000; a
-    /// comma before any placeholder is written, one after the point is dropped. Each <c>%</c> multiplies by 100.
+    /// comma before any placeholder is written, one after the point is dropped. A <c>%</c> multiplies by 100 once a
+    /// placeholder or a point has been read, in this section or one before it, and is only written until then.
     /// <c>E+ E- e+ e-</c> after a placeholder give scientific notation with as many integer digits as there are integer
-    /// placeholders; an <c>E</c> without a sign is dropped. <c>[…]</c> is dropped, and <c>*</c> drops itself and the
+    /// placeholders; the exponent's own digits are the placeholders directly after it, and any past another character are
+    /// decimals written there, always (verified vs ACE). An <c>E</c> without a sign is dropped. <c>[…]</c> is dropped, and <c>*</c> drops itself and the
     /// next character. <c>:</c> and <c>/</c> are the regional separators; anything else is written as it is.
     /// </summary>
     private sealed class NumberSection
@@ -527,7 +531,6 @@ internal abstract partial class ExpressionFunctions<TExpression>
             FractionZero,
             FractionHash,
             Exponent,
-            ExponentDigit,
         }
 
         private readonly List<(Kind Kind, string Text)> items = [];
@@ -541,16 +544,21 @@ internal abstract partial class ExpressionFunctions<TExpression>
 
         public string Text { get; }
 
-        public NumberSection(string text)
+        /// <summary>Whether a digit placeholder or a point has been read by the end of this section.</summary>
+        public bool PlaceholderSeen { get; }
+
+        public NumberSection(string text, bool placeholderSeen)
         {
             Text = text;
+            PlaceholderSeen = placeholderSeen;
             NumberFormatInfo format = CultureInfo.CurrentCulture.NumberFormat;
             DateTimeFormatInfo dates = CultureInfo.CurrentCulture.DateTimeFormat;
-            bool fraction = false, exponent = false;
+            bool fraction = false, exponent = false, exponentDigits = false;
             int percent = 0, trailingCommas = 0, firstZero = -1;
             for (int i = 0; i < text.Length; i++)
             {
                 char c = text[i];
+                if (c is not ('0' or '#')) exponentDigits = false;
                 switch (c)
                 {
                     case '"':
@@ -570,14 +578,14 @@ internal abstract partial class ExpressionFunctions<TExpression>
                         i++;
                         break;
                     case '0' or '#':
-                        if (exponent)
+                        PlaceholderSeen = true;
+                        if (exponentDigits)
                         {
-                            items.Add((Kind.ExponentDigit, ""));
                             if (c == '0') exponentZeros++;
                         }
-                        else if (fraction)
+                        else if (fraction || exponent)
                         {
-                            items.Add((c == '0' ? Kind.FractionZero : Kind.FractionHash, ""));
+                            items.Add((c == '0' || exponent ? Kind.FractionZero : Kind.FractionHash, ""));
                             fractionPlaceholders++;
                         }
                         else
@@ -589,9 +597,9 @@ internal abstract partial class ExpressionFunctions<TExpression>
                             trailingCommas = 0;
                         }
                         break;
-                    case '.' when !fraction && !exponent:
+                    case '.' when !fraction:
                         items.Add((Kind.Point, format.NumberDecimalSeparator));
-                        fraction = true;
+                        fraction = PlaceholderSeen = true;
                         break;
                     case ',':
                         if (!fraction && !exponent && wholePlaceholders == 0)
@@ -600,14 +608,14 @@ internal abstract partial class ExpressionFunctions<TExpression>
                             trailingCommas++;
                         break;
                     case '%':
-                        percent++;
+                        if (PlaceholderSeen) percent++;
                         Literal("%");
                         break;
                     case 'E' or 'e':
                         if (i + 1 < text.Length && text[i + 1] is '+' or '-' && !exponent && wholePlaceholders + fractionPlaceholders > 0)
                         {
                             items.Add((Kind.Exponent, $"{c}{text[i + 1]}"));
-                            exponent = true;
+                            exponent = exponentDigits = true;
                             scientific = true;
                             i++;
                         }
@@ -634,9 +642,15 @@ internal abstract partial class ExpressionFunctions<TExpression>
 
         private bool HasDigits => wholePlaceholders + fractionPlaceholders > 0;
 
-        /// <summary>Whether the section writes the value as zero.</summary>
-        public bool RoundsToZero(FormatDigits value) =>
-            HasDigits && !scientific && value.Scale(scale).Round(fractionPlaceholders).IsZero;
+        /// <summary>What the zero section writes for a value this section rounds to zero, or null for one it does not: a
+        /// zero, or one where its first significant digit is 5 or more, in units of its last digit (verified vs ACE:
+        /// <c>Format(0.05, '0;0;0.00')</c> is <c>0.01</c>, and <c>Format(0.049, '0;0;0E+00')</c> <c>0E-03</c>).</summary>
+        public FormatDigits? LeftOfZero(FormatDigits value)
+        {
+            if (!HasDigits || scientific || !value.Scale(scale).Round(fractionPlaceholders).IsZero) return null;
+            int unit = Math.Min(value.Point - value.Digits.Length, 0);
+            return value.Digits[0] < '5' ? new(false, "", unit) : new(false, "1", unit + 1);
+        }
 
         public string Write(FormatDigits value)
         {
@@ -646,7 +660,7 @@ internal abstract partial class ExpressionFunctions<TExpression>
             if (scientific)
             {
                 int wholeCount = Math.Max(wholePlaceholders, 1);
-                int exponent = 0;
+                int exponent = value.Point; // a zero's, which LeftOfZero may have left it
                 FormatDigits mantissa = value;
                 if (!value.IsZero)
                 {
@@ -678,7 +692,6 @@ internal abstract partial class ExpressionFunctions<TExpression>
 
             var output = new StringBuilder();
             int wholeSlot = 0, fractionSlot = 0;
-            bool exponentWritten = false;
             foreach (var (kind, text) in items)
             {
                 switch (kind)
@@ -710,17 +723,10 @@ internal abstract partial class ExpressionFunctions<TExpression>
                         fractionSlot++;
                         break;
                     case Kind.Exponent:
-                        output.Append(text[0]);
-                        break;
-                    case Kind.ExponentDigit:
-                        if (!exponentWritten)
-                            output.Append(exponentText);
-                        exponentWritten = true;
+                        output.Append(text[0]).Append(exponentText);
                         break;
                 }
             }
-            if (scientific && !exponentWritten)
-                output.Append(exponentText);
             return output.ToString();
         }
     }

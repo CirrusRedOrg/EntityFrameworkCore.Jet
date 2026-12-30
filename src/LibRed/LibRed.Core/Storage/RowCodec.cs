@@ -32,12 +32,8 @@ namespace LibRed.Storage;
 public sealed class RowCodec(IReadOnlyList<ColumnDef> columns, JetFormatBase format,
     int? variableColumnCount = null,
     Func<ColumnDef, byte[], byte[]>? spillCalculated = null, int? columnIdHighWater = null,
-    LongValueStore? longValues = null, bool[]? decode = null, Collation? databaseCollation = null)
+    LongValueStore? longValues = null, bool[]? decode = null)
 {
-    // The database's collation, which a calculated column's text compares in, and its InStr under when it names
-    // none. Null for a standalone encode, which has no database and so must refuse such an expression.
-    private readonly Collation? _databaseCollation = databaseCollation;
-
     private readonly IReadOnlyList<ColumnDef> _columns = columns;
 
     // The row's field sizes, the long-value descriptor sizes and the inline limit all come from here.
@@ -72,9 +68,8 @@ public sealed class RowCodec(IReadOnlyList<ColumnDef> columns, JetFormatBase for
     /// the cached value exactly as it was: ACE recomputes only when a referenced column is written, so
     /// recomputing unconditionally would write bytes ACE would not have (§3.4a). Null on INSERT, where every
     /// calculated column is computed fresh.</param>
-    /// <param name="logicalValues">The row as its columns hold it, for the calculated columns to read, when
-    /// <paramref name="values"/> already carries long values as their on-disk descriptors. A memo's text is
-    /// what an expression reads, not the descriptor that points at it. Null when the two are the same.</param>
+    /// <param name="calculated">The results of the row's calculated columns that are computed. Null for a standalone
+    /// encode, which has no table to compute one over and refuses it.</param>
     /// <param name="prior">The row being rewritten, for an UPDATE; default for an INSERT. Its fixed bytes, its
     /// variable chunks and its dead ids' bits are kept wherever this row does not write its own.</param>
     /// <param name="slackOf">The zero bytes to leave between the variable data and its offset table (spec §5), from
@@ -86,7 +81,7 @@ public sealed class RowCodec(IReadOnlyList<ColumnDef> columns, JetFormatBase for
     /// <param name="written">The columns the statement writes, which alone are held to their declared width (see
     /// <see cref="AssembleRow"/>); null for all.</param>
     internal byte[] Encode(object?[] values, IReadOnlyDictionary<int, byte[]>? preservedCalculated,
-        object?[]? logicalValues = null, Layout prior = default, Func<IReadOnlyList<byte[]>, int>? slackOf = null,
+        CalculatedResults? calculated = null, Layout prior = default, Func<IReadOnlyList<byte[]>, int>? slackOf = null,
         byte[]? buffer = null, IReadOnlyCollection<int>? written = null)
     {
         if (values.Length != _columns.Count)
@@ -112,7 +107,7 @@ public sealed class RowCodec(IReadOnlyList<ColumnDef> columns, JetFormatBase for
             if (column.IsFixedLength) continue;
             if (column.IsCalculated)
             {
-                varChunks[column.VariableIndex] = EncodeCalculated(column, logicalValues ?? values, preservedCalculated);
+                varChunks[column.VariableIndex] = EncodeCalculated(column, calculated, preservedCalculated);
                 continue;
             }
             object? v = values[column.Index];
@@ -160,13 +155,14 @@ public sealed class RowCodec(IReadOnlyList<ColumnDef> columns, JetFormatBase for
 
     /// <summary>The slot for a calculated column: the envelope holding the result, wrapped in a long-value
     /// descriptor when the column owns a long-value map (which is how ACE stores a calculated Memo).</summary>
-    private byte[] EncodeCalculated(ColumnDef column, object?[] values,
+    private byte[] EncodeCalculated(ColumnDef column, CalculatedResults? calculated,
         IReadOnlyDictionary<int, byte[]>? preservedCalculated)
     {
         if (preservedCalculated is not null && preservedCalculated.TryGetValue(column.Index, out byte[]? kept))
             return kept;
 
-        byte[] envelope = CalculatedValue.Encode(column, CalculatedValue.Evaluate(column, _columns, values, _databaseCollation), _format);
+        byte[] envelope = (calculated ?? throw new Calculated.CalculatedExpressionException(
+            $"Calculated column '{column.Name}' cannot be computed for a row encoded outside its table.")).Envelope(column);
         if (!column.HasLongValueMap) return envelope;
 
         // A memo-backed result inlines while it fits and spills to an LVAL page once it does not — the same

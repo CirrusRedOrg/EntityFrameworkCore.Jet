@@ -737,7 +737,7 @@ internal abstract partial class ExpressionFunctions<TExpression>
             1 => TextFold.Fold(ansi.GetString(ansi.GetBytes(s)), TextFold.Letters.None, out _),
             2 => TextFold.Lower(ansi.GetString(ansi.GetBytes(s))),
             3 => ProperCase(ansi.GetString(ansi.GetBytes(s))),
-            64 => ansi.GetString(Encoding.Unicode.GetBytes(s)),
+            64 => ansi.GetString(JetTypeCodec.EncodeUtf16(s)),
             _ => FromBytes(ansi.GetBytes(s)),
         };
     }
@@ -891,7 +891,7 @@ internal abstract partial class ExpressionFunctions<TExpression>
     /// <summary>The UTF-16LE **byte** representation a byte function operates on: a string's encoded bytes, or a
     /// binary value's bytes laid out as UTF-16 (<see cref="VbaText.Utf16Layout"/>).</summary>
     private static byte[] ToBytes(object v) =>
-        v is byte[] bytes ? VbaText.Utf16Layout(bytes) : Encoding.Unicode.GetBytes(ConcatText(v));
+        v is byte[] bytes ? VbaText.Utf16Layout(bytes) : JetTypeCodec.EncodeUtf16(ConcatText(v));
 
     /// <summary>
     /// SQL Server's <c>DATALENGTH</c>, a LibRed extension (Access has none): the bytes a value takes as Access stores
@@ -916,14 +916,8 @@ internal abstract partial class ExpressionFunctions<TExpression>
     };
 
     /// <summary>Successive byte pairs as UTF-16 code units (low byte first), dropping a trailing odd byte — matching
-    /// ACE (MidB(x, 1, 3) yields one character from three bytes). A lone surrogate is kept as it is.</summary>
-    private static string FromBytes(byte[] bytes)
-    {
-        var chars = new char[bytes.Length / 2];
-        for (int i = 0; i < chars.Length; i++)
-            chars[i] = (char)(bytes[2 * i] | (bytes[2 * i + 1] << 8));
-        return new string(chars);
-    }
+    /// ACE (MidB(x, 1, 3) yields one character from three bytes).</summary>
+    private static string FromBytes(byte[] bytes) => JetTypeCodec.DecodeUtf16(bytes.AsSpan(0, bytes.Length & ~1));
 
     // --- Colour functions ---
 

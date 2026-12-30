@@ -309,6 +309,11 @@ physical (data-block) index, prefer a real index's name over a foreign-key relat
 > Any other pairing is refused — *"Relationship must be on the same number of fields with the same data types."*
 > — as is a column count that differs between the two sides.
 >
+> **A Null in the key is a value like any other** (verified vs ACE): a child row Null in some of the columns needs a
+> parent Null in the same ones, one Null in all of them needs no parent, and deleting a parent with a Null in its key,
+> or changing that key, applies the relationship's rule to the children holding it. A row of a table that is its own
+> parent, given an all-Null foreign key by the same `UPDATE`, is not its own child.
+>
 > **`REFERENCES table` with no column list references the parent's primary key** (verified vs ACE): the child
 > columns pair with the key's columns in order, whatever either side's columns are named, and
 > `MSysRelationships` records those key columns. The parent must have a primary key — a unique index does not

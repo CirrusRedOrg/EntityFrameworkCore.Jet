@@ -268,7 +268,13 @@ A refused literal is ACE's *"Syntax error in date in query expression"*, in LibR
 `Format` `FormatCurrency` `FormatNumber` `FormatPercent` `FormatDateTime` `Partition`
 
 `Format` maps VBA custom and named formats onto .NET; it is culture-driven, so the date and currency named formats
-are locale-dependent by design. `Partition` gives a `"lower:upper"` range-bucket label.
+are locale-dependent by design. A `%` multiplies by 100 only after a digit placeholder or a point, an earlier
+section's included: `Format(5, '%0')` is `%5`, `'0%'` `500%`, and `Format(-0.05, '%0;%0')` `%5` (verified vs ACE).
+A number its section rounds to zero is written by the zero section as one unit of its last digit where its first
+significant digit is 5 or more, and as zero otherwise: `Format(0.05, '0;0;0.00')` is `0.01` (verified vs ACE). An
+exponent's digits end at the first character that is no placeholder, and placeholders after that are further digits of
+the number: `Format(1234.5, '0E+0x0')` is `1E+3x2` (verified vs ACE).
+`Partition` gives a `"lower:upper"` range-bucket label.
 
 ### Logical and selection
 

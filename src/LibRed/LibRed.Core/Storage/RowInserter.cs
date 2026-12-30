@@ -87,14 +87,15 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table, Co
 
         // Encode first, to know how much room the record needs.
         var encoder = new RowCodec(_table.Columns, format,
-            _table.VariableColumnCount, SpillCalculated, _table.ColumnIdHighWater, databaseCollation: _databaseCollation);
+            _table.VariableColumnCount, SpillCalculated, _table.ColumnIdHighWater);
+        CalculatedResults? results = calculated ? new CalculatedResults(_table, values, _databaseCollation, format) : null;
         // A calculated result too long to inline goes to a page as it is encoded, so the encodes that only measure
         // the record — the first, and one after each long value moved for room — stand a descriptor in for it.
         RowCodec measure = calculated
             ? new RowCodec(_table.Columns, format, _table.VariableColumnCount,
-                (_, _) => new byte[format.LongValueDescriptorSize], _table.ColumnIdHighWater, databaseCollation: _databaseCollation)
+                (_, _) => new byte[format.LongValueDescriptorSize], _table.ColumnIdHighWater)
             : encoder;
-        byte[] Encode(RowCodec codec) => codec.Encode(storage, null, calculated ? values : null,
+        byte[] Encode(RowCodec codec) => codec.Encode(storage, null, results,
             slackOf: defaults is null || order is null ? null : InsertSlack(format, defaults, order), written: order);
         byte[] record = Encode(measure);
         while (record.Length > format.MaxRecordSize && SpillLongValue(storage)) record = Encode(measure);
@@ -219,7 +220,7 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table, Co
         foreach (ColumnDef column in _table.Columns)
         {
             if (!column.IsCalculated) continue;
-            if (CalculatedValue.ReferencedIndexes(column, _table.Columns).Overlaps(written)) continue;
+            if (CalculatedValue.ReferencedIndexes(column, _table).Overlaps(written)) continue;
             if (!oldCalculated.TryGetValue(column.Index, out byte[]? kept)) continue;
             (preservedCalculated ??= [])[column.Index] = kept;
         }
@@ -253,8 +254,14 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table, Co
         // Written over the old row, as ACE writes it: its fixed bytes, its dropped columns' chunks and their bits
         // stay wherever the new values do not land.
         var encoder = new RowCodec(_table.Columns, format,
-            _table.VariableColumnCount, SpillCalculated, _table.ColumnIdHighWater, databaseCollation: _databaseCollation);
-        byte[] record = encoder.Encode(storage, preservedCalculated, HasCalculatedColumns ? values : null, oldLayout,
+            _table.VariableColumnCount, SpillCalculated, _table.ColumnIdHighWater);
+        CalculatedResults? results = !HasCalculatedColumns ? null
+            : new CalculatedResults(_table, values, _databaseCollation, format, column =>
+                preservedCalculated?.ContainsKey(column.Index) != true ? null
+                    : () => new RowCodec(_table.Columns, format, _table.VariableColumnCount, columnIdHighWater: _table.ColumnIdHighWater,
+                        longValues: new LongValueStore(_channel), decode: [.. _table.Columns.Select(c => c.Index == column.Index)])
+                        .Decode(oldRow)[column.Index]);
+        byte[] record = encoder.Encode(storage, preservedCalculated, results, oldLayout,
             UpdateSlack(oldLayout, changedColumns), buffer, written);
 
         RewriteRowRaw(id, record);
@@ -1098,7 +1105,7 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table, Co
     {
         byte[]? payload = value switch
         {
-            string s => Encoding.Unicode.GetBytes(s), // memo: UTF-16LE
+            string s => JetTypeCodec.EncodeUtf16(s),  // memo: UTF-16LE
             byte[] b => b,                             // OLE: raw bytes
             _ => null,                                 // null, or an already-built LongValueStore.DescriptorValue
         };

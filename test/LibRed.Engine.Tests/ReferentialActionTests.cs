@@ -276,6 +276,36 @@ public class ReferentialActionTests
 
     // ON DELETE SET NULL changes the child's key, so the rows referencing THAT key follow their own rule: a
     // cascade takes them to null too, and NO ACTION refuses — neither leaves a row pointing at a key that is gone.
+    // A cascade onto a row the statement has yet to write leaves its other SETs as they were worked out: the same draws of
+    // Rnd as with no relationship, whether a SET beside them reads the cascaded key or not.
+    [Theory]
+    [InlineData("A = A + 10, V = Rnd()")]
+    [InlineData("A = A, V = Rnd()")]
+    [InlineData("A = A + 10, V = Rnd(), W = X")]
+    public void A_cascade_does_not_work_out_an_unrelated_SET_again(string set)
+    {
+        string[] Drawn(string relationship)
+        {
+            string path = Fresh();
+            try
+            {
+                using var db = JetDatabase.Open(path, readOnly: false);
+                var e = new QueryEngine(db);
+                e.ExecuteNonQuery($"CREATE TABLE S (Id long PRIMARY KEY, A long UNIQUE, X long, V double, W long{relationship})");
+                e.ExecuteNonQuery("INSERT INTO S VALUES (1, 1, NULL, 0, 0)");
+                e.ExecuteNonQuery("INSERT INTO S VALUES (2, 2, 1, 0, 0)");
+                e.ExecuteNonQuery("INSERT INTO S VALUES (3, 3, 2, 0, 0)");
+                e.ExecuteNonQuery($"UPDATE S SET {set}");
+                return [.. e.ExecuteQuery("SELECT V FROM S ORDER BY Id").Rows.Select(r => ((double)r[0]!).ToString("R", System.Globalization.CultureInfo.InvariantCulture))];
+            }
+            finally { TemporaryDatabase.Delete(path); }
+        }
+
+        string[] alone = Drawn("");
+        Assert.Equal(3, alone.Distinct().Count());
+        Assert.Equal(alone, Drawn(", CONSTRAINT fk FOREIGN KEY (X) REFERENCES S (A) ON UPDATE CASCADE"));
+    }
+
     [Fact]
     public void Set_null_onto_a_referenced_key_cascades_to_its_children()
     {

@@ -53,6 +53,7 @@ internal static class CalculatedEvaluator
                 ? Operators.ColumnNumberType(currency, scale, precision, clrType)
                 : new(NumberClass.Other)),
             CalcUnary { Operator: "-" } u => new Operators.NumberNode.Negation(u.Operand),
+            CalcUnary { Operator: "+" } u => new Operators.NumberNode.Same(u.Operand),
             CalcBinary { Operator: "*" or "/" } b => new Operators.NumberNode.Multiplied(b.Left, b.Right, b.Operator == "/"),
             CalcBinary { Operator: "+" or "-" } b => new Operators.NumberNode.Added(b.Left, b.Right, b.Operator == "+"),
             CalcBinary { Operator: "^" } => new Operators.NumberNode.Known(new(NumberClass.Double)),
@@ -78,7 +79,10 @@ internal static class CalculatedEvaluator
     private static object? Unary(CalcUnary node, Func<string, object?> value, Collation? databaseCollation,
         Func<string, ColumnDef?> definition)
     {
-        object? operand = VbaBoolean.Plain(Evaluate(node.Operand, value, databaseCollation, definition));
+        object? operand = Evaluate(node.Operand, value, databaseCollation, definition);
+        // The operand's value as it is, a VBA Boolean included, but computed rather than written (as a query's is).
+        if (node.Operator == "+") return operand;
+        operand = VbaBoolean.Plain(operand);
         if (operand is null) return null;
         return node.Operator switch
         {

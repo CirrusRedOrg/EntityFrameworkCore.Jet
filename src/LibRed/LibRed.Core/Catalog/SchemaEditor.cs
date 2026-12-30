@@ -602,7 +602,8 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
     }
 
     /// <summary>Whether every row of <paramref name="childTable"/> has its parent, on ACE's <b>MATCH FULL</b> terms
-    /// (verified vs ACE): a key that is entirely null needs no parent, and a partly null one can never match.</summary>
+    /// (verified vs ACE): a key that is entirely null needs no parent, and a partly null one a parent null in the same
+    /// columns.</summary>
     internal bool ExistingRowsHaveParents(
         string childTable, string parentTable, IReadOnlyList<(string Column, string ReferencedColumn)> columns)
     {
@@ -617,9 +618,7 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         var probe = new object?[parent.Columns.Count];
         foreach (object?[] row in new TableCursor(rows, rows.DecodeOnly(childColumns)) { StoredDateTimes = true })
         {
-            int nulls = childColumns.Count(c => row[c] is null);
-            if (nulls == childColumns.Length) continue;
-            if (nulls > 0) return false;
+            if (childColumns.All(c => row[c] is null)) continue;
             for (int i = 0; i < childColumns.Length; i++) probe[parentColumns[i]] = row[childColumns[i]];
             if (!parentKeys.KeyExists(key, probe)) return false;
         }
@@ -1044,8 +1043,8 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         fk = ResolvePrimaryKeyReference(fk, creatingTable: null);
         EnsureSameDataTypes(fk, ColumnOf(child), ColumnOf(_catalog.FindTable(fk.ReferencedTable)));
 
-        // ACE refuses a relationship the existing rows already break — an orphan, or a partly null composite key
-        // (verified; the ON DELETE action makes no difference).
+        // ACE refuses a relationship the existing rows already break — an orphan, a partly null composite key no
+        // parent holds included (verified; the ON DELETE action makes no difference).
         if (fk.IsEnforced && DesignTable(fk.ReferencedTable) is var parent
             && !ExistingRowsHaveParents(child.Name, parent.Name, fk.Columns))
             throw new InvalidOperationException(
@@ -1437,9 +1436,10 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
     }
 
     /// <summary>
-    /// Renames a table — <c>ALTER TABLE … RENAME TO</c>. Measured against ACE (see <c>RenameFanOutProbeTest</c>):
-    /// only two things move — the object's <c>MSysObjects.Name</c>, and the by-name table references in
-    /// <c>MSysRelationships</c>. Everything else is deliberately left alone, matching ACE exactly:
+    /// Renames a table — <c>ALTER TABLE … RENAME TO</c>. Measured against ACE (see <c>RenameFanOutProbeTest</c>), which
+    /// moves only two things — the object's <c>MSysObjects.Name</c>, and the by-name table references in
+    /// <c>MSysRelationships</c>. LibRed also repoints a calculated column's expression that names the table, which ACE leaves
+    /// unreadable (<see cref="RewriteCalculatedReferences"/>). Everything else is deliberately left alone, as ACE leaves it:
     /// <list type="bullet">
     /// <item>indexes (including the PK) keep their own names and need no fixup — they reference the table by id;</item>
     /// <item>the relationship keeps its own name and its enforcement;</item>
@@ -1474,6 +1474,7 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         // (measured through DAO's TableDef.Name), in the same row write.
         UpdateCatalogRows("MSysObjects", "Id", table.DefinitionPage, required: true, ("Name", newName), ("DateUpdate", DateTime.Now));
         RepointRelationships(columnOf: null, oldName, newName);
+        RewriteObjectProperties(table.DefinitionPage, blob => RewriteCalculatedReferences(blob, table.Name, newName, table: true));
         return true;
     }
 
@@ -1587,7 +1588,7 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
     /// the column had no properties.</summary>
     private void RenameColumnProperties(int tdefPage, string oldName, string newName) =>
         RewriteObjectProperties(tdefPage, blob =>
-            RewriteCalculatedReferences(PropertyBlob.RenameOwner(blob, oldName, newName), oldName, newName));
+            RewriteCalculatedReferences(PropertyBlob.RenameOwner(blob, oldName, newName), oldName, newName, table: false));
 
     /// <summary>The extended-property blob <c>MSysObjects.LvProp</c> holds for an object — every column's
     /// DefaultValue, Required, ValidationRule, Format, Description, AllowZeroLength and the rest, plus the
@@ -1717,7 +1718,7 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
             if (!candidate.IsCalculated || candidate.CalculatedExpression is null) continue;
             try
             {
-                if (CalculatedValue.ReferencedIndexes(candidate, table.Columns).Contains(column.Index))
+                if (CalculatedValue.ReferencedIndexes(candidate, table).Contains(column.Index))
                     dependents.Add(candidate.Name);
             }
             catch (Storage.Calculated.CalculatedExpressionException) { /* unparseable: reads nothing we can prove */ }
@@ -1729,8 +1730,10 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
     /// <see cref="PropertyBlob.RenameOwner"/> moves the renamed column's own properties; this is about the
     /// OTHER columns that mention it, which nothing else would fix. Measured: without it a rename leaves
     /// <c>[Qty]*2</c> pointing at a column that no longer exists, and ACE fails every read of the calculated
-    /// column — a table broken by an operation that named a different column entirely.</summary>
-    private static byte[] RewriteCalculatedReferences(byte[] blob, string oldName, string newName)
+    /// column — a table broken by an operation that named a different column entirely. With <paramref name="table"/> it is
+    /// the table that was renamed, and its name before a column's that is repointed: ACE leaves that too, and every read
+    /// of the column fails (verified).</summary>
+    private byte[] RewriteCalculatedReferences(byte[] blob, string oldName, string newName, bool table)
     {
         var properties = PropertyBlob.Read(blob).ToList();
         bool changed = false;
@@ -1738,7 +1741,7 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         {
             if (properties[i].Name != PropertyBlob.ExpressionProperty) continue;
             string rewritten = Storage.Calculated.CalculatedExpression.RenameColumnReference(
-                properties[i].Value, oldName, newName);
+                properties[i].Value, oldName, newName, _catalog.Names, table);
             if (rewritten == properties[i].Value) continue;
             // Drop RawValue so the new text is encoded rather than the original bytes replayed.
             properties[i] = properties[i] with { Value = rewritten, RawValue = null };

@@ -659,6 +659,236 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
         finally { TemporaryDatabase.Delete(path); }
     }
 
+    // Calculated columns that read other calculated columns, in one file each engine writes a copy of: Y reads X, W reads Y,
+    // and V, which comes first, reads X. The updates write a column only Y reads, then one X reads, then neither.
+    [Theory]
+    [InlineData(JetDataType.Int32, "[N]/3", "[X]*3+[B]")]
+    [InlineData(JetDataType.Byte, "[N]+0.6", "[X]*2+[B]")]
+    [InlineData(JetDataType.Currency, "[N]/3", "[X]/7+[B]")]
+    [InlineData(JetDataType.Single, "[N]/3", "[X]/3+[B]")]
+    [InlineData(JetDataType.FixedPoint, "[N]/3", "[X]*3+[B]")]
+    [InlineData(JetDataType.Double, "[N]/3", "[X]*3+[B]")]
+    [InlineData(JetDataType.DateTime, "#1/2/2020#+[N]", "[X]+[B]")]
+    [InlineData(JetDataType.Boolean, "[N]>4", "[X] & \"x\" & [B]")]
+    [InlineData(JetDataType.Boolean, "[N]>4", "[X]+[B]")]
+    [InlineData(JetDataType.Text, "String(300,[A] & \"z\")", "Len([X]) & \"/\" & [B]")]
+    [InlineData(JetDataType.Memo, "String(300,[A] & \"z\")", "Len([X]) & \"/\" & [B]")]
+    [InlineData(JetDataType.Text, "Left([A],2)", "IsNull([X]) & [B]")]      // an empty text is a Null to the reader
+    [InlineData(JetDataType.Memo, "Left([A],2)", "IsNull([X]) & [B]")]
+    [InlineData(JetDataType.Int32, "[N]+Len([A])", "IsNull([X]) & [B]")]
+    public void Reads_another_calculated_column_as_ace_does(JetDataType type, string x, string y)
+    {
+        string path = TemporaryDatabase.CreatePath("calc-chain-"), copy = "";
+        try
+        {
+            JetDatabase.Create(path);
+            using (var db = JetDatabase.Open(path, readOnly: false))
+                db.CreateTable("T", [
+                    new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
+                    new ColumnSpec("N", JetDataType.Int32, 4, IsFixedLength: true),
+                    new ColumnSpec("B", JetDataType.Int32, 4, IsFixedLength: true),
+                    new ColumnSpec("A", JetDataType.Text, 40, IsFixedLength: false),
+                    ColumnSpec.Calculated("V", JetDataType.Text, "IsNull([X]) & \"v\""),
+                    ColumnSpec.Calculated("X", type, x),
+                    ColumnSpec.Calculated("Y", JetDataType.Text, y),
+                    ColumnSpec.Calculated("W", JetDataType.Text, "[Y] & \"w\""),
+                ]);
+            copy = TemporaryDatabase.CopyPath(path, "calc-chain-libred-");
+
+            (int Id, int N, string? A)[] rows = [(1, 7, "q"), (2, 1, null), (3, 4, "")];
+            using (var connection = AceTestDatabase.Open(path))
+                foreach ((int id, int n, string? a) in rows)
+                    Execute(connection, $"INSERT INTO T (Id, N, B, A) VALUES ({id}, {n}, 1, {(a is null ? "NULL" : $"'{a}'")})");
+            using (var db = JetDatabase.Open(copy, readOnly: false))
+                foreach ((int id, int n, string? a) in rows)
+                    db.OpenTable("T").Insert([id, n, 1, a, null, null, null, null]);
+            Assert.Equal(Slots(path), Slots(copy));
+
+            foreach ((string column, int value) in new[] { ("B", 2), ("N", 5), ("Id", 9) })
+            {
+                using (var connection = AceTestDatabase.Open(path)) Execute(connection, $"UPDATE T SET {column} = {value}");
+                using (var db = JetDatabase.Open(copy, readOnly: false))
+                {
+                    Table t = db.OpenTable("T");
+                    int index = t.Definition.FindColumn(column)!.Index;
+                    foreach ((RowId id, object?[] values) in t.Rows().WithIds().ToList())
+                    {
+                        values[index] = value;
+                        t.Update(id, values, new HashSet<int> { index });
+                    }
+                }
+                Assert.Equal(Slots(path), Slots(copy));
+            }
+        }
+        finally
+        {
+            TemporaryDatabase.Delete(path);
+            if (copy != "") TemporaryDatabase.Delete(copy);
+        }
+
+        // Each row's calculated values; a Memo's by value, since its page is the writer's own.
+        static string[] Slots(string file)
+        {
+            System.Data.OleDb.OleDbConnection.ReleaseObjectPool();
+            using var db = JetDatabase.Open(file, readOnly: true);
+            Table t = db.OpenTable("T");
+            var reader = new RowInserter(t.Channel, t.Definition, databaseCollation: null);
+            return [.. t.Rows().WithIds().Select(r =>
+            {
+                Dictionary<int, byte[]> slots = RowCodec.CalculatedSlots(t.Definition, t.Channel.Format, reader.ReadRow(r.Id));
+                return string.Join(" ", t.Definition.Columns.Where(c => c.IsCalculated)
+                    .Select(c => c.Name + "=" + (c.HasLongValueMap ? r.Values[c.Index] : Convert.ToHexString(slots[c.Index]))));
+            })];
+        }
+    }
+
+    // A result cached before the update is what a column reading it reads, right or wrong: C1's is poked to 99, and an
+    // update of B recomputes only C2, from it.
+    [Fact]
+    public void Reads_the_cached_result_of_a_calculated_column_it_does_not_recompute()
+    {
+        string path = TemporaryDatabase.CreatePath("calc-stale-"), copy = "";
+        try
+        {
+            JetDatabase.Create(path);
+            using (var db = JetDatabase.Open(path, readOnly: false))
+            {
+                db.CreateTable("T", [
+                    new ColumnSpec("N", JetDataType.Int32, 4, IsFixedLength: true),
+                    new ColumnSpec("B", JetDataType.Int32, 4, IsFixedLength: true),
+                    ColumnSpec.Calculated("C1", JetDataType.Int32, "[N]+1"),
+                    ColumnSpec.Calculated("C2", JetDataType.Int32, "[C1]+[B]"),
+                ]);
+                Table t = db.OpenTable("T");
+                t.Insert([1, 1, null, null]);
+                var rows = new RowInserter(t.Channel, t.Definition, databaseCollation: null);
+                RowId id = t.Rows().WithIds().Single().Id;
+                byte[] row = rows.ReadRow(id);
+                byte[] slot = RowCodec.CalculatedSlots(t.Definition, t.Channel.Format, row)[t.Definition.FindColumn("C1")!.Index];
+                row[row.AsSpan().IndexOf(slot) + CalculatedValue.HeaderSize + CalculatedValue.LengthSize] = 99;
+                rows.RewriteRowRaw(id, row);
+            }
+            copy = TemporaryDatabase.CopyPath(path, "calc-stale-libred-");
+
+            using (var connection = AceTestDatabase.Open(path)) Execute(connection, "UPDATE T SET B = 5");
+            using (var db = JetDatabase.Open(copy, readOnly: false))
+            {
+                Table t = db.OpenTable("T");
+                (RowId id, object?[] values) = t.Rows().WithIds().Single();
+                values[1] = 5;
+                t.Update(id, values, new HashSet<int> { 1 });
+            }
+            foreach (string file in new[] { path, copy })
+                Assert.Equal("99/104", AceScalar(file, "SELECT C1 & '/' & C2 FROM T"));
+        }
+        finally
+        {
+            TemporaryDatabase.Delete(path);
+            if (copy != "") TemporaryDatabase.Delete(copy);
+        }
+    }
+
+    // How an expression may name a column: by each engine, on copies of one file, refused alike or the same value.
+    [Theory]
+    [InlineData("T", "Id", "[T].[Id]", "T.Id", "[T]![Id]", "T!Id", "T.[Id]", "[T].Id", "[T]!Id", "t.id", "t!Id", "Ｔ.Id",
+        "[t].[Id]", "[t].Id", "[t]!Id", "[Ｔ].[Id]", "[T ].[Id]", "[ T].[Id]", "[Other].[Id]", "Other.Id", "[T].[Nope]")]
+    [InlineData("T", "Id", "[T] . [Id]", "[T]. [Id]", "T .Id", "T. Id", "[T].[T].[Id]", "T.T.Id", "[T.Id]", "T.Null", "[T].[Null]",
+        "[T].[C]", "T.C", "T.Id*T.Id", "[T].Id+.5", "IsNull([T].[Id])", "T.Left(3)")]
+    [InlineData("T", "Id", "[id]", "[Ｉｄ]", "Ｉｄ", "[T].[Ｉｄ]", "[ıd]", "[Id ]", "[T].[Id ]", "[C]", "[c]", "[Ｃ]")]
+    [InlineData("My Table", "Id", "[My Table].[Id]", "[my table].[Id]", "[My Table].Id")]
+    [InlineData("Straße", "Straße", "[Strasse]", "Strasse", "[Straße].[STRASSE]", "[Strasse].[Straße]", "Strasse.Straße")]
+    [InlineData("T", "カナ", "[かな]", "かな", "[ｶﾅ]", "T.ｶﾅ")]
+    // A bare name before the column may be any but these words'.
+    [InlineData("T", "Id", "Zz!Id", "Zz.[Id]", "Left.Id", "Z$.Id", "Zz.Nope", "Zz.C", "Zz.T.Id", "_z.Id", "[T].1a", "Alike.Id", "All.Id",
+        "And.Id", "Any.Id", "Between.Id", "Eqv.Id", "Exists.Id", "False.Id", "IIf.Id", "Imp.Id", "In.Id", "Is.Id")]
+    [InlineData("T", "Id", "Like.Id", "Mod.Id", "No.Id", "Not.Id", "Null.Id", "Off.Id", "On.Id", "Or.Id", "Select.Id", "Some.Id", "True.Id",
+        "Xor.Id", "Yes.Id", "Date.Id", "Then.Id")]
+    [InlineData("T", "_z", "T._z", "[T]._z", "T.[_z]")]
+    [InlineData("T", "And", "T.And", "[And]")]
+    [InlineData("T", "Left", "T.Left", "[T].[Left]", "[Left]")]
+    [InlineData("Null", "Id", "[Null].[Id]", "Null.Id")]
+    public void Takes_the_names_ace_takes_for_a_column(string table, string column, params string[] expressions)
+    {
+        string source = TemporaryDatabase.CreatePath("calc-names-");
+        try
+        {
+            JetDatabase.Create(source);
+            using (var connection = AceTestDatabase.Open(source))
+            {
+                Execute(connection, $"CREATE TABLE [{table}] ([{column}] LONG)");
+                Execute(connection, $"INSERT INTO [{table}] VALUES (4)");
+            }
+            System.Data.OleDb.OleDbConnection.ReleaseObjectPool();
+
+            var differences = new List<string>();
+            foreach (string expression in expressions)
+            {
+                string path = TemporaryDatabase.CopyPath(source, "calc-names-ace-"), copy = TemporaryDatabase.CopyPath(source, "calc-names-libred-");
+                try
+                {
+                    string ace = DaoAppend(path, "C", DbDouble, expression, table);
+                    string libred = LibRedAdd(copy, ColumnSpec.Calculated("C", JetDataType.Double, expression), table);
+                    string aceValue = ace == "ACCEPTED" ? AceScalar(path, $"SELECT C FROM [{table}]") : "refused";
+                    string libredValue = libred == "ACCEPTED" ? AceScalar(copy, $"SELECT C FROM [{table}]") : "refused";
+                    output.WriteLine($"{expression}: ACE {ace} {aceValue}, LibRed {libred} {libredValue}");
+                    if (aceValue != libredValue) differences.Add($"{expression}: ACE {aceValue}, LibRed {libredValue}");
+                }
+                finally
+                {
+                    TemporaryDatabase.Delete(path);
+                    TemporaryDatabase.Delete(copy);
+                }
+            }
+            Assert.True(differences.Count == 0, string.Join("; ", differences));
+        }
+        finally { TemporaryDatabase.Delete(source); }
+    }
+
+    // A rename LibRed makes repoints the table's name and the column's in an expression that qualifies one, and ACE still
+    // evaluates it. After one ACE makes, which leaves the text, the write LibRed cannot evaluate is refused.
+    [Fact]
+    public void Repoints_a_qualified_reference_on_a_rename()
+    {
+        string path = TemporaryDatabase.CreatePath("calc-rename-");
+        try
+        {
+            JetDatabase.Create(path);
+            using (var db = JetDatabase.Open(path, readOnly: false))
+            {
+                db.CreateTable("A", [
+                    new ColumnSpec("A", JetDataType.Int32, 4, IsFixedLength: true),
+                    ColumnSpec.Calculated("C", JetDataType.Int32, "[A].[A]*2+a!Ａ+[A]"),
+                ]);
+                Assert.True(db.RenameTable("A", "New T"));
+                Assert.Equal("[New T].[A]*2+a!Ａ+[A]", db.OpenTable("New T").Definition.FindColumn("C")!.CalculatedExpression);
+                Assert.True(db.RenameColumn("New T", "A", "B"));
+                Assert.Equal("[New T].[B]*2+a!B+[B]", db.OpenTable("New T").Definition.FindColumn("C")!.CalculatedExpression);
+            }
+            using (var connection = AceTestDatabase.Open(path)) Execute(connection, "INSERT INTO [New T] (B) VALUES (4)");
+            Assert.Equal("16", AceScalar(path, "SELECT C FROM [New T]"));
+            System.Data.OleDb.OleDbConnection.ReleaseObjectPool();
+
+            object? engine = CreateDbEngine();
+            Assert.SkipWhen(engine is null, "DAO is unavailable in this process.");
+            object database = Invoke(engine!, "OpenDatabase", path)!;
+            try
+            {
+                object tables = GetProperty(database, "TableDefs")!;
+                SetProperty(tables.GetType().InvokeMember("Item", BindingFlags.GetProperty, null, tables, ["New T"])!, "Name", "U");
+            }
+            finally
+            {
+                Invoke(database, "Close");
+                AceTestDatabase.ReleaseAbandonedComObjects();
+            }
+            Assert.StartsWith("error", AceScalar(path, "SELECT C FROM U"), StringComparison.Ordinal);
+            System.Data.OleDb.OleDbConnection.ReleaseObjectPool();
+            using (var db = JetDatabase.Open(path, readOnly: false))
+                Assert.Throws<LibRed.Storage.Calculated.CalculatedExpressionException>(() => db.OpenTable("U").Insert([5, null]));
+        }
+        finally { TemporaryDatabase.Delete(path); }
+    }
+
     // Which column types an expression may read, by DAO field type: X is appended, then a calculated column reading it.
     [Theory]
     [InlineData(DbBoolean, null)]
@@ -729,6 +959,10 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
     [InlineData("[Id]")]                       // a number, a Boolean and text that is no date: errors
     [InlineData("IsNull([A])")]
     [InlineData("\"x\"")]
+    [InlineData("+[K]")]
+    [InlineData("IIf([Id]=1,+[K],+[K2])")]
+    [InlineData("IIf([Id]=1,+[K],[D1])")]
+    [InlineData("+Null")]
     [InlineData("-[K]")]                       // over a DATETIME2, errors too
     [InlineData("[K] & \"\"")]
     [InlineData("Left([K],10)")]
@@ -898,8 +1132,9 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
         return path;
     }
 
-    /// <summary>Appends a field to T through DAO, calculated where <paramref name="expression"/> is given.</summary>
-    private static string DaoAppend(string path, string name, int type, string? expression)
+    /// <summary>Appends a field to T, or <paramref name="to"/>, through DAO, calculated where <paramref name="expression"/>
+    /// is given.</summary>
+    private static string DaoAppend(string path, string name, int type, string? expression, string to = "T")
     {
         System.Data.OleDb.OleDbConnection.ReleaseObjectPool();
         object? engine = CreateDbEngine();
@@ -908,7 +1143,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
         try
         {
             object tables = GetProperty(database, "TableDefs")!;
-            object table = tables.GetType().InvokeMember("Item", BindingFlags.GetProperty, null, tables, ["T"])!;
+            object table = tables.GetType().InvokeMember("Item", BindingFlags.GetProperty, null, tables, [to])!;
             object field = Invoke(table, "CreateField", name, type)!;
             if (expression is not null) SetProperty(field, "Expression", expression);
             Invoke(GetProperty(table, "Fields")!, "Append", field);
@@ -922,12 +1157,12 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
         }
     }
 
-    private static string LibRedAdd(string path, ColumnSpec column)
+    private static string LibRedAdd(string path, ColumnSpec column, string to = "T")
     {
         using var db = JetDatabase.Open(path, readOnly: false);
         try
         {
-            return db.AddColumn("T", column) ? "ACCEPTED" : "exists";
+            return db.AddColumn(to, column) ? "ACCEPTED" : "exists";
         }
         catch (LibRed.Storage.Calculated.CalculatedExpressionException e) { return $"refused -- {e.Message}"; }
     }
@@ -1030,6 +1265,8 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
     [Theory]
     [InlineData(DbText, "a", 243)]
     [InlineData(DbText, "Ж", 243)]
+    [InlineData(DbText, "😀", 243)]            // String repeats the pair's first half
+    [InlineData(DbMemo, "😀", 300)]
     [InlineData(DbMemo, "a", 300)]
     [InlineData(DbMemo, "Ж", 300)]
     public void Stores_as_much_of_a_long_text_result_as_ace_does(int declaredType, string character, int expectedLength)
@@ -1898,6 +2135,19 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
         ("PTxNSpace", DbDouble,   0, "\" \" * [Qty]"),
         ("PTxNDate",  DbDouble,   0, "\"1/1/2020\" * [Qty]"),
         ("PTxNBig",   DbDouble,   0, "\"1e400\" * [Qty]"),
+        // A unary plus gives its operand's value, but computed rather than written.
+        ("PPosTx",    DbBoolean,  0, "+\"7.0\" = 7"),
+        ("PPosNum",   DbBoolean,  0, "\"7.0\" = +7"),
+        ("PPosNumE",  DbBoolean,  0, "+7 = \"7\""),
+        ("PPosColTx", DbBoolean,  0, "+[Qty] = \"7\""),
+        ("PPosColA",  DbBoolean,  0, "[A] > +1"),
+        ("PPosFalse", DbBoolean,  0, "[A] <> +False"),
+        ("PPosQty",   DbLong,     0, "+[Qty]"),
+        ("PPosPrice", DbDouble,   0, "+[Price] + [Qty]/32"),   // still a Currency
+        ("PPosA",     DbText,    40, "+[A]"),
+        ("PPosBool",  DbText,    40, "+IsNull([A])"),
+        ("PPosBoolX", DbText,    40, "+IsNull([A]) & \"x\""),
+        ("PPosDate",  DbDate,     0, "+[D1]"),
     ];
 
     [Fact]

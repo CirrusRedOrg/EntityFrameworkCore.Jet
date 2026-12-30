@@ -282,6 +282,48 @@ public class CalculatedColumnSqlAccessTests(ITestOutputHelper output) : TempData
         finally { TemporaryDatabase.Delete(path); }
     }
 
+    // A CHECK that reads a calculated column which reads another, in the order it names them in or not: each engine takes
+    // or refuses the same writes, on copies of one file, and leaves the same rows.
+    [Theory]
+    [InlineData("[Y] < 20")]
+    [InlineData("[Y] < 20 AND [X] < 100")]
+    public void Checks_the_result_of_a_calculated_column_that_reads_another(string rule)
+    {
+        string path = TemporaryDatabase.CreatePath("calc-chain-check-"), copy = "";
+        try
+        {
+            JetDatabase.Create(path);
+            using (var database = JetDatabase.Open(path, readOnly: false))
+                new QueryEngine(database).ExecuteNonQuery(
+                    $"CREATE TABLE T (N LONG, B LONG, Y LONG AS ([X]+[B]), X LONG AS ([N]*2), CONSTRAINT ck CHECK ({rule}))");
+            copy = TemporaryDatabase.CopyPath(path, "calc-chain-check-libred-");
+
+            using var connection = AceTestDatabase.Open(path);
+            using var libred = JetDatabase.Open(copy, readOnly: false);
+            var engine = new QueryEngine(libred);
+            foreach (string sql in new[]
+                     {
+                         "INSERT INTO T (N, B) VALUES (5, 1)", "INSERT INTO T (N, B) VALUES (9, 5)", "UPDATE T SET B = 9",
+                         "UPDATE T SET B = 10", "UPDATE T SET N = 6", "UPDATE T SET N = 5, B = 2",
+                     })
+            {
+                using var command = connection.CreateCommand();
+                command.CommandText = sql;
+                bool ace = Record.Exception(() => command.ExecuteNonQuery()) is null;
+                bool ours = Record.Exception(() => engine.ExecuteNonQuery(sql)) is null;
+                command.CommandText = "SELECT N & '/' & B & '/' & X & '/' & Y FROM T";
+                string aceRow = $"{ace} {command.ExecuteScalar()}";
+                output.WriteLine($"{sql}: ACE {aceRow}");
+                Assert.Equal(aceRow, $"{ours} {engine.ExecuteQuery(command.CommandText).Rows.Single()[0]}");
+            }
+        }
+        finally
+        {
+            TemporaryDatabase.Delete(path);
+            if (copy != "") TemporaryDatabase.Delete(copy);
+        }
+    }
+
     // An index over a calculated column is refused on every route. This is not a divergence from Access: its
     // designer will not offer a calculated column in the Indexes dialog and will not let it be the primary
     // key, and the storage engine refuses every INSERT into a table where one is indexed. ACE's SQL layer is

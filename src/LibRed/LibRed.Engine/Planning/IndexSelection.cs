@@ -399,6 +399,8 @@ internal static class IndexSelection
         return value switch
         {
             LiteralExpression { Value: null or bool or decimal or string } => unchanged,
+            // A plus keeps its operand's type, which is what decides.
+            UnaryExpression { Operator: UnaryOperator.Plus } plus => ByTruth(unchanged, plus.Operand, withValue, looked),
             ColumnReference => AsWrittenWhen(new ComparedAsWritten(value, looked)),
             _ when looked => unchanged,
             _ => withValue(new FunctionCall("CBool", [value])),

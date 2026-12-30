@@ -21,6 +21,15 @@ public class VbaValueQueryAccessTests(ITestOutputHelper output) : AceQueryParity
         "CREATE TABLE G (Id LONG PRIMARY KEY, A TEXT(20))",
         "INSERT INTO G VALUES (1, 'a')",
         "INSERT INTO G VALUES (2, NULL)",
+        // Half a surrogate pair: at the end, inside, in a Memo past the inline limit, as binary, and left by a cut default.
+        "CREATE TABLE H (Id LONG PRIMARY KEY, X TEXT(5), Y TEXT(3) DEFAULT 'ab😀', M MEMO, B BINARY(10))", "CREATE INDEX iH ON H (X)",
+        "INSERT INTO H (Id, X, M, B) VALUES (1, 'A' & ChrW(-10240), 'A' & ChrW(-10240), 'A' & ChrW(-10240))",
+        "INSERT INTO H (Id, X, M, B) VALUES (2, 'A' & ChrW(-9216) & 'B', String(300, ChrW(-9216)), ChrW(-9216))",
+        "INSERT INTO H (Id, X) VALUES (3, ChrW(-10179) & ChrW(-8704))", "INSERT INTO H (Id, X) VALUES (4, 'A')",
+        // And written in a DEFAULT, which its property keeps.
+        $"CREATE TABLE HD (Id LONG, X TEXT(6) DEFAULT 'a{(char)0xD83D}b')", "INSERT INTO HD (Id) VALUES (1)",
+        "CREATE TABLE DT (Id LONG PRIMARY KEY, W DATETIME)", "INSERT INTO DT VALUES (1, #1/6/1900#)", "INSERT INTO DT VALUES (2, #2020-01-02#)",
+        "INSERT INTO DT VALUES (3, NULL)", "INSERT INTO DT VALUES (4, #1/2/1900#)",
     ];
 
     public static TheoryData<string> Expressions =>
@@ -73,6 +82,20 @@ public class VbaValueQueryAccessTests(ITestOutputHelper output) : AceQueryParity
         "(SELECT X.B FROM (SELECT Y.Id, IsNull(Y.A) AS B FROM M AS Y) AS X WHERE X.Id = M.Id)",
         "Str((SELECT X.B FROM (SELECT Y.Id, IsNull(Y.A) AS B FROM M AS Y) AS X WHERE X.Id = M.Id))",
         "IsNull([A]) In (SELECT X.A FROM M AS X)", "IsNull([A]) In (SELECT X.YN FROM M AS X)",
+        // Format's % multiplies by 100 only after a digit placeholder or a point, an earlier section's included.
+        .. ((string[])["0%", "%0", "0%0", "%0%", "%%0", "0%%", "%0.00", "0.%", ".%0", "%", "%x", "\\%0", "\"%\"0", "\\0%0", "\"0\"%0", "%#,##0", "%0E+0",
+            "0;%0", "%0;0%", "%;%0", ".;%0", ";%0", "%0;%0;%0", "0;%0;%0", "0;0;%0", "%0;;%0", "0;0;0;%0", "%;%;%;%0"])
+            .SelectMany(f => ((string[])["5", "-0.05", "0", "Null", "1234.5678"]).Select(v => $"Format({v}, '{f}')")),
+        // An exponent's digits end at the first other character, and placeholders after it are further digits of the number.
+        .. ((string[])["0E+0%0", "0E+0%", "0E+0%00", "0E+%0", "0E+0x0", "0E+00x0", "0E+0%#", "0E+0%0%0", "0.0E+0%0", "0E-0%0", "0E+0 0", "0E+#%0", "0E+0\"q\"0", "%0E+0%0",
+            "0E+000%0", "0E+0.0", "0E+0,0", "0E+0", "0.00E+00", "#E-0", "0E+", "%0E+0;%0", "0E+0;0"])
+            .SelectMany(f => ((string[])["5", "1234.5", "0.05", "-0.004", "0", "12345678901234"]).Select(v => $"Format({v}, '{f}')")),
+        // A number its section rounds to zero leaves the zero section a unit of its last digit, where its first significant digit is 5 or more.
+        .. ((string[])["0;0;0.0000", "0.0;0.0;0.0000", "0%;;0.000000", "0;0;0E+00", "0;0;\"z\"", "0;0", "0,;0;0.0000"])
+            .SelectMany(f => ((string[])["0.05", "-0.07", "0.049", "0.0051", "CCur(0.05)", "CSng(0.0051)", "'0.05'", "0.0005", "50", "50.5"]).Select(v => $"Format({v}, '{f}')")),
+        // A unary plus over what a calculated column cannot hold, and its type.
+        "TypeName(+7)", "TypeName(+'7')", "TypeName(+IsNull([A]))", "TypeName(+[Qty])", "TypeName(+[Price])", "TypeName(+CByte([Id]))",
+        "TypeName(+CInt([Id]))", "+CByte([Id])", "+(SELECT X.Qty FROM M AS X WHERE X.Id = M.Id) = '7'", "+[Id] In (SELECT X.Qty FROM M AS X)",
     ];
 
     /// <summary>Cherokee Ꭰ and ꭰ, ı, İ, ß, µ, ǅ and ς, then a space, ÿ and Ÿ, and letters ACE does case. ChrW is refused
@@ -128,6 +151,28 @@ public class VbaValueQueryAccessTests(ITestOutputHelper output) : AceQueryParity
         "SELECT VarType(.5), VarType(-.5), VarType(.5E-1), VarType(.5e2), VarType(.0), VarType(.00), VarType(-.0), VarType(0.0) FROM M WHERE Id = 1",
         "SELECT 7 Mod.5e1, (Not.5) & '', (0 Or.5) & '', (1 And.5) & '', VarType(7 Mod.5e1) FROM M WHERE Id = 1",
         "SELECT [Qty].5 FROM M WHERE Id = 1", "SELECT (1).5 FROM M WHERE Id = 1",
+        // Half a surrogate pair as stored: whole, through the functions over text and its bytes, compared, sorted and joined.
+        // Row 4 has no second character, and AscW('') is an error to both.
+        "SELECT Id, AscW(X) & '', Len(X), AscW(Mid(X, 2, 1)) & '', Len(Y), AscW(Mid(Y, 3, 1)) & '' FROM H WHERE Id < 4 ORDER BY Id",
+        "SELECT Id, Len(M), AscW(Right(M, 1)) & '', B, AscW(Mid(B, 2, 1)) & '', LenB(X) & '', AscW(MidB(X, 3, 2)) & '' FROM H WHERE Id < 3 ORDER BY Id",
+        "SELECT AscW(MidB('a' & ChrW(-10179), 3, 2)) & '', AscW(StrReverse('a' & ChrW(-10179))) & '', AscW(LeftB(ChrW(-10179), 2)) & '' FROM O",
+        "SELECT AscW(StrConv(ChrW(-10179), 64)) & '', AscW(Mid(StrConv(ChrW(-10179), 64), 2, 1)) & '' FROM O",
+        "SELECT B FROM H WHERE Id = 1 UNION ALL SELECT 'a' & ChrW(-10179) FROM O",
+        "SELECT Id FROM H WHERE X = 'A' & ChrW(-10240) ORDER BY Id", "SELECT Id FROM H ORDER BY X, Id", "SELECT A.Id, B.Id FROM H AS A, H AS B WHERE A.X = B.X ORDER BY A.Id, B.Id",
+        "SELECT AscW(Mid(X, 2, 1)) & '', Len(X) FROM HD",
+        // A date the statement computes, under a plus or by a function, compares with text as its text.
+        .. ((string[])["+W = '7'", "CVDate(W) = '7'", "DateAdd('d',0,W) = '7'", "W + 0 = '7'", "IIf(True,W,W) = '7'", "+W = '1/6/1900'", "+W = '6/01/1900'", "CVDate(W) = '6/01/1900'",
+            "+W > '1'", "+W < '5'", "CVDate(W) < '5'", "+W = +'7'", "+W = Trim('7')", "+W = 7", "+W In ('7')", "+W = (W & '')", "CVDate(W) = (W & '')", "W = #1/6/1900#", "+W = #1/6/1900#"])
+            .Select(w => $"SELECT Id FROM DT WHERE {w} ORDER BY Id"),
+        // A unary plus as a result column, a sort and grouping key and a search value.
+        "SELECT +[Qty], +[Id] FROM M ORDER BY Id", "SELECT +[Price] FROM M ORDER BY Id", "SELECT +[A] FROM M ORDER BY Id", "SELECT +7, +'7', +1.50, +#2003-09-29# FROM O",
+        "SELECT Id FROM M ORDER BY +[Qty] DESC", "SELECT +[YN] & '', Count(*) FROM M GROUP BY +[YN] ORDER BY +[YN]", "SELECT Qty, Id FROM M ORDER BY +1, Id", "SELECT Qty, Id FROM M ORDER BY 1, Id",   // +1 is a constant, not the first column
+        "SELECT Id FROM M WHERE Id = +3", "SELECT Id FROM M WHERE +Id = 3", "SELECT Id FROM M WHERE Id > +3 ORDER BY Id", "SELECT Id FROM M WHERE Id = +'3'", "SELECT Id FROM M WHERE A = +'hello'",
+        "SELECT Id FROM M WHERE +'3' = Id", "SELECT Id FROM M WHERE Qty = +'7'", "SELECT Id FROM M WHERE Id + 0 = +'3'", "SELECT Id FROM M WHERE +Id = +'3'", "SELECT Id FROM M WHERE +Id = '3'",
+        "SELECT Id FROM M WHERE Id = +(+'3')", "SELECT Id FROM M WHERE NOT (Qty = +'3')", "SELECT Id FROM M WHERE A = +Qty", "SELECT Id FROM M WHERE Id = +Trim('3')", "SELECT Id FROM M WHERE Id > +'3'",
+        "SELECT Id FROM M WHERE Id In (+'3')", "SELECT Id FROM M WHERE Id In (+'1.23455', +3) ORDER BY Id", "SELECT Id FROM M WHERE Id Between +'3' And 4 ORDER BY Id", "SELECT Id FROM M WHERE Id Between +'1.23455' And +9 ORDER BY Id",
+        "SELECT Id FROM M WHERE Qty = +A", "SELECT Id FROM M WHERE 7 = +'7' ORDER BY Id", "SELECT Id FROM M WHERE +'7.0' = 7 ORDER BY Id", "SELECT Id FROM M WHERE YN = +1.5", "SELECT Id FROM M WHERE YN = +'-1'",
+        "SELECT Id FROM M WHERE Price = +'12.5'", "SELECT Id FROM M WHERE Price In (+'12.5')", "SELECT Id FROM M WHERE A = +7", "SELECT Sum(+[Qty]) & '', Max(+[Price]) FROM M", "SELECT D.Q FROM (SELECT +[Qty] AS Q FROM M) AS D WHERE D.Q = 7",
     ];
 
     [Theory]

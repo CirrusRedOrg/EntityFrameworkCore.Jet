@@ -1527,6 +1527,8 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
                 return typeof(bool);
             case ScalarSubquery subquery:
                 return ScalarSubqueryColumn(subquery.Query)?.ClrType;
+            case UnaryExpression { Operator: UnaryOperator.Plus } plus:
+                return DeclaredType(plus.Operand, columns);
             case UnaryExpression unary:
                 return unary.Operator is UnaryOperator.Not or UnaryOperator.IsNull or UnaryOperator.IsNotNull
                     or UnaryOperator.IsTrue or UnaryOperator.IsNotTrue or UnaryOperator.IsFalse or UnaryOperator.IsNotFalse
@@ -1604,8 +1606,8 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
                 return OutputColumn.Find(columns, reference, _database.Catalog.Names) is { Variant: true } ? Variance.Variant : Variance.None;
             case ScalarSubquery subquery:
                 return ScalarSubqueryColumn(subquery.Query) is { Variant: true } ? Variance.Variant : Variance.None;
-            case UnaryExpression { Operator: UnaryOperator.Negate } negation:
-                return VarianceOf(negation.Operand, columns);
+            case UnaryExpression { Operator: UnaryOperator.Negate or UnaryOperator.Plus } signed:
+                return VarianceOf(signed.Operand, columns);
             // Only + keeps a Variant, and only beside something that may concatenate; the other operators, and +
             // beside a number, make a number.
             case BinaryExpression { Operator: BinaryOperator.Add } add:

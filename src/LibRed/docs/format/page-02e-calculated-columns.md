@@ -141,6 +141,19 @@ All measured, each over the same rows as a query (which answers the same, but wh
   as below. `[Qty] = True` compares with -1 (a query tests the truth instead). Measured on ACE 2010 and Microsoft 365
   alike.
 - **The VBA Boolean** — see below.
+- **A unary plus** gives its operand's value and type as they are, but a value computed, not written, which the
+  comparisons below tell apart: `+"7.0" = 7` is True, `"7.0" = +7` False. A query takes one as a function's result, but
+  for a parameter, which is the parameter, and text a comparison operator sets directly against a column, which is still
+  written text (`[Qty] = +'3'` is a type mismatch, `[Qty] In (+'3')` is not).
+- **Names.** A column's name matches in the database's collation, bracketed or bare (`Ｉｄ` is Id, `[Strasse]` Straße),
+  but a space more at its end makes it another's. A table's name may stand before it with a `.` or `!` between and no
+  spaces. Bracketed, that name is the table's exactly, case included, or the expression *"refers to another table"*
+  (`[t].[Id]` in T). Bare, it is any name, the table's or not (`Zz.Id` reads Id), that does not start with `_` and is
+  none of `Alike` `All` `And` `Any` `Between` `Eqv` `Exists` `False` `IIf` `Imp` `In` `Is` `Like` `Mod` `No` `Not`
+  `Null` `Off` `On` `Or` `Select` `Some` `True` `Xor` `Yes`. After it any word is a column's name (`T.Left`, `T.And`),
+  but one starting with `_` or a digit needs brackets.
+- **Another calculated column** gives the result its row stores: of its result type (a Byte `2.6` is 3, a Currency
+  four places), a Text cut to 243 characters, and Null for an empty Text or Memo.
 
 Everything else is refused, in one of **five** distinct ways — a validator has to reproduce all five:
 
@@ -323,6 +336,12 @@ receives that set. Recomputing unconditionally would write bytes ACE would not h
 recomputing never would leave a stale cache that ACE would have refreshed. It also means a stale cache is a
 legitimate on-disk state, so LibRed reading it back verbatim is right.
 
+**A column that reads another calculated column is recomputed with it** (verified): over `C1 = [N]+1` and
+`C2 = [C1]+[B]`, writing `N` recomputes both, C1 first wherever the two stand in the table, and writing `B` recomputes
+C2 alone, from C1's cached result, stale or not (99 cached there gives 104 for `B = 5`). In a file where two read each
+other, ACE takes the writes and refuses every read of both (*"This calculated column contains an invalid
+expression."*); LibRed refuses to create them and to write a row over them.
+
 **A CHECK or a table `ValidationRule` that names a calculated column reads the result the row stores**
 (verified, ACE 16): the one an `INSERT`, or an `UPDATE` writing a column the expression reads, computes — after
 the cut to 243 characters below, so `Len(C) <> 243` refuses a 400-character Text result and `Len(C) < 300` lets
@@ -374,7 +393,10 @@ old column makes ACE fail every read of the calculated column — a table broken
 *different* column, and invisible to a reader that only returns the stale cache. LibRed repoints it
 (`CalculatedExpression.RenameColumnReference`). The rewrite is textual so the author's spacing and bracketing
 survive, which means it has to know where a name is *not* a reference: inside a string or `#date#` literal,
-before a `(` as a function name, or as a prefix of a longer name.
+before a `(` as a function name, before a `.` or `!` as a table's, or as a prefix of a longer name.
+
+**Renaming the table** does the same to an expression that brackets its name: ACE leaves `[T].[Id]*2` as it is, and
+every read of the column then fails, while `T.Id*2` still evaluates (verified). LibRed repoints the bracketed name.
 
 **A TDEF rebuild must keep the column calculated.** `ADD COLUMN` and `DROP COLUMN` both rebuild the
 definition, and the expression lives in the table's property blob rather than the 25-byte descriptor, so a

@@ -186,7 +186,7 @@ public static class JetTypeCodec
         if (target == JetDataType.Boolean) return true;
         var (day, time, precision, form) = DecodeExtendedDateTime(field);
         if (form == ExtendedDateTimeForm.Timestamp)
-            return target is JetDataType.Text or JetDataType.Memo ? Encoding.Unicode.GetString(field)
+            return target is JetDataType.Text or JetDataType.Memo ? DecodeUtf16(field)
                 : throw new InvalidCastException();
         if (target == JetDataType.DateTime)
         {
@@ -491,21 +491,30 @@ public static class JetTypeCodec
     private const byte CurrencyScale = 4;
     private const decimal CurrencyFactor = 10000m;
 
-    /// <summary>Plain UTF-16LE text, as <see cref="Encoding.Unicode"/> decodes it.</summary>
-    /// <remarks>Without a surrogate code unit, and at an even length, UTF-16LE bytes ARE the string's chars, so
-    /// they are copied rather than decoded — the decoder's validation pass, counting and then converting, was
-    /// most of a text column's cost. Anything it could treat differently (a lone surrogate it replaces, an odd
-    /// trailing byte) still goes through it.</remarks>
-    private static string DecodeUtf16(ReadOnlySpan<byte> value)
+    /// <summary>Plain UTF-16LE text: each two bytes are a character, half a surrogate pair included (verified vs ACE,
+    /// which stores and reads one as it is).</summary>
+    /// <remarks>Copied rather than decoded: the decoder's validation pass, counting and then converting, was most of a
+    /// text column's cost, and it replaces such a half. An odd trailing byte still goes through it.</remarks>
+    internal static string DecodeUtf16(ReadOnlySpan<byte> value)
     {
-        if (BitConverter.IsLittleEndian && (value.Length & 1) == 0)
-        {
-            ReadOnlySpan<char> chars = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, char>(value);
-            if (!chars.ContainsAnyInRange('\uD800', '\uDFFF'))
-                return new string(chars);
-        }
+        if ((value.Length & 1) != 0) return Encoding.Unicode.GetString(value);
+        if (BitConverter.IsLittleEndian)
+            return new string(System.Runtime.InteropServices.MemoryMarshal.Cast<byte, char>(value));
+        var chars = new char[value.Length / 2];
+        for (int i = 0; i < chars.Length; i++)
+            chars[i] = (char)System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(value[(2 * i)..]);
+        return new string(chars);
+    }
 
-        return Encoding.Unicode.GetString(value);
+    /// <summary>The inverse of <see cref="DecodeUtf16"/>: every character's two bytes as they are.</summary>
+    internal static byte[] EncodeUtf16(string value)
+    {
+        if (BitConverter.IsLittleEndian)
+            return System.Runtime.InteropServices.MemoryMarshal.AsBytes(value.AsSpan()).ToArray();
+        var bytes = new byte[value.Length * 2];
+        for (int i = 0; i < value.Length; i++)
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(2 * i), value[i]);
+        return bytes;
     }
 
     /// <summary>
@@ -574,7 +583,7 @@ public static class JetTypeCodec
                     // the caller has already decided to inline reach here, so no storage-form test is needed.
                     string memo = (string)stored;
                     return EncodeInlineLongValue(
-                        TryCompressText(column, memo, requireCapableFlag: false) ?? Encoding.Unicode.GetBytes(memo), format);
+                        TryCompressText(column, memo, requireCapableFlag: false) ?? EncodeUtf16(memo), format);
                 }
             case JetDataType.Ole:
                 return EncodeInlineLongValue((byte[])stored, format);
@@ -774,7 +783,7 @@ public static class JetTypeCodec
     {
         if (!column.IsFixedLength && TryCompressText(column, value) is { } compressed) return compressed;
 
-        byte[] text = Encoding.Unicode.GetBytes(value);
+        byte[] text = EncodeUtf16(value);
         if (!column.IsFixedLength) return text;
         EnsureFitsFixedWidth(column, text.Length, value.Length);
         var padded = new byte[column.Length];
@@ -845,7 +854,7 @@ public static class JetTypeCodec
     internal static byte[]? AsBinary(object value, bool currency) => value switch
     {
         byte[] bytes => bytes,
-        string text => Encoding.Unicode.GetBytes(text),
+        string text => EncodeUtf16(text),
         bool or VbaByte => AsBinary(NumberFromText(JetDataType.Binary, value), currency: false),
         short number => BitConverter.GetBytes(number),
         int number => BitConverter.GetBytes(number),
@@ -856,7 +865,7 @@ public static class JetTypeCodec
         Guid guid => guid.ToByteArray(),
         decimal number when currency =>
             BitConverter.GetBytes(CurrencyToScaled(number, System.Globalization.CultureInfo.InvariantCulture)),
-        decimal or long => Encoding.Unicode.GetBytes(VbaText.Of(value)),
+        decimal or long => EncodeUtf16(VbaText.Of(value)),
         _ => null,
     };
 
@@ -865,7 +874,8 @@ public static class JetTypeCodec
     /// as a GUID that GUID and other text the zero GUID, and a Decimal, a Large Number (Int64) or binary its bytes as
     /// <see cref="AsBinary"/> gives them, which are the GUID when there are sixteen. Bytes that are not sixteen long
     /// are returned as they are, for the write to refuse as too small for the column; null for a value the column
-    /// refuses as a type mismatch: an Int16 (so a Boolean), a Single, a Double, a date.
+    /// refuses as a type mismatch: text as long as a GUID's (36 characters, or 38 in braces) that is not one, an Int16 (so
+    /// a Boolean), a Single, a Double, a date.
     /// </summary>
     /// <remarks>Verified vs ACE, on INSERT, INSERT … SELECT, UPDATE and ALTER COLUMN: 1 stores
     /// {00000001-0000-…}, -1 {FFFFFFFF-0000-…}; the Decimal 1.234567, whose text is sixteen bytes, stores
@@ -877,7 +887,7 @@ public static class JetTypeCodec
         Guid guid => guid,
         int n => new Guid(n, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
         byte n => new Guid(n, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
-        string s => TryParseGuid(s, out Guid parsed) ? parsed : Guid.Empty,
+        string s => TryParseGuid(s, out Guid parsed) ? parsed : s.Length is 36 or 38 ? null : Guid.Empty,
         byte[] or decimal or long when AsBinary(value, currency: false) is { } bytes =>
             bytes.Length == 16 ? new Guid(bytes) : bytes,
         _ => null,
@@ -1010,13 +1020,13 @@ public static class JetTypeCodec
         return result;
     }
 
-    /// <summary>Text read as a GUID: the forms <see cref="Guid.TryParse(string?, out Guid)"/> reads, and ACE's
-    /// <c>{guid {…}}</c> (verified vs ACE: it inserts '{guid {…}}' into a GUID column). The key encoder reads a GUID
-    /// the same way, so a row and its index key always come from one parse.</summary>
-    internal static bool TryParseGuid(string text, out Guid guid)
+    /// <summary>Text read as a GUID: <c>8-4-4-4-12</c> hex digits, bare or in braces (verified vs ACE), and the
+    /// <c>{guid {…}}</c> a GUID literal is written as.</summary>
+    /// <remarks>Written back and compared, since .NET also reads other layouts, spaces around one, and a group spelled
+    /// <c>0x86</c>, none of which ACE does.</remarks>
+    private static bool TryParseGuid(string text, out Guid guid)
     {
-        string s = text.Trim();
-        if (s.StartsWith("{guid", StringComparison.OrdinalIgnoreCase) && s.EndsWith('}')) s = s[5..^1].Trim();
-        return Guid.TryParse(s, out guid);
+        if (text.StartsWith("{guid", StringComparison.OrdinalIgnoreCase) && text.EndsWith('}')) text = text[5..^1].Trim();
+        return Guid.TryParse(text, out guid) && guid.ToString(text[0] == '{' ? "B" : "D").Equals(text, StringComparison.OrdinalIgnoreCase);
     }
 }

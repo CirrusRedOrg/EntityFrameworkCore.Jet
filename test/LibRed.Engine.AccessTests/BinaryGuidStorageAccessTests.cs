@@ -81,6 +81,47 @@ public class BinaryGuidStorageAccessTests : TempDatabaseTest
         AssertStoredAsAce(statements);
     }
 
+    // Text is a GUID as 8-4-4-4-12 hex digits, bare or in braces; other text as long as one is refused, and any other length
+    // is the zero GUID: written, updated, selected from a Text and a Memo column, retyped and declared as a DEFAULT.
+    [Theory]
+    [InlineData("12345678-1234-1234-1234-1234567890ab")]
+    [InlineData("{12345678-1234-1234-1234-1234567890AB}")]
+    [InlineData("123456781234123412341234567890ab")]
+    [InlineData("(12345678-1234-1234-1234-1234567890ab)")]
+    [InlineData(" 12345678-1234-1234-1234-1234567890ab ")]
+    [InlineData(" 12345678-1234-1234-1234-1234567890ab")]
+    [InlineData("{12345678-1234-1234-1234-1234567890ab")]
+    [InlineData("12345678-1234-1234-1234-1234567890ag")]
+    [InlineData("0x345678-1234-1234-1234-1234567890ab")]
+    [InlineData("+2345678-1234-1234-1234-1234567890ab")]
+    [InlineData("1234567-81234-1234-1234-1234567890ab")]
+    [InlineData("abcdefghijabcdefghijabcdefghijabcdefgh")]
+    [InlineData("abc")]
+    public void Text_written_into_a_GUID_column_is_read_as_ACE_reads_it(string text)
+    {
+        Assert.SkipUnless(AceStoresZeroGuidForText.Value, "This ACE stores uninitialised memory for text that is not a GUID.");
+        AssertStoredAsAce(
+        [
+            "CREATE TABLE S (ID LONG, X TEXT(50), M MEMO)", $"INSERT INTO S VALUES (4, '{text}', '{text}')",
+            "CREATE TABLE T (ID LONG, V GUID)", $"INSERT INTO T VALUES (1, '{text}')",
+            "INSERT INTO T (ID) VALUES (2)", $"UPDATE T SET V = '{text}' WHERE ID = 2",
+            "INSERT INTO T (ID, V) SELECT 3, X FROM S", "INSERT INTO T (ID, V) SELECT 4, M FROM S",
+            $"ALTER TABLE T ALTER COLUMN V SET DEFAULT '{text}'", "INSERT INTO T (ID) VALUES (5)",
+        ]);
+        AssertStoredAsAce(["CREATE TABLE T (ID LONG, V TEXT(50))", $"INSERT INTO T VALUES (1, '{text}')", "ALTER TABLE T ALTER COLUMN V GUID"]);
+    }
+
+    // A GUID literal's guid form takes exactly one space, before the inner brace.
+    [Theory]
+    [InlineData("{guid {12345678-1234-1234-1234-1234567890ab}}")]
+    [InlineData("{GUID {12345678-1234-1234-1234-1234567890AB}}")]
+    [InlineData("{guid{12345678-1234-1234-1234-1234567890ab}}")]
+    [InlineData("{guid  {12345678-1234-1234-1234-1234567890ab}}")]
+    [InlineData("{guid {12345678-1234-1234-1234-1234567890ab} }")]
+    [InlineData("{guid {1234567-81234-1234-1234-1234567890ab}}")]
+    public void A_GUID_literal_is_taken_or_refused_as_ACE_does(string literal) =>
+        AssertStoredAsAce(["CREATE TABLE T (ID LONG, V GUID)", $"INSERT INTO T VALUES (1, {literal})"]);
+
     // CByte selected into the column by INSERT ... SELECT: the Integer it is, as by INSERT ... VALUES.
     [Theory]
     [InlineData("BINARY(4)")]

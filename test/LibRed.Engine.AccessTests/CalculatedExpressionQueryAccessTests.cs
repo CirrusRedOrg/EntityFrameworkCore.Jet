@@ -70,6 +70,13 @@ public class CalculatedExpressionQueryAccessTests(ITestOutputHelper output) : Ac
         "Left([A],1073741823)", "Left([A],1073741824)", "Right([A],1073741823)", "Right([A],1073741824)",
         "Mid([A],1,1073741823)", "Mid([A],1,1073741824)", "Mid([A],1073741824,1)", "Mid([A],1073741825,1)",
         "Len(Space(1073741824))", "Len(String(1073741824,'a'))", "String(1073741824,[A])", "String(-1,[A])",
+        // A unary plus gives its operand's value, but computed rather than written.
+        "+'7.0' = 7", "'7.0' = +7", "+7 = '7'", "+7 = '7.0'", "7 = +'7'", "+'7' = '7'", "+'a' = 'A'", "+'abc' = 7", "+(+'7') = 7",
+        "+[A] = 'hello'", "+[A] > 'a'", "+[A] > 1", "+[Qty] = 7", "+[Qty] = '7'", "+[Qty] = '7.0'", "+1.5 = '1.5'", "+[Price] = '12.5'",
+        "+True = '-1'", "+False = '0'", "[A] > +1", "[A] <> +False", "+'7' In (7)", "7 In (+'7')", "+'7' Between 1 And 9", "'7' Between +1 And +9",
+        "+'7'", "+[A]", "+[Qty]", "+[Price]", "+Null", "(+'7') + 1", "+'7' + '8'", "+[A] & 'x'", "+IsNull([A])", "+IsNull([A]) & 'x'", "Str(+IsNull([A]))",
+        "Len(+IsNull([A]))", "+[YN]", "+[YN] & 'x'", "+[Price] + [Qty]/32", "-+2^2", "+-2^2", "+2^2", "+[Qty]^2", "+#2003-09-29# + 1", "2^+3^2", "IIf(+'0','y','n')",
+        "IIf([Qty]>0,+[Qty],0) = '7'", "+IIf([Qty]>0,7,0) = '7'",
     ];
 
     // Each row on its own, so one row's error hides no other, its value written out as text so a Variant compares by

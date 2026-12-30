@@ -78,6 +78,8 @@ public class QueryNamesAccessTests(ITestOutputHelper output) : TempDatabaseTest
                 "SELECT Yes + 1 AS A, IIF(Not No, 1, 2) AS B, IIF(Yes AND No, 1, 2) AS C, IIF(Yes = True, 1, 2) AS D, IIF(Off = False, 1, 2) AS E FROM K",
                 "SELECT CustomerID FROM Customers WHERE (CustomerID = 'ALFKI') = Yes",
                 "SELECT CustomerID FROM Customers WHERE On AND CustomerID < 'B'",
+                // A column under a unary plus is an expression, with no name of its own.
+                "SELECT +CustomerID, +Customers.City AS B FROM Customers WHERE CustomerID = 'ALFKI'",
                 // Unqualified, a name that is also a constant is the constant; qualified, it is the column.
                 "SELECT CInt(Yes) AS A, K.Yes AS B, CInt(No) AS C, K.No AS D, CInt(Off) AS E, K.Off AS F, K.On AS G FROM K",
             };

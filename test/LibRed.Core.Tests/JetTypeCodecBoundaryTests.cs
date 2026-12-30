@@ -151,12 +151,17 @@ public class JetTypeCodecBoundaryTests
         Assert.Equal(Encoding.Unicode.GetString(bytes), JetTypeCodec.DecodeText(bytes));
     }
 
+    // Verified vs ACE, which stores these bytes for 'A' & ChrW(-10240) and 'A' & ChrW(-9216) & 'B' and reads them back as
+    // they are (VbaValueQueryAccessTests, table H). By code unit: an attribute's text is kept as UTF-8, which holds no half.
     [Theory]
-    [InlineData(new byte[] { 0x41, 0x00, 0x00, 0xD8 })]              // a lone high surrogate
-    [InlineData(new byte[] { 0x41, 0x00, 0x00, 0xDC, 0x42, 0x00 })]  // a lone low surrogate
-    [InlineData(new byte[] { 0x41, 0x00, 0x42 })]                    // an odd trailing byte
-    public void Malformed_utf16_is_still_handled_as_the_encoder_handles_it(byte[] bytes)
-        => Assert.Equal(Encoding.Unicode.GetString(bytes), JetTypeCodec.DecodeText(bytes));
+    [InlineData(new byte[] { 0x41, 0x00, 0x00, 0xD8 }, new[] { 0x41, 0xD800 })]
+    [InlineData(new byte[] { 0x41, 0x00, 0x00, 0xDC, 0x42, 0x00 }, new[] { 0x41, 0xDC00, 0x42 })]
+    public void Half_a_surrogate_pair_is_read_as_it_is_stored(byte[] bytes, int[] expected)
+        => Assert.Equal(expected, JetTypeCodec.DecodeText(bytes).Select(c => (int)c));
+
+    [Fact]
+    public void An_odd_trailing_byte_is_still_handled_as_the_encoder_handles_it()
+        => Assert.Equal(Encoding.Unicode.GetString([0x41, 0x00, 0x42]), JetTypeCodec.DecodeText(new byte[] { 0x41, 0x00, 0x42 }));
 
     [Theory]
     [InlineData(new byte[] { 0xFF, 0xFE, 0x63, 0x61, 0x66, 0xE9 }, "café")]

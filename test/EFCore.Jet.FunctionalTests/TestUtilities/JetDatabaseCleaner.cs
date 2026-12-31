@@ -15,6 +15,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics.Internal;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Scaffolding.Metadata;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.EntityFrameworkCore.TestUtilities;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.DependencyInjection;
@@ -42,28 +43,32 @@ namespace EntityFrameworkCore.Jet.FunctionalTests.TestUtilities
 
         // A script's stored queries are dropped by name ahead of the tables: its views as SqliteDatabaseCleaner drops
         // them, its procedures as SqlServerDatabaseCleaner drops them. The database model carries no procedures, so
-        // they are read from the connection's schema provider first.
+        // they are read from the connection's schema provider first. A database that does not exist has none, and the
+        // base creates it.
         public override void Clean(DatabaseFacade facade, bool createTables = true)
         {
-            var connection = (JetConnection)facade.GetDbConnection();
+            if (facade.GetService<IRelationalDatabaseCreator>().Exists())
+            {
+                var connection = (JetConnection)facade.GetDbConnection();
 
-            var opened = false;
-            if (connection.State != ConnectionState.Open)
-            {
-                connection.Open();
-                opened = true;
-            }
-
-            try
-            {
-                using var schemaProvider = SchemaProvider.CreateInstance(connection.SchemaProviderType, connection);
-                _procedures = schemaProvider.GetProcedureNames().ToList();
-            }
-            finally
-            {
-                if (opened)
+                var opened = false;
+                if (connection.State != ConnectionState.Open)
                 {
-                    connection.Close();
+                    connection.Open();
+                    opened = true;
+                }
+
+                try
+                {
+                    using var schemaProvider = SchemaProvider.CreateInstance(connection.SchemaProviderType, connection);
+                    _procedures = schemaProvider.GetProcedureNames().ToList();
+                }
+                finally
+                {
+                    if (opened)
+                    {
+                        connection.Close();
+                    }
                 }
             }
 

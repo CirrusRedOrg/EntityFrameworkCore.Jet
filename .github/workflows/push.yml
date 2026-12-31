@@ -147,7 +147,7 @@ jobs:
       matrix:
         aceVersion:
           - 2010
-          - 2016
+          - 365
         aceArchitecture:
           - x64
           - x86
@@ -181,10 +181,11 @@ jobs:
               'x86' = 'https://cirrusredorg.github.io/EntityFrameworkCore.Jet/AccessDatabaseEngine_2010_x86.exe'
               'silent' = '/passive /quiet /norestart REBOOT=ReallySuppress'
             }
-           '2016' = @{
-              'x64' = 'https://cirrusredorg.github.io/EntityFrameworkCore.Jet/AccessDatabaseEngine_2016_x64.exe'
-              'x86' = 'https://cirrusredorg.github.io/EntityFrameworkCore.Jet/AccessDatabaseEngine_2016_x86.exe'
-              'silent' = '/passive /quiet /norestart REBOOT=ReallySuppress'
+            # The Office Deployment Tool, which downloads the runtime; AccessRuntime.xml says which architecture.
+            '365' = @{
+              'x64' = 'https://officecdn.microsoft.com/pr/wsus/setup.exe'
+              'x86' = 'https://officecdn.microsoft.com/pr/wsus/setup.exe'
+              'silent' = '/configure AccessRuntime.xml'
             }
           }
           
@@ -197,9 +198,9 @@ jobs:
           $defaultConnection = '${{ matrix.dataAccessProviderType }}' -eq 'ODBC' ? 'DBQ=Jet.accdb' : 'Data Source=Jet.accdb;Persist Security Info=False;'
           echo "defaultConnection=$defaultConnection" >> $env:GITHUB_ENV
 
-          # ACE 2016 crashes the functional suite within minutes; a dump says where. A shard is run up to three times
-          # and each attempt clears the last one's results, so what is uploaded is the last attempt's.
-          $blameCrashArgument = '${{ matrix.aceVersion }}' -eq '2016' ? '--blame-crash' : ''
+          # Should the engine crash the functional suite, a dump says where. A shard is run up to three times and each
+          # attempt clears the last one's results, so what is uploaded is the last attempt's.
+          $blameCrashArgument = '${{ matrix.aceVersion }}' -eq '365' ? '--blame-crash' : ''
           echo "blameCrashArgument=$blameCrashArgument" >> $env:GITHUB_ENV
 
           $matrixId = '${{ matrix.aceVersion }}-${{ matrix.aceArchitecture }}-' + '${{ matrix.dataAccessProviderType }}'.Replace(' ', '') + '${{ matrix.os }}'
@@ -268,8 +269,7 @@ jobs:
       # partway on x86, which is the shape of address-space pressure - so lift the ceiling to 4GB by
       # setting IMAGE_FILE_LARGE_ADDRESS_AWARE (COFF Characteristics 0x0020). Patched directly rather
       # than via editbin so no vcvars environment is needed; signatures are invalidated, which does not
-      # matter on an ephemeral runner. (ACE 2016 dies early on BOTH architectures, so this cannot help
-      # there - its failure is the driver, not address space.)
+      # matter on an ephemeral runner.
       #
       # This runs BEFORE the build: MSBuild keeps worker nodes alive after a build and they hold
       # dotnet.exe open, so patching it afterwards fails with "being used by another process".
@@ -326,6 +326,21 @@ jobs:
       - name: Install Access Database Engine
         shell: pwsh
         run: |
+          if ('${{ matrix.aceVersion }}' -eq '365')
+          {
+              $edition = '${{ matrix.aceArchitecture }}' -eq 'x86' ? '32' : '64'
+              Set-Content AccessRuntime.xml @"
+          <Configuration>
+            <Add OfficeClientEdition="$edition" Channel="Current">
+              <Product ID="AccessRuntimeRetail">
+                <Language ID="en-us" />
+              </Product>
+            </Add>
+            <Updates Enabled="FALSE" />
+            <Display Level="None" AcceptEULA="TRUE" />
+          </Configuration>
+          "@
+          }
           $setupFileName = 'AccessDatabaseEngine_${{ matrix.aceVersion }}_${{ matrix.aceArchitecture }}.exe'
           Invoke-WebRequest '${{ env.aceUrl }}' -OutFile $setupFileName
           & ".\$setupFileName" ${{ env.aceSilentInstallArgument }} | Out-Default

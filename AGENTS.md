@@ -427,7 +427,7 @@ refuse either suite whole in the foreground.
 `.github/workflows/push.yml` runs on every branch. A `Changes` job path-filters the push's **own** delta into two
 flags — `jet` and `libred` — and skips the jobs that don't apply:
 
-- **BuildAndTest** — the Jet matrix: ACE 2010/2016 × x64/x86 × ODBC/OLE DB on `windows-latest`. The x86 legs patch
+- **BuildAndTest** — the Jet matrix: ACE 2010/365 × x64/x86 × ODBC/OLE DB on `windows-latest`. The x86 legs patch
   `IMAGE_FILE_LARGE_ADDRESS_AWARE` onto `dotnet.exe` and the test hosts, because ACE in a 2GB address space dies
   partway through the largest shard.
 - **LibRed** — `LibRed.Engine.Tests` and `LibRed.Core.Tests` on Linux/Windows/macOS + ubuntu-arm/windows-arm,

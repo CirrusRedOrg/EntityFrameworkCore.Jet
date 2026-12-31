@@ -87,7 +87,9 @@ public class CalculatedExpressionQueryAccessTests(ITestOutputHelper output) : Ac
     public void An_expression_is_valued_as_ace_values_it(string expression) =>
         Matches("calcquery-", Setup, EachRow(expression));
 
-    /// <summary><paramref name="expression"/> asked of each row of table M on its own, written out as text.</summary>
+    /// <summary><paramref name="expression"/> asked of each row of table M on its own, written out as text.
+    /// The Id adds nothing to the text: ACE 2016 can crash on a SELECT list that uses no column of its table, and as a
+    /// column of its own it would leave an expression's error to its one value, where alone the error fails the row.</summary>
     internal static string[] EachRow(string expression) =>
-        [.. Enumerable.Range(1, 5).Select(id => $"SELECT IIf(IsNull({expression}), 'NULL', ({expression}) & '') FROM M WHERE Id = {id}")];
+        [.. Enumerable.Range(1, 5).Select(id => $"SELECT IIf(IsNull({expression}), 'NULL' & Left(Id, 0), ({expression}) & '') FROM M WHERE Id = {id}")];
 }

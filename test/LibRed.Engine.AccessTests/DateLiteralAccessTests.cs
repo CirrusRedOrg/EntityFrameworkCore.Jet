@@ -94,8 +94,9 @@ public class DateLiteralAccessTests
             var engine = new QueryEngine(database);
             // Bare, and in parentheses: a select item cuts a literal at a comma before reading it, parentheses keep it
             // whole (A_comma_cuts_a_date_literal_where_ace_splits_a_list).
+            // X is selected too, here and below, because ACE 2016 can crash on a SELECT list that uses no column of its table.
             foreach (string literal in Literals)
-            foreach (string sql in new[] { $"SELECT #{literal}# FROM One", $"SELECT (#{literal}#) FROM One" })
+            foreach (string sql in new[] { $"SELECT #{literal}#, X FROM One", $"SELECT (#{literal}#), X FROM One" })
             {
                 string ace, libred;
                 try
@@ -128,15 +129,15 @@ public class DateLiteralAccessTests
         "SELECT #Jan 2, 2003# FROM One",
         "SELECT X, #Jan 2, 2003# FROM One",
         "SELECT #Jan 2,2003# FROM One",
-        "SELECT (#Jan 2, 2003#) FROM One",
+        "SELECT X, (#Jan 2, 2003#) FROM One",
         "SELECT X + #Jan 2, 2003# FROM One",
         "SELECT (X + #Jan 2, 2003#) FROM One",
         "SELECT (1) + #Jan 2, 2003# FROM One",
         "SELECT Year(#Jan 2, 2003#) + #Jan 2, 2003# FROM One",
         "SELECT DISTINCT #Jan 2, 2003# FROM One",
         "SELECT TOP 1 #Jan 2, 2003# FROM One",
-        "SELECT CStr(#Jan 2, 2003#) FROM One",
-        "SELECT Format(#Jan 2, 2003#, 'yyyy-mm-dd') FROM One",
+        "SELECT X, CStr(#Jan 2, 2003#) FROM One",
+        "SELECT X, Format(#Jan 2, 2003#, 'yyyy-mm-dd') FROM One",
         "SELECT IIf(X = 1, #Jan 2, 2003#, #Jan 3, 2003#) FROM One",
         "SELECT X, Year(#Jan 2, 2003#) FROM One",
         "SELECT X FROM One ORDER BY #Jan 2, 2003#",
@@ -172,7 +173,7 @@ public class DateLiteralAccessTests
         "INSERT INTO One (X, D) VALUES (5, (#Jan 2, 2003#))",
         "INSERT INTO One (X, D) VALUES (Year(#Jan 2, 2003#), #1/2/2003#)",
         "INSERT INTO One (X, D) SELECT 3, #Jan 2, 2003# FROM One WHERE X = 1",
-        "INSERT INTO One (X, D) SELECT 4, (#Jan 2, 2003#) FROM One WHERE X = 1",
+        "INSERT INTO One (X, D) SELECT X + 3, (#Jan 2, 2003#) FROM One WHERE X = 1",
         "DELETE FROM One WHERE D = #Jan 9, 2003#",
         "CREATE TABLE T1 (D DATETIME DEFAULT #Jan 2, 2003#)",
         "CREATE TABLE T2 (D DATETIME DEFAULT (#Jan 2, 2003#))",
@@ -363,7 +364,7 @@ public class DateLiteralAccessTests
             var engine = new QueryEngine(database);
             foreach (string text in Literals.Concat(CdateTexts).Distinct())
             {
-                string sql = $"SELECT CDate('{text}') FROM One";
+                string sql = $"SELECT CDate('{text}'), X FROM One";
                 string ace, libred;
                 try
                 {
@@ -377,7 +378,7 @@ public class DateLiteralAccessTests
                 if (ace != libred) differences.Add($"CDate('{text}'): ACE {ace}, LibRed {libred}");
             }
             foreach ((string text, string expected) in Extensions)
-                CheckExtension(connection, engine, $"SELECT CDate('{text}') FROM One", expected, differences);
+                CheckExtension(connection, engine, $"SELECT CDate('{text}'), X FROM One", expected, differences);
             Assert.True(differences.Count == 0,
                 $"thread locale 0x{GetThreadLocale():X4}, culture {CultureInfo.CurrentCulture.Name}:\n" + string.Join("\n", differences));
         }

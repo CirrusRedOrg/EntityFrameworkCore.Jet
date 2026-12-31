@@ -110,12 +110,13 @@ public class VbaValueQueryAccessTests(ITestOutputHelper output) : AceQueryParity
         "SELECT First(IsNull([A])) & '' FROM M", "SELECT Avg(IsNull([A])) & '' FROM M",
         // Whole-number arithmetic past a Long's range: a Double as a value and as text, an overflow stored into a plain
         // Long result. (2147483647*2 alone is not read as a value: OLE DB cannot hand back the column ACE gives it,
-        // "Unknown OLEDB data type: 0x0005", so its VarType and text stand for it.)
+        // "Unknown OLEDB data type: 0x0005", so its VarType and text stand for it.) Id is selected beside
+        // constants, here and below, because ACE 2016 can crash on a SELECT list that uses no column of its table.
         "SELECT [Qty]*1000000000 FROM O", "SELECT 2147483647+[Qty] FROM O", "SELECT -2147483647-[Qty] FROM O", "SELECT [I]*[I] FROM O",
-        "SELECT CInt(200)*CInt(200) FROM O", "SELECT [I]+32767 FROM O", "SELECT [Qty]*[Qty] FROM O",
-        "SELECT VarType([Qty]*1000000000), ([Qty]*1000000000) & '' FROM O", "SELECT VarType(2147483647*2), (2147483647*2) & '' FROM O",
+        "SELECT CInt(200)*CInt(200), Id FROM O", "SELECT [I]+32767 FROM O", "SELECT [Qty]*[Qty] FROM O",
+        "SELECT VarType([Qty]*1000000000), ([Qty]*1000000000) & '' FROM O", "SELECT VarType(2147483647*2), (2147483647*2) & '', Id FROM O",
         "SELECT VarType(2147483647+[Qty]), (2147483647+[Qty]) & '' FROM O", "SELECT VarType(-2147483647-[Qty]), (-2147483647-[Qty]) & '' FROM O",
-        "SELECT VarType([I]*[I]), ([I]*[I]) & '' FROM O", "SELECT VarType(CInt(200)*CInt(200)), (CInt(200)*CInt(200)) & '' FROM O",
+        "SELECT VarType([I]*[I]), ([I]*[I]) & '' FROM O", "SELECT VarType(CInt(200)*CInt(200)), (CInt(200)*CInt(200)) & '', Id FROM O",
         "SELECT VarType([I]+32767), ([I]+32767) & '' FROM O", "SELECT VarType([Qty]*[Qty]), ([Qty]*[Qty]) & '' FROM O",
         "SELECT IIf([Qty]>0, [Qty]*1000000000, 0) FROM O",
         // CByte gives an Integer, inside an aggregate and arithmetic too. (Its sum is not asked: whole-number arithmetic
@@ -132,7 +133,7 @@ public class VbaValueQueryAccessTests(ITestOutputHelper output) : AceQueryParity
         "SELECT -IIf([Id] = 1, CByte([Qty]), CByte([Qty])), VarType(IIf([Id] = 1, CByte([Qty]), CByte([Qty]))) FROM O",
         // The date parts, Asc and AscW are Integers, as Sgn is.
         "SELECT Year(#2003-09-29 10:20:30#), Month(#2003-09-29#), Day(#2003-09-29#), Hour(#2003-09-29 10:20:30#), "
-            + "Minute(#2003-09-29 10:20:30#), Second(#2003-09-29 10:20:30#), Weekday(#2003-09-29#), Asc('A'), AscW('A') FROM O",
+            + "Minute(#2003-09-29 10:20:30#), Second(#2003-09-29 10:20:30#), Weekday(#2003-09-29#), Asc('A'), AscW('A'), Id FROM O",
         "SELECT Sgn([Qty]), Sgn(-2.5), Sgn([I]), VarType(Sgn([Qty])) FROM O",
         // The negation of an Integer or a Boolean is an Integer.
         "SELECT -[I], -True, -CInt(3), -CByte([Qty]), VarType(-[I]), VarType(-True) FROM O",
@@ -147,16 +148,16 @@ public class VbaValueQueryAccessTests(ITestOutputHelper output) : AceQueryParity
         "SELECT Max(IsNull(A)) & '' FROM G",
         // A number written with a leading point, its type and value; after a keyword with no space; after a column or a
         // parenthesis, where it is no number.
-        "SELECT .5, -.5, .5E-1, .5e2, .0, .00, -.0, 0.0 FROM M WHERE Id = 1",
-        "SELECT VarType(.5), VarType(-.5), VarType(.5E-1), VarType(.5e2), VarType(.0), VarType(.00), VarType(-.0), VarType(0.0) FROM M WHERE Id = 1",
-        "SELECT 7 Mod.5e1, (Not.5) & '', (0 Or.5) & '', (1 And.5) & '', VarType(7 Mod.5e1) FROM M WHERE Id = 1",
+        "SELECT .5, -.5, .5E-1, .5e2, .0, .00, -.0, 0.0, Id FROM M WHERE Id = 1",
+        "SELECT VarType(.5), VarType(-.5), VarType(.5E-1), VarType(.5e2), VarType(.0), VarType(.00), VarType(-.0), VarType(0.0), Id FROM M WHERE Id = 1",
+        "SELECT 7 Mod.5e1, (Not.5) & '', (0 Or.5) & '', (1 And.5) & '', VarType(7 Mod.5e1), Id FROM M WHERE Id = 1",
         "SELECT [Qty].5 FROM M WHERE Id = 1", "SELECT (1).5 FROM M WHERE Id = 1",
         // Half a surrogate pair as stored: whole, through the functions over text and its bytes, compared, sorted and joined.
         // Row 4 has no second character, and AscW('') is an error to both.
         "SELECT Id, AscW(X) & '', Len(X), AscW(Mid(X, 2, 1)) & '', Len(Y), AscW(Mid(Y, 3, 1)) & '' FROM H WHERE Id < 4 ORDER BY Id",
         "SELECT Id, Len(M), AscW(Right(M, 1)) & '', B, AscW(Mid(B, 2, 1)) & '', LenB(X) & '', AscW(MidB(X, 3, 2)) & '' FROM H WHERE Id < 3 ORDER BY Id",
-        "SELECT AscW(MidB('a' & ChrW(-10179), 3, 2)) & '', AscW(StrReverse('a' & ChrW(-10179))) & '', AscW(LeftB(ChrW(-10179), 2)) & '' FROM O",
-        "SELECT AscW(StrConv(ChrW(-10179), 64)) & '', AscW(Mid(StrConv(ChrW(-10179), 64), 2, 1)) & '' FROM O",
+        "SELECT AscW(MidB('a' & ChrW(-10179), 3, 2)) & '', AscW(StrReverse('a' & ChrW(-10179))) & '', AscW(LeftB(ChrW(-10179), 2)) & '', Id FROM O",
+        "SELECT AscW(StrConv(ChrW(-10179), 64)) & '', AscW(Mid(StrConv(ChrW(-10179), 64), 2, 1)) & '', Id FROM O",
         "SELECT B FROM H WHERE Id = 1 UNION ALL SELECT 'a' & ChrW(-10179) FROM O",
         "SELECT Id FROM H WHERE X = 'A' & ChrW(-10240) ORDER BY Id", "SELECT Id FROM H ORDER BY X, Id", "SELECT A.Id, B.Id FROM H AS A, H AS B WHERE A.X = B.X ORDER BY A.Id, B.Id",
         "SELECT AscW(Mid(X, 2, 1)) & '', Len(X) FROM HD",
@@ -165,7 +166,7 @@ public class VbaValueQueryAccessTests(ITestOutputHelper output) : AceQueryParity
             "+W > '1'", "+W < '5'", "CVDate(W) < '5'", "+W = +'7'", "+W = Trim('7')", "+W = 7", "+W In ('7')", "+W = (W & '')", "CVDate(W) = (W & '')", "W = #1/6/1900#", "+W = #1/6/1900#"])
             .Select(w => $"SELECT Id FROM DT WHERE {w} ORDER BY Id"),
         // A unary plus as a result column, a sort and grouping key and a search value.
-        "SELECT +[Qty], +[Id] FROM M ORDER BY Id", "SELECT +[Price] FROM M ORDER BY Id", "SELECT +[A] FROM M ORDER BY Id", "SELECT +7, +'7', +1.50, +#2003-09-29# FROM O",
+        "SELECT +[Qty], +[Id] FROM M ORDER BY Id", "SELECT +[Price] FROM M ORDER BY Id", "SELECT +[A] FROM M ORDER BY Id", "SELECT +7, +'7', +1.50, +#2003-09-29#, Id FROM O",
         "SELECT Id FROM M ORDER BY +[Qty] DESC", "SELECT +[YN] & '', Count(*) FROM M GROUP BY +[YN] ORDER BY +[YN]", "SELECT Qty, Id FROM M ORDER BY +1, Id", "SELECT Qty, Id FROM M ORDER BY 1, Id",   // +1 is a constant, not the first column
         "SELECT Id FROM M WHERE Id = +3", "SELECT Id FROM M WHERE +Id = 3", "SELECT Id FROM M WHERE Id > +3 ORDER BY Id", "SELECT Id FROM M WHERE Id = +'3'", "SELECT Id FROM M WHERE A = +'hello'",
         "SELECT Id FROM M WHERE +'3' = Id", "SELECT Id FROM M WHERE Qty = +'7'", "SELECT Id FROM M WHERE Id + 0 = +'3'", "SELECT Id FROM M WHERE +Id = +'3'", "SELECT Id FROM M WHERE +Id = '3'",

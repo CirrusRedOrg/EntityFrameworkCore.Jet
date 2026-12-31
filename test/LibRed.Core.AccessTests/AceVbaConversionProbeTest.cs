@@ -50,14 +50,15 @@ public class AceVbaConversionRegressionTests(ITestOutputHelper output)
     };
 
     /// <summary>Runs one expression and logs its value, plus ACE's own TypeName/VarType for it. Never throws:
-    /// a rejected expression is a result too (e.g. if CBool refuses a numeric string).</summary>
+    /// a rejected expression is a result too (e.g. if CBool refuses a numeric string). `Id` is selected beside each
+    /// constant because ACE 2016 can crash without a column (see CollationQueryProbeTests).</summary>
     private void Report(OleDbConnection c, string label, string expr)
     {
         string value, type;
-        try { value = Describe(Scalar(c, $"SELECT {expr} FROM `P`")); }
+        try { value = Describe(Scalar(c, $"SELECT {expr}, `Id` FROM `P`")); }
         catch (OleDbException ex) { value = $"<ACE error: {ex.Message.Trim()}>"; }
 
-        try { type = $"{Scalar(c, $"SELECT TypeName({expr}) FROM `P`")}/{Scalar(c, $"SELECT VarType({expr}) FROM `P`")}"; }
+        try { type = $"{Scalar(c, $"SELECT TypeName({expr}), `Id` FROM `P`")}/{Scalar(c, $"SELECT VarType({expr}), `Id` FROM `P`")}"; }
         catch (OleDbException) { type = "-"; }
 
         output.WriteLine($"{label,-22} {expr,-26} = {value,-46} TypeName/VarType: {type}");
@@ -122,42 +123,42 @@ public class AceVbaConversionRegressionTests(ITestOutputHelper output)
             //    column, a literal, anything. So there is no ACE behaviour for LibRed's CDEC to match: LibRed
             //    accepting CDec is a superset of ACE, not a parity obligation. CCur is the supported route to a
             //    decimal, and it quantises to 4 dp.
-            Assert.Throws<OleDbException>(() => Scalar(conn, "SELECT CDec(1) FROM `P`"));
+            Assert.Throws<OleDbException>(() => Scalar(conn, "SELECT CDec(1), `Id` FROM `P`"));
 
             // 2. CCur quantises to 4 dp and reports as Currency (vbCurrency = 6) - matches the evaluator's
             //    Math.Round(Convert.ToDecimal(v), 4).
-            Assert.Equal(0.3333m, Assert.IsType<decimal>(Scalar(conn, "SELECT CCur(1/3) FROM `P`")));
+            Assert.Equal(0.3333m, Assert.IsType<decimal>(Scalar(conn, "SELECT CCur(1/3), `Id` FROM `P`")));
 
             // 3. CStr formats a Double at 15 significant digits - the OA/VB convention, NOT .NET Core 3.0+'s
             //    shortest-round-trippable form. LibRed's Convert.ToString(double) returns "0.30000000000000004"
             //    and "0.333333333333333333" respectively, so this is a real parity gap.
-            Assert.Equal("0.3", Scalar(conn, "SELECT CStr(0.1+0.2) FROM `P`"));
-            Assert.Equal("0.333333333333333", Scalar(conn, "SELECT CStr(1/3) FROM `P`"));
+            Assert.Equal("0.3", Scalar(conn, "SELECT CStr(0.1+0.2), `Id` FROM `P`"));
+            Assert.Equal("0.333333333333333", Scalar(conn, "SELECT CStr(1/3), `Id` FROM `P`"));
 
             // 4. Booleans convert as VARIANT_BOOL: True is -1, not 1. Convert.ToInt16(true) gives 1, so
             //    CInt/CLng/CDbl on a Boolean are all wrong in LibRed today. Note CStr(True) is "-1" here, NOT
             //    "True" as VBA proper would render it - JES differs from the VBA runtime, which is exactly why
             //    this is probed rather than assumed.
-            Assert.Equal((short)-1, Scalar(conn, "SELECT CInt(True) FROM `P`"));
-            Assert.Equal(-1, Scalar(conn, "SELECT CLng(True) FROM `P`"));
-            Assert.Equal(-1d, Scalar(conn, "SELECT CDbl(True) FROM `P`"));
-            Assert.Equal("-1", Scalar(conn, "SELECT CStr(True) FROM `P`"));
+            Assert.Equal((short)-1, Scalar(conn, "SELECT CInt(True), `Id` FROM `P`"));
+            Assert.Equal(-1, Scalar(conn, "SELECT CLng(True), `Id` FROM `P`"));
+            Assert.Equal(-1d, Scalar(conn, "SELECT CDbl(True), `Id` FROM `P`"));
+            Assert.Equal("-1", Scalar(conn, "SELECT CStr(True), `Id` FROM `P`"));
 
             // 5. CBool accepts numeric strings and non-integral numbers; Convert.ToBoolean("-1") throws a
             //    FormatException, so LibRed rejects input ACE accepts.
-            Assert.Equal((short)-1, Scalar(conn, "SELECT CBool('-1') FROM `P`"));
-            Assert.Equal((short)-1, Scalar(conn, "SELECT CBool(0.5) FROM `P`"));
+            Assert.Equal((short)-1, Scalar(conn, "SELECT CBool('-1'), `Id` FROM `P`"));
+            Assert.Equal((short)-1, Scalar(conn, "SELECT CBool(0.5), `Id` FROM `P`"));
 
             // Pin the remaining values emitted by the diagnostic table as well; the output is explanatory,
             // not an unasserted exploratory branch.
-            Assert.Equal(58.6000m, Scalar(conn, "SELECT CCur(`D`) FROM `P`"));
-            Assert.Equal("58.6", Scalar(conn, "SELECT CStr(`D`) FROM `P`"));
+            Assert.Equal(58.6000m, Scalar(conn, "SELECT CCur(`D`), `Id` FROM `P`"));
+            Assert.Equal("58.6", Scalar(conn, "SELECT CStr(`D`), `Id` FROM `P`"));
             // Do not pin OLE DB's CLR box here: computed values are frequently widened or otherwise
             // misrepresented by the provider. The numeric result is the contract (JetDataReader normalizes it).
-            Assert.Equal(-1f, Convert.ToSingle(Scalar(conn, "SELECT CSng(True) FROM `P`")));
-            Assert.Equal(-1.0000m, Scalar(conn, "SELECT CCur(True) FROM `P`"));
-            Assert.Throws<OleDbException>(() => Scalar(conn, "SELECT CByte(True) FROM `P`"));
-            Assert.Equal((short)-1, Scalar(conn, "SELECT CBool('True') FROM `P`"));
+            Assert.Equal(-1f, Convert.ToSingle(Scalar(conn, "SELECT CSng(True), `Id` FROM `P`")));
+            Assert.Equal(-1.0000m, Scalar(conn, "SELECT CCur(True), `Id` FROM `P`"));
+            Assert.Throws<OleDbException>(() => Scalar(conn, "SELECT CByte(True), `Id` FROM `P`"));
+            Assert.Equal((short)-1, Scalar(conn, "SELECT CBool('True'), `Id` FROM `P`"));
         }
         finally { TemporaryDatabase.Delete(path); }
     }
@@ -214,12 +215,12 @@ public class AceVbaConversionRegressionTests(ITestOutputHelper output)
             // ToPositiveInfinity. This is what LibRed already does - decimal.Round without a mode is ToEven
             // in JetTypeCodec.Encode and IndexKeyCodec.EncodeFixed - so the two agree.
             // ---------------------------------------------------------------------------------------------
-            Assert.Equal(0.0312m, Scalar(conn, "SELECT CCur(CDbl(0.03125)) FROM `P`"));
-            Assert.Equal(0.1562m, Scalar(conn, "SELECT CCur(CDbl(0.15625)) FROM `P`"));
-            Assert.Equal(0.2812m, Scalar(conn, "SELECT CCur(CDbl(0.28125)) FROM `P`"));
-            Assert.Equal(0.0938m, Scalar(conn, "SELECT CCur(CDbl(0.09375)) FROM `P`"));
-            Assert.Equal(-0.0312m, Scalar(conn, "SELECT CCur(CDbl(-0.03125)) FROM `P`"));
-            Assert.Equal(-0.0938m, Scalar(conn, "SELECT CCur(CDbl(-0.09375)) FROM `P`"));
+            Assert.Equal(0.0312m, Scalar(conn, "SELECT CCur(CDbl(0.03125)), `Id` FROM `P`"));
+            Assert.Equal(0.1562m, Scalar(conn, "SELECT CCur(CDbl(0.15625)), `Id` FROM `P`"));
+            Assert.Equal(0.2812m, Scalar(conn, "SELECT CCur(CDbl(0.28125)), `Id` FROM `P`"));
+            Assert.Equal(0.0938m, Scalar(conn, "SELECT CCur(CDbl(0.09375)), `Id` FROM `P`"));
+            Assert.Equal(-0.0312m, Scalar(conn, "SELECT CCur(CDbl(-0.03125)), `Id` FROM `P`"));
+            Assert.Equal(-0.0938m, Scalar(conn, "SELECT CCur(CDbl(-0.09375)), `Id` FROM `P`"));
 
             // The column takes the same rule as the function: the coercion is the Currency type's, not CCur's.
             Assert.Equal(0.0312m, Scalar(conn, "SELECT `C` FROM `P` WHERE `Id` = 0"));
@@ -227,8 +228,8 @@ public class AceVbaConversionRegressionTests(ITestOutputHelper output)
             Assert.Equal(-0.0938m, Scalar(conn, "SELECT `C` FROM `P` WHERE `Id` = 5"));
 
             // And it is rounding, not truncation, away from the midpoints.
-            Assert.Equal(0m, Scalar(conn, "SELECT CCur(CDbl(0.00004)) FROM `P`"));
-            Assert.Equal(0.0001m, Scalar(conn, "SELECT CCur(CDbl(0.00006)) FROM `P`"));
+            Assert.Equal(0m, Scalar(conn, "SELECT CCur(CDbl(0.00004)), `Id` FROM `P`"));
+            Assert.Equal(0.0001m, Scalar(conn, "SELECT CCur(CDbl(0.00006)), `Id` FROM `P`"));
         }
         finally { TemporaryDatabase.Delete(path); }
     }

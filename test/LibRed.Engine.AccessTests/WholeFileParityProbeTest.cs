@@ -1770,7 +1770,8 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
                 "ORDER BY ((a.D * 100 + b.D * 10 + c.D) * 7919) MOD 1000",
             "CREATE TABLE Prefixed (K TEXT(100))",
             "CREATE INDEX ixPrefixed ON Prefixed (K)",
-            "INSERT INTO Prefixed (K) SELECT 'same' FROM Tens AS a, Tens AS b, Tens AS c WHERE a.D < 5",
+            // a.D adds nothing to the text; ACE 2016 can crash on a SELECT list that uses no column of its tables.
+            "INSERT INTO Prefixed (K) SELECT 'same' & Left(a.D, 0) FROM Tens AS a, Tens AS b, Tens AS c WHERE a.D < 5",
             "DELETE FROM Prefixed",
         ]);
 

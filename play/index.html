@@ -7,22 +7,23 @@
     <title>LibRed SQL Playground</title>
     <!-- Relative, so the same build works at the site's /play/ path and from a local server's root. -->
     <base href="./" />
-    <link href="_framework/dotnet.slxqaac8ag.js" rel="preload" as="script" fetchpriority="high" crossorigin="anonymous" integrity="sha256-oJ6+dwegWj9Kuk+dokcC2oQI/UtJIdDt4JZSXWV4hZw=" />
+    <link rel="icon" href="../favicon.svg" />
+    <link href="_framework/dotnet.y21hv3v6hr.js" rel="preload" as="script" fetchpriority="high" crossorigin="anonymous" integrity="sha256-RgVUroXqqFHCEt0/6/qEtde3NaL0ox04K3PIVRf+jRs=" />
     <link rel="stylesheet" href="css/app.css" />
     <script type="importmap">{
   "imports": {
-    "./_framework/dotnet.native.js": "./_framework/dotnet.native.gyn70opcq7.js",
-    "./_framework/dotnet.runtime.js": "./_framework/dotnet.runtime.uyfhwbfd13.js",
-    "./_framework/dotnet.js": "./_framework/dotnet.slxqaac8ag.js"
+    "./_framework/dotnet.native.js": "./_framework/dotnet.native.816pn5h37b.js",
+    "./_framework/dotnet.runtime.js": "./_framework/dotnet.runtime.er77secmon.js",
+    "./_framework/dotnet.js": "./_framework/dotnet.y21hv3v6hr.js"
   },
   "scopes": {},
   "integrity": {
-    "./_framework/dotnet.js": "sha256-oJ6+dwegWj9Kuk+dokcC2oQI/UtJIdDt4JZSXWV4hZw=",
-    "./_framework/dotnet.native.gyn70opcq7.js": "sha256-CGXO5wJDgp4QyoSfSYv0JaZ1uC6L0dqruBFTPjXyxRc=",
-    "./_framework/dotnet.native.js": "sha256-CGXO5wJDgp4QyoSfSYv0JaZ1uC6L0dqruBFTPjXyxRc=",
-    "./_framework/dotnet.runtime.js": "sha256-FsddKLA9kAdfVKI0lZFago0rrc/gNe0yrVtP7+D/qN0=",
-    "./_framework/dotnet.runtime.uyfhwbfd13.js": "sha256-FsddKLA9kAdfVKI0lZFago0rrc/gNe0yrVtP7+D/qN0=",
-    "./_framework/dotnet.slxqaac8ag.js": "sha256-oJ6+dwegWj9Kuk+dokcC2oQI/UtJIdDt4JZSXWV4hZw="
+    "./_framework/dotnet.js": "sha256-RgVUroXqqFHCEt0/6/qEtde3NaL0ox04K3PIVRf+jRs=",
+    "./_framework/dotnet.native.816pn5h37b.js": "sha256-zGXiJ+npZsYxD0d1nYlvAtdFWhib8BblrcthbR6YiSk=",
+    "./_framework/dotnet.native.js": "sha256-zGXiJ+npZsYxD0d1nYlvAtdFWhib8BblrcthbR6YiSk=",
+    "./_framework/dotnet.runtime.er77secmon.js": "sha256-9gh2lBvX2GO80YcJjiqlkvTqf7geSLspIBdC3d43do0=",
+    "./_framework/dotnet.runtime.js": "sha256-9gh2lBvX2GO80YcJjiqlkvTqf7geSLspIBdC3d43do0=",
+    "./_framework/dotnet.y21hv3v6hr.js": "sha256-RgVUroXqqFHCEt0/6/qEtde3NaL0ox04K3PIVRf+jRs="
   }
 }</script>
 </head>
@@ -44,6 +45,16 @@
         <a href="." class="reload">Reload</a>
         <span class="dismiss">🗙</span>
     </div>
+    <script>
+        // Hands a database from the page's memory to the browser's own download.
+        window.saveFile = async (name, contents) => {
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(new Blob([await contents.arrayBuffer()]));
+            link.download = name;
+            link.click();
+            URL.revokeObjectURL(link.href);
+        };
+    </script>
     <script src="_framework/blazor.webassembly.js"></script>
 </body>
 

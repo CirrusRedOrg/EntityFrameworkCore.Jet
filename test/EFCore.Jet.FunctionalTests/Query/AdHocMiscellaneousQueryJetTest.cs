@@ -2024,13 +2024,13 @@ FROM `TestEntities` AS `t`
 WHERE EXISTS (
     SELECT 1
     FROM (SELECT CLNG(?) AS `Value`
-    FROM (SELECT COUNT(*) FROM `TestEntities`) AS `i_0`
+    FROM (SELECT COUNT(*) FROM `#Dual`) AS `i_0`
     UNION
     SELECT ? AS `Value`
-    FROM (SELECT COUNT(*) FROM `TestEntities`) AS `i_1`
+    FROM (SELECT COUNT(*) FROM `#Dual`) AS `i_1`
     UNION
     SELECT ? AS `Value`
-    FROM (SELECT COUNT(*) FROM `TestEntities`) AS `i_2`) AS `i`
+    FROM (SELECT COUNT(*) FROM `#Dual`) AS `i_2`) AS `i`
     WHERE `i`.`Value` = `t`.`Id`)
 """,
                 //
@@ -2055,13 +2055,13 @@ FROM `TestEntities` AS `t`
 WHERE EXISTS (
     SELECT 1
     FROM (SELECT CLNG(1) AS `Value`
-    FROM (SELECT COUNT(*) FROM `TestEntities`) AS `i_0`
+    FROM (SELECT COUNT(*) FROM `#Dual`) AS `i_0`
     UNION
     SELECT 2 AS `Value`
-    FROM (SELECT COUNT(*) FROM `TestEntities`) AS `i_1`
+    FROM (SELECT COUNT(*) FROM `#Dual`) AS `i_1`
     UNION
     SELECT 3 AS `Value`
-    FROM (SELECT COUNT(*) FROM `TestEntities`) AS `i_2`) AS `i`
+    FROM (SELECT COUNT(*) FROM `#Dual`) AS `i_2`) AS `i`
     WHERE `i`.`Value` = `t`.`Id`)
 """,
                 //

@@ -109,6 +109,67 @@ public class DateTime2CreatedDatabaseAccessTests : TempDatabaseTest
         finally { TemporaryDatabase.Delete(path); }
     }
 
+    // An unindexed = or range over the column against a date runs in ACE and matches by the instant, a precision-0 and a
+    // precision-7 field of one instant alike; with an index, = seeks the precision-7 key alone. (ACE fails such a
+    // predicate only once the column holds an OLE DB DBTIMESTAMP, data-types.md.)
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_datetime2_column_compared_with_a_date_matches_ace_with_and_without_an_index(bool indexed)
+    {
+        RequireDateTime2();
+        string path = TemporaryDatabase.CreatePath("dt2-compare-");
+        JetDatabase.Create(path);
+        try
+        {
+            using (var connection = AceTestDatabase.Open(path))
+                foreach (string sql in new[]
+                {
+                    "CREATE TABLE EKey (Id LONG, K DATETIME2, L DATETIME)",
+                    "INSERT INTO EKey VALUES (1, '2021-03-04 05:06:07', #2021-03-04 05:06:07#)",
+                    "INSERT INTO EKey VALUES (2, '2021-03-05 05:06:07', #2021-03-05 05:06:07#)",
+                    "INSERT INTO EKey (Id) VALUES (3)",
+                    "INSERT INTO EKey VALUES (4, '2021-03-04 05:06:07', #2021-03-04 05:06:07#)",
+                    "UPDATE EKey SET K = K WHERE Id = 4",   // precision 0, the SQL-DDL column's
+                }.Concat(indexed ? ["CREATE INDEX IX_K ON EKey (K)"] : []))
+                {
+                    using OleDbCommand command = connection.CreateCommand();
+                    command.CommandText = sql;
+                    command.ExecuteNonQuery();
+                }
+            string[] queries =
+            [
+                "SELECT Id FROM EKey WHERE K = #2021-03-04 05:06:07#",
+                "SELECT Id FROM EKey WHERE K > #2021-03-04 12:00:00#",
+                "SELECT Id FROM EKey WHERE K < #2021-03-05#",
+                "SELECT Id FROM EKey WHERE K BETWEEN #2021-03-01# AND #2021-03-31#",
+                "SELECT Id FROM EKey WHERE K <> #2021-03-04 05:06:07#",
+                "SELECT Id FROM EKey WHERE K = L",
+                "SELECT Id FROM EKey WHERE K IS NULL",
+                "SELECT Id FROM EKey WHERE Year(K) = 2021",
+            ];
+            var differences = new List<string>();
+            using (var connection = AceTestDatabase.Open(path))
+            using (var db = JetDatabase.Open(path, readOnly: true))
+            {
+                var engine = new QueryEngine(db);
+                foreach (string sql in queries)
+                {
+                    using OleDbCommand command = connection.CreateCommand();
+                    command.CommandText = sql;
+                    var ace = new List<int>();
+                    using (OleDbDataReader reader = command.ExecuteReader())
+                        while (reader.Read()) ace.Add(reader.GetInt32(0));
+                    int[] libred = [.. engine.ExecuteQuery(sql).Rows.Select(r => (int)r[0]!).Order()];
+                    if (!ace.Order().SequenceEqual(libred))
+                        differences.Add($"{sql}: ACE [{string.Join(",", ace.Order())}], LibRed [{string.Join(",", libred)}]");
+                }
+            }
+            Assert.True(differences.Count == 0, string.Join("\n", differences));
+        }
+        finally { TemporaryDatabase.Delete(path); }
+    }
+
     // ACE's UPDATE stores a Date/Time Extended value in the column's own fractional precision, descriptor 0x0C
     // (verified: 0 stores whole seconds, 3 three places, 7 all seven; INSERT stores seven whatever it holds). A column
     // LibRed creates carries Access's 7, so ACE's own UPDATE keeps every place — where one made by ACE's SQL DDL,

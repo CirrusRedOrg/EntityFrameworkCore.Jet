@@ -8530,7 +8530,7 @@ public partial class AccessSqlParser : Parser {
 		public IToken _DOT;
 		public IList<IToken> _separators = new List<IToken>();
 		public IToken _BANG;
-		public IToken _tset3446;
+		public IToken _tset3448;
 		public MemberNameContext _memberName;
 		public IList<MemberNameContext> _rest = new List<MemberNameContext>();
 		[System.Diagnostics.DebuggerNonUserCode] public IdentifierContext identifier() {
@@ -8582,16 +8582,16 @@ public partial class AccessSqlParser : Parser {
 					{
 					{
 					State = 1243;
-					_localctx._tset3446 = TokenStream.LT(1);
+					_localctx._tset3448 = TokenStream.LT(1);
 					_la = TokenStream.LA(1);
 					if ( !(_la==DOT || _la==BANG) ) {
-						_localctx._tset3446 = ErrorHandler.RecoverInline(this);
+						_localctx._tset3448 = ErrorHandler.RecoverInline(this);
 					}
 					else {
 						ErrorHandler.ReportMatch(this);
 					    Consume();
 					}
-					_localctx._separators.Add(_localctx._tset3446);
+					_localctx._separators.Add(_localctx._tset3448);
 					State = 1244;
 					_localctx._memberName = memberName();
 					_localctx._rest.Add(_localctx._memberName);

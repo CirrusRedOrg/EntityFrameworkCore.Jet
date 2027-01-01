@@ -93,7 +93,17 @@ public partial class ComplexColumnCreationAccessTests(ITestOutputHelper output)
         { "T" + new string('t', 40) + "Z", "Col" + new string('k', 30) + "Z" },
         { "Short", "C" + new string('c', 62) + "Z" },
         { "Spaced Table", "My Col #1" },
+        // A table name the collation gives no weight, so the value id and the owner link key equal. A column of the very
+        // same name is left out: ACE cannot query its [name].Value, in the file DAO makes either (measured).
+        { "ខ្មែរ", "X" },
+        { "ខ្មែរ", "Xខ្មែរ" },
     };
+
+    [Fact]
+    public void An_attachment_on_a_table_whose_name_has_no_weight() =>
+        Compare(false, 0, "ខ្មែរ", [("X", DaoAttachment)],
+            dao: db => CreateTable(db, "ខ្មែរ", ("X", DaoAttachment)),
+            libred: db => db.CreateTable("ខ្មែរ", [Kinds[DaoAttachment]("X")]));
 
     [Theory]
     [MemberData(nameof(Names))]
@@ -171,6 +181,11 @@ public partial class ComplexColumnCreationAccessTests(ITestOutputHelper output)
     {
         object? engine = AceTestDatabase.CreateDaoEngine();
         Assert.SkipWhen(engine is null, "DAO is not available in this process.");
+        // A table name of no weight, so the value id and the owner link key equal. Only the Microsoft 365 runtime has
+        // DATETIME2, which tells it from ACE 2010 and the 2016 redistributable.
+        if (owner == "ខ្មែរ")
+            Assert.SkipUnless(AceTestDatabase.SupportsColumnType(TestDatabases.NorthwindAccdb, "DATETIME2"),
+                "This ACE adds a GUID to an owner link whose name keys equal to the value id's; the Microsoft 365 runtime keeps both names.");
         string seed = TemporaryDatabase.CreatePath("complex-parity-seed-");
         string daoPath = "", libredPath = "";
         try

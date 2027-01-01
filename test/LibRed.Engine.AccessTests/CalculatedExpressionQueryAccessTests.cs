@@ -30,6 +30,12 @@ public class CalculatedExpressionQueryAccessTests(ITestOutputHelper output) : Ac
         "[A] & [A]", "IsNull([A] & [A])", "IsNull([Qty])", "[Qty]/0", "[A] * [Qty]", "'abc' * [Qty]", "-[A]", "[A] > 1",
         "[A] <> False", "[A] = [Qty]+0", "[A] > - 1", "[A] > -1", "[A] In ([Qty]+0)", "String(3,65)", "Choose(1.6,'a','b')",
         "Choose([Qty],'a','b')", "String(3,[Qty])", "[Qty] = True",
+        // Choose reads its index as CSng does before truncating it: what a Single rounds to a whole number is that
+        // number, by the Single's own precision, and past its range is an overflow.
+        "Choose(0.99999999,'a','b')", "Choose(1.99999999,'a','b','c')", "Choose(1.9999999,'a','b','c')",
+        "Choose(2.9999999,'a','b','c')", "Choose(3.99999999,'a','b','c')", "Choose(1.99999,'a','b')",
+        "Choose(1.99995,'a','b')", "Choose('2.9999999','a','b','c')", "Choose([Qty]-0.00000001,'a','b','c')",
+        "Choose(3.402823E38,'a','b')", "Choose(3.4028236E38,'a','b')",
         // A sign and ^: a minus written against a digit is the number's, ^ is left-associative.
         "-2^2", "-[Qty]^2", "Str(-[Qty]^2)", "2^3^2", "2^-2^2", "- 2^2", "-.5^2", "2^+3", "2^+3^2", "2^-[Qty]^2",
         // Whole-number arithmetic, and a Long past its range becoming a Double.
@@ -60,6 +66,17 @@ public class CalculatedExpressionQueryAccessTests(ITestOutputHelper output) : Ac
         "[YN]", "Str([YN])", "Len([YN])", "UCase([YN])", "Asc([YN])", "[YN] = '-1'", "-[YN]", "IIf([YN],'y','n')",
         // Case by ACE's own table (VbaValueQueryAccessTests asks the letters ACE leaves as they are).
         "UCase([A])", "LCase([A])",
+        // The longest count is 1073741823, and Mid's start may be one more; a Null character is Null whatever the count.
+        "Left([A],1073741823)", "Left([A],1073741824)", "Right([A],1073741823)", "Right([A],1073741824)",
+        "Mid([A],1,1073741823)", "Mid([A],1,1073741824)", "Mid([A],1073741824,1)", "Mid([A],1073741825,1)",
+        "Len(Space(1073741824))", "Len(String(1073741824,'a'))", "String(1073741824,[A])", "String(-1,[A])",
+        // A unary plus gives its operand's value, but computed rather than written.
+        "+'7.0' = 7", "'7.0' = +7", "+7 = '7'", "+7 = '7.0'", "7 = +'7'", "+'7' = '7'", "+'a' = 'A'", "+'abc' = 7", "+(+'7') = 7",
+        "+[A] = 'hello'", "+[A] > 'a'", "+[A] > 1", "+[Qty] = 7", "+[Qty] = '7'", "+[Qty] = '7.0'", "+1.5 = '1.5'", "+[Price] = '12.5'",
+        "+True = '-1'", "+False = '0'", "[A] > +1", "[A] <> +False", "+'7' In (7)", "7 In (+'7')", "+'7' Between 1 And 9", "'7' Between +1 And +9",
+        "+'7'", "+[A]", "+[Qty]", "+[Price]", "+Null", "(+'7') + 1", "+'7' + '8'", "+[A] & 'x'", "+IsNull([A])", "+IsNull([A]) & 'x'", "Str(+IsNull([A]))",
+        "Len(+IsNull([A]))", "+[YN]", "+[YN] & 'x'", "+[Price] + [Qty]/32", "-+2^2", "+-2^2", "+2^2", "+[Qty]^2", "+#2003-09-29# + 1", "2^+3^2", "IIf(+'0','y','n')",
+        "IIf([Qty]>0,+[Qty],0) = '7'", "+IIf([Qty]>0,7,0) = '7'",
     ];
 
     // Each row on its own, so one row's error hides no other, its value written out as text so a Variant compares by
@@ -70,7 +87,9 @@ public class CalculatedExpressionQueryAccessTests(ITestOutputHelper output) : Ac
     public void An_expression_is_valued_as_ace_values_it(string expression) =>
         Matches("calcquery-", Setup, EachRow(expression));
 
-    /// <summary><paramref name="expression"/> asked of each row of table M on its own, written out as text.</summary>
+    /// <summary><paramref name="expression"/> asked of each row of table M on its own, written out as text.
+    /// The Id adds nothing to the text: ACE 2016 can crash on a SELECT list that uses no column of its table, and as a
+    /// column of its own it would leave an expression's error to its one value, where alone the error fails the row.</summary>
     internal static string[] EachRow(string expression) =>
-        [.. Enumerable.Range(1, 5).Select(id => $"SELECT IIf(IsNull({expression}), 'NULL', ({expression}) & '') FROM M WHERE Id = {id}")];
+        [.. Enumerable.Range(1, 5).Select(id => $"SELECT IIf(IsNull({expression}), 'NULL' & Left(Id, 0), ({expression}) & '') FROM M WHERE Id = {id}")];
 }

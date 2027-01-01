@@ -52,9 +52,34 @@ internal sealed class EvalScope(
     private ColumnReference? _firstReference;
     private int _firstSlot;
 
+    /// <summary>A scope of these same columns inside another enclosing row, holding where each reference has been
+    /// resolved here: a correlated plan is run again for every outer row, over the same columns each time.</summary>
+    public EvalScope Within(EvalScope enclosing) => new(schema, [], enclosing)
+    {
+        _resolved = _resolved, _firstReference = _firstReference, _firstSlot = _firstSlot,
+    };
+
     /// <summary>The value of the column <paramref name="reference"/> names, here or in an enclosing scope, matching
     /// names by <paramref name="names"/> — the database's <see cref="LibRed.Catalog.JetCatalog.Names"/>.</summary>
     public bool TryResolve(ColumnReference reference, IEqualityComparer<string> names, out object? value)
+    {
+        int found = Slot(reference, names);
+        if (found >= 0)
+        {
+            value = row[found];
+            return true;
+        }
+
+        if (outer is not null)
+            return outer.TryResolve(reference, names, out value);
+
+        value = null;
+        return false;
+    }
+
+    /// <summary>Where <paramref name="reference"/> is among this scope's own columns, or -1 (<see cref="Locate"/>),
+    /// remembered for every row; an ambiguous one throws.</summary>
+    internal int Slot(ColumnReference reference, IEqualityComparer<string> names)
     {
         // Resolve each reference once rather than re-scanning every column — two case-insensitive compares
         // apiece, and no early exit, since the same pass is proving the reference unambiguous — for every row.
@@ -85,18 +110,7 @@ internal sealed class EvalScope(
             if (!_resolved.TryGetValue(reference, out found))
                 _resolved[reference] = found = Locate(schema, reference, names);
         }
-
-        if (found >= 0)
-        {
-            value = row[found];
-            return true;
-        }
-
-        if (outer is not null)
-            return outer.TryResolve(reference, names, out value);
-
-        value = null;
-        return false;
+        return found;
     }
 
     /// <summary>The index of the one column of <paramref name="schema"/> that <paramref name="reference"/> names,
@@ -174,7 +188,7 @@ internal interface IScalarSubqueryRunner
     bool ExecuteExists(SqlStatement query, EvalScope outerScope, bool negated = false);
 
     /// <summary>The values of the first column of the (possibly correlated) subquery — for <c>IN (subquery)</c>.</summary>
-    IEnumerable<object?> ExecuteColumn(SqlStatement query, EvalScope outerScope);
+    List<object?> ExecuteColumn(SqlStatement query, EvalScope outerScope);
 
     /// <summary>
     ///     Membership of <paramref name="value" /> in a correlated subquery's column, answered from a hash rather

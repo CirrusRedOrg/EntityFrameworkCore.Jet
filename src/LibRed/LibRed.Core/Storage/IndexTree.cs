@@ -47,26 +47,8 @@ internal sealed class IndexTree(PageChannel channel, TableDefinition table)
     /// </summary>
     public bool KeyExists(IndexDef index, object?[] values, int? excludePointer = null)
     {
-        byte[] key = IndexKeyCodec.Encode(index.Columns, values);
-        int leaf = Descend(index.RootPage, WithTrailer(key, 0), path: null);
-        int steps = 0;
-        while (leaf != 0)
-        {
-            if (!InLeafChain(ref steps))
-                throw new InvalidDataException($"Index leaf chain contains a cycle at page {leaf}.");
-            ParsedIndexPage page = ReadIndexPage(leaf);
-            if (page.Type != PageType.LeafIndexPage)
-                throw new InvalidDataException($"Index leaf chain points to non-leaf page {leaf}.");
-            for (int i = LowerBound(page.Entries, key); i < page.Entries.Count; i++)
-            {
-                Entry e = page.Entries[i];
-                int cmp = CompareBytes(e.Key, key);
-                if (cmp > 0) return false;   // sorted past where the key would be — it's absent
-                // Same key held by a *different* row (for an UPDATE, the row's own entry is excluded).
-                if (cmp == 0 && e.Trailer != excludePointer) return true;
-            }
-            leaf = page.Next; // all keys here sort below it — may continue on the next leaf
-        }
+        foreach (RowId row in SeekEncoded(index.RootPage, IndexKeyCodec.Encode(index.Columns, values)))
+            if (row.Packed != excludePointer) return true;
         return false;
     }
 
@@ -79,10 +61,12 @@ internal sealed class IndexTree(PageChannel channel, TableDefinition table)
     /// The key encoding is order-preserving but <b>lossy</b> for text/binary collation, so distinct values can
     /// share a key — the seek is an access path that may over-return; the caller re-applies the real predicate.
     /// </remarks>
-    public IEnumerable<RowId> Seek(IndexDef index, object?[] values)
+    public IEnumerable<RowId> Seek(IndexDef index, object?[] values) =>
+        SeekEncoded(index.RootPage, IndexKeyCodec.Encode(index.Columns, values));
+
+    internal IEnumerable<RowId> SeekEncoded(int rootPage, byte[] key)
     {
-        byte[] key = IndexKeyCodec.Encode(index.Columns, values);
-        int leaf = Descend(index.RootPage, WithTrailer(key, 0), path: null);
+        int leaf = Descend(rootPage, WithTrailer(key, 0), path: null);
         int steps = 0;
         while (leaf != 0)
         {
@@ -163,7 +147,7 @@ internal sealed class IndexTree(PageChannel channel, TableDefinition table)
     /// No rebalancing of an underfull leaf, and a stale separator (if the removed entry was a leaf's maximum)
     /// stays a valid upper bound, so later descents still route correctly — matching Access's lazy delete. A
     /// leaf the delete leaves <b>empty</b> is the exception: Access takes it out of the tree, and so does this
-    /// (see <see cref="UnlinkEmptyLeaf"/>).
+    /// (see <see cref="Unlink"/>).
     /// </summary>
     public void RemoveEntry(IndexDef index, object?[] values, RowId rowId)
     {
@@ -191,68 +175,79 @@ internal sealed class IndexTree(PageChannel channel, TableDefinition table)
         // Dropping an entry can only keep or widen what the rest share, so the stored length stays valid. It keeps
         // it down to one entry, and is written even when emptied, before it leaves the tree (measured: a range
         // DELETE leaves a leaf at prefix 3 with one entry, and an emptied one, freed, holding none at prefix 3). An
-        // emptied leaf that stays in the tree is an empty index page, which carries no prefix.
+        // emptied leaf that stays in the tree — only the root does — is an empty index page, which carries no prefix.
         WriteOrThrow(leafPage,
-            Build(PageType.LeafIndexPage, page.Previous, page.Next, tail: 0, level: 0, entries,
-                page.Compressed), parsed: entries.Count > 0 ? page : null);
-        if (entries.Count == 0 && !UnlinkEmptyLeaf(index, path, page))
+            Build(PageType.LeafIndexPage, page.Previous, page.Next, tail: 0, level: 0, entries, page.Compressed,
+                new Standing(_channel.ReadPageShared(leafPage), entries.Count + 1, page.Compressed, Before: idx, After: entries.Count - idx)),
+            parsed: entries.Count > 0 ? page : null);
+        if (entries.Count == 0 && !Unlink(index, path, path.Count - 1, page.Previous, page.Next, PageType.LeafIndexPage))
             WriteOrThrow(leafPage, Build(PageType.LeafIndexPage, page.Previous, page.Next, tail: 0, level: 0, entries, 0));
     }
 
     /// <summary>
-    /// Takes a leaf whose last entry has just been removed out of the tree: past it in the leaf chain, its
-    /// separator gone from the parent node, and the page itself back to the allocator — written empty by the caller
-    /// first. Returns false when the leaf has to stay.
+    /// Takes the page at <paramref name="level"/> of <paramref name="path"/> — a leaf whose last entry has just
+    /// been removed, or a node whose last child has just left — out of the tree: past it in its level's sibling
+    /// chain, its pointer gone from the parent node, and the page itself back to the allocator. A leaf is written
+    /// empty by the caller first, a node with its child-tail cleared by the call for the child it lost. Returns
+    /// false for the root, which has to stay.
     /// </summary>
     /// <remarks>
-    /// <para>This is what ACE does. Measured on a two-leaf tree whose low leaf was emptied by a range delete:
-    /// the surviving leaf comes back with <c>prev = 0</c>, the node keeps only its child-tail pointer with no
-    /// separator entries left, and the emptied page is no longer reachable from the root.</para>
-    /// <para>Two shapes keep their empty leaf. A leaf that <b>is</b> the root has nowhere to go — an index with
-    /// no rows is exactly one empty leaf. And a leaf that is its parent's only remaining child cannot be
-    /// unlinked without leaving the parent pointing at nothing, a node shape ACE has not been observed to
-    /// write; an empty leaf is a valid one, so the tree keeps it rather than inventing that.</para>
+    /// <para>This is what ACE does (§10.4d). Measured on a two-leaf tree whose low leaf was emptied by a range
+    /// delete: the surviving leaf comes back with <c>prev = 0</c>, the node keeps only its child-tail pointer with
+    /// no separator entries left — at the prefix it was stored at — and the emptied page is no longer reachable
+    /// from the root.</para>
+    /// <para>A page that is its parent's <b>only</b> remaining child takes the parent with it: the parent is written
+    /// with child-tail 0 and leaves its own parent the same way, its neighbours' links closing over it. When that
+    /// parent is the root, the root has nothing left under it and becomes an empty leaf.</para>
     /// </remarks>
-    private bool UnlinkEmptyLeaf(IndexDef index, List<int> path, ParsedIndexPage leaf)
+    private bool Unlink(IndexDef index, List<int> path, int level, int previous, int next, PageType type)
     {
-        if (path.Count < 2) return false;
+        if (level == 0) return false;
 
-        int leafPage = path[^1];
-        int parentPage = path[^2];
+        int pageNumber = path[level];
+        int parentPage = path[level - 1];
         CheckedPage parent = ReadMutationPage(parentPage, PageType.IntermediateIndexPage);
         (List<Entry> entries, int tail) = Parse(parent);
 
-        int slot = entries.FindIndex(e => e.Trailer == leafPage);
+        bool parentLeaves = false;
+        int slot = entries.FindIndex(e => e.Trailer == pageNumber);
         if (slot >= 0)
         {
             entries.RemoveAt(slot);
         }
-        else if (tail == leafPage)
+        else if (tail == pageNumber && entries.Count > 0)
         {
             // The tail has no key bound of its own, so the last separator's child takes its place and that
-            // separator's key — an upper bound on the leaf now leaving — goes with it.
-            if (entries.Count == 0) return false;
+            // separator's key — an upper bound on the page now leaving — goes with it.
             tail = entries[^1].Trailer;
             entries.RemoveAt(entries.Count - 1);
+        }
+        else if (tail == pageNumber)
+        {
+            // Its only child: the node is written once more with no child at all, as an emptied leaf is written
+            // holding no entry, and then leaves the tree itself (measured).
+            tail = 0;
+            parentLeaves = true;
         }
         else
         {
             throw new InvalidDataException(
-                $"Index '{index.Name}': node {parentPage} does not point at leaf {leafPage}.");
+                $"Index '{index.Name}': node {parentPage} does not point at page {pageNumber}.");
         }
 
-        if (leaf.Previous != 0)
-            SetSiblingLink(leaf.Previous, _channel.Format.IndexNextPageOffset, leaf.Next, PageType.LeafIndexPage);
-        if (leaf.Next != 0)
-            SetSiblingLink(leaf.Next, _channel.Format.IndexPrevPageOffset, leaf.Previous, PageType.LeafIndexPage);
+        if (previous != 0)
+            SetSiblingLink(previous, _channel.Format.IndexNextPageOffset, next, type);
+        if (next != 0)
+            SetSiblingLink(next, _channel.Format.IndexPrevPageOffset, previous, type);
 
-        // Dropping a separator only shrinks the node, so Build never overflows, and the node keeps its prefix
-        // as a leaf does on a delete (see RemoveEntry). A leaf's parent is one level above the leaves by
-        // definition.
-        WriteOrThrow(parentPage, Build(PageType.IntermediateIndexPage, parent.Previous, parent.Next, tail, level: 1,
-            entries, parent.CompressedByteCount));
+        // Dropping a pointer only shrinks the node, so Build never overflows, and the node keeps its prefix as a
+        // leaf does on a delete (see RemoveEntry) — even with no entry left, as ACE stores it.
+        WriteOrThrow(parentPage, Build(PageType.IntermediateIndexPage, parent.Previous, parent.Next, tail,
+            level: path.Count - level, entries, parent.CompressedByteCount));
+        ReleaseIndexPage(index, pageNumber);
 
-        ReleaseIndexPage(index, leafPage);
+        if (parentLeaves && !Unlink(index, path, level - 1, parent.Previous, parent.Next, PageType.IntermediateIndexPage))
+            EmptyRoot(parentPage);
         return true;
     }
 
@@ -278,20 +273,48 @@ internal sealed class IndexTree(PageChannel channel, TableDefinition table)
             foreach (int page in new UsageMap(_channel, _table).PagesInMap(index.UsageMap.Row, index.UsageMap.Page).ToList())
                 if (page != index.RootPage) ReleaseIndexPage(index, page);
 
-        JetFormatBase format = _channel.Format;
-        byte[] root = _channel.ReadPage(index.RootPage).Span.ToArray();
-        EmptyLeaf(format, _table.DefinitionPage).AsSpan(0, format.IndexEntryDataOffset).CopyTo(root);
-        _channel.WritePage(index.RootPage, root);
+        EmptyRoot(index.RootPage);
     }
 
-    internal static bool HasNullKey(IndexDef index, object?[] values) =>
-        index.Columns.Any(c => values[c.Column.Index] is null or DBNull);
+    /// <summary>Makes the root an empty leaf over its old entry bytes (§10.4c) — what <see cref="Empty"/> leaves,
+    /// and what a root node becomes when the last page under it leaves the tree (see <see cref="Unlink"/>).</summary>
+    private void EmptyRoot(int rootPage)
+    {
+        JetFormatBase format = _channel.Format;
+        byte[] root = _channel.ReadPage(rootPage).Span.ToArray();
+        EmptyLeaf(format, _table.DefinitionPage).AsSpan(0, format.IndexEntryDataOffset).CopyTo(root);
+        _channel.WritePage(rootPage, root);
+    }
+
+    internal static bool HasNullKey(IndexDef index, object?[] values) => NullKeyColumn(index, values) is not null;
+
+    /// <summary>The first of the index's columns the row is Null in, or null when it is Null in none. Looped, as
+    /// <see cref="LeavesOut"/> is, because every index of the table asks it for every row written.</summary>
+    internal static ColumnDef? NullKeyColumn(IndexDef index, object?[] values)
+    {
+        for (int i = 0; i < index.Columns.Count; i++)
+            if (values[index.Columns[i].Column.Index] is null or DBNull) return index.Columns[i].Column;
+        return null;
+    }
+
+    /// <summary>Whether <paramref name="index"/> is over any of <paramref name="columns"/>.</summary>
+    internal static bool HoldsAny(IndexDef index, IReadOnlySet<int> columns)
+    {
+        for (int i = 0; i < index.Columns.Count; i++)
+            if (columns.Contains(index.Columns[i].Column.Index)) return true;
+        return false;
+    }
 
     /// <summary>Whether <paramref name="index"/> leaves the row out: a WITH IGNORE NULL index does not hold a key
     /// whose every column is Null. A key with only some columns Null is held and counted like any other (verified
     /// vs ACE). Uniqueness exempts a key with a Null in any column instead — that is <see cref="HasNullKey"/>.</summary>
-    internal static bool LeavesOut(IndexDef index, object?[] values) =>
-        index.IgnoreNulls && index.Columns.All(c => values[c.Column.Index] is null or DBNull);
+    internal static bool LeavesOut(IndexDef index, object?[] values)
+    {
+        if (!index.IgnoreNulls) return false;
+        for (int i = 0; i < index.Columns.Count; i++)
+            if (values[index.Columns[i].Column.Index] is not (null or DBNull)) return false;
+        return true;
+    }
 
     /// <summary>Descends to the leaf that should hold the key, recording the path from the root.</summary>
     private List<int> Descend(int rootPage, byte[] fullKey)
@@ -421,12 +444,14 @@ internal sealed class IndexTree(PageChannel channel, TableDefinition table)
         // what ACE writes, and the tail page of a sequential load is the visible difference.
         int share = Share(entries);
         int keep = Math.Min(page.Compressed, share);            // the new key may not share the old prefix
+        var standing = new Standing(_channel.ReadPageShared(leafPage), entries.Count - 1, page.Compressed,
+            Before: pos, After: entries.Count - 1 - pos);
 
         // Except that a new maximum the page cannot keep its prefix for starts a page of its own: ACE splits rather
         // than store the page at the shorter prefix, though it would fit (measured: a leaf of one key at prefix 7,
         // given the next key, keeps its entries at 7 and the new key goes right).
         if ((pos < entries.Count - 1 || share >= page.Compressed)
-            && Build(PageType.LeafIndexPage, page.Previous, page.Next, tail: 0, level: 0, entries, keep) is { } asIs)
+            && Build(PageType.LeafIndexPage, page.Previous, page.Next, tail: 0, level: 0, entries, keep, standing) is { } asIs)
         {
             _channel.WritePage(leafPage, KeepTail(leafPage, asIs), AsBuilt(page, entries, keep));
             return;
@@ -692,9 +717,16 @@ internal sealed class IndexTree(PageChannel channel, TableDefinition table)
     /// <param name="entries">The entries to write, in key order.</param>
     /// <param name="prefix">The shared-prefix length to store the entries at. Null computes the largest
     /// available, which is what a split writes. It must not exceed what the entries actually share.</param>
+    /// <param name="standing">What of a page being rewritten still holds; default for nothing.</param>
     private byte[]? Build(PageType type, int prev, int next, int tail, int level, List<Entry> entries,
-        int? prefix = null) =>
-        BuildPage(_channel.Format, _table.DefinitionPage, type, prev, next, tail, level, entries, prefix);
+        int? prefix = null, Standing standing = default) =>
+        BuildPage(_channel.Format, _table.DefinitionPage, type, prev, next, tail, level, entries, prefix, standing);
+
+    /// <summary>The entries a rewrite leaves as they are: the first <paramref name="Before"/> and the last
+    /// <paramref name="After"/> of the <paramref name="Count"/> on <paramref name="Page"/>, stored there at the prefix
+    /// <paramref name="Compressed"/>. <see cref="Build"/> copies their bytes and writes only the rest — writing every
+    /// entry again was nearly half of what an insert took.</summary>
+    private readonly record struct Standing(PageBuffer Page, int Count, int Compressed, int Before, int After);
 
     /// <summary>An empty leaf — a new index's root, owned by the table at <paramref name="owner"/>.</summary>
     internal static byte[] EmptyLeaf(JetFormatBase format, int owner) =>
@@ -702,7 +734,7 @@ internal sealed class IndexTree(PageChannel channel, TableDefinition table)
 
     /// <summary><see cref="Build"/> for a page owned by the table at <paramref name="owner"/>.</summary>
     private static byte[]? BuildPage(JetFormatBase format, int owner, PageType type, int prev, int next, int tail,
-        int level, List<Entry> entries, int? prefix = null)
+        int level, List<Entry> entries, int? prefix = null, Standing standing = default)
     {
         int pageSize = format.PageSize;
         var page = new byte[pageSize];
@@ -720,19 +752,24 @@ internal sealed class IndexTree(PageChannel channel, TableDefinition table)
         int compress = prefix ?? (entries.Count <= 1 ? 0 : Share(entries));
         BinaryPrimitives.WriteUInt16LittleEndian(page.AsSpan(format.IndexCompressedByteCountOffset, 2), (ushort)compress);
 
+        // Nothing stands at another prefix, and an entry that becomes the page's first, or stops being it, is stored
+        // differently: the first whole, every other less the prefix.
+        (int before, int after) = standing.Compressed == compress ? (standing.Before, standing.After) : (0, 0);
+        if (compress > 0 && after > 0 && (after == entries.Count) != (after == standing.Count)) after--;
+
         int pos = format.IndexEntryDataOffset;
-        bool first = true;
         Span<byte> trailer = stackalloc byte[format.IndexEntryTrailerSize];
         // Bit k of the entry mask ends an entry at offset k of the entry-data region.
         Span<byte> entryMask = page.AsSpan(format.IndexEntryMaskOffset, format.IndexEntryDataOffset - format.IndexEntryMaskOffset);
-        foreach (Entry e in entries)
+        if (!Stand(0, before)) return null;
+        for (int i = before; i < entries.Count - after; i++)
         {
             // The prefix covers the entry WHOLE — key ++ trailer — so where many rows share a key it reaches
             // past the key into the row pointer, and what is stored is the tail of that concatenation. ACE
             // writes leaves this way and DecodeEntries reads them back the same way; taking
             // the tail of the key alone throws on exactly those pages.
-            int skip = first ? 0 : compress;
-            first = false;
+            Entry e = entries[i];
+            int skip = i == 0 ? 0 : compress;
             int keySkip = Math.Min(skip, e.Key.Length);
             int trailerSkip = skip - keySkip;
             int len = e.Key.Length - keySkip + trailer.Length - trailerSkip;
@@ -745,9 +782,25 @@ internal sealed class IndexTree(PageChannel channel, TableDefinition table)
 
             BitmapBits.Set(entryMask, pos - format.IndexEntryDataOffset, true);
         }
+        if (!Stand(standing.Count - after, after)) return null;
 
         BinaryPrimitives.WriteUInt16LittleEndian(page.AsSpan(format.IndexFreeSpaceOffset, 2), (ushort)(pageSize - pos));
         return page;
+
+        // Copies count entries of the standing page, from its entry first on, with their marks; false when they overflow.
+        bool Stand(int first, int count)
+        {
+            if (count == 0) return true;
+            int maskOffset = format.IndexEntryMaskOffset, dataOffset = format.IndexEntryDataOffset;
+            ReadOnlySpan<byte> marks = standing.Page.Slice(maskOffset, dataOffset - maskOffset);
+            int from = first == 0 ? 0 : BitmapBits.SetBitAfter(marks, first - 1);
+            int length = BitmapBits.SetBitAfter(marks, first + count - 1) - from;
+            if (pos + length > pageSize) return false;
+            standing.Page.Slice(dataOffset + from, length).CopyTo(page.AsSpan(pos));
+            BitmapBits.Copy(marks, from + 1, length, page.AsSpan(maskOffset, dataOffset - maskOffset), pos - dataOffset + 1);
+            pos += length;
+            return true;
+        }
     }
 
     /// <summary>Repoints the index-data block's B-tree root — when a new table's foreign-key index is given its
@@ -1242,8 +1295,10 @@ internal sealed class IndexTree(PageChannel channel, TableDefinition table)
             start = end;
         }
 
-        if (ranges.Count == 0 && compressed != 0)
-            throw new InvalidDataException($"Empty index page {pageNumber} declares a compressed prefix.");
+        // A node that has lost every separator keeps the prefix it was stored at over its child-tail alone, as ACE
+        // writes it (§10.4d); a leaf in the tree with no entry is stored without one.
+        if (ranges.Count == 0 && compressed != 0 && type == PageType.LeafIndexPage)
+            throw new InvalidDataException($"Empty index leaf {pageNumber} declares a compressed prefix.");
         if (ranges.Count > 0 && compressed > ranges[0].End - ranges[0].Start)
             throw new InvalidDataException(
                 $"Index page {pageNumber} compressed prefix {compressed} exceeds its first entry.");

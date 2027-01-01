@@ -33,6 +33,10 @@ public class DefaultValueParityAccessTests
     [InlineData("TEXT(5)", "12345678")]
     [InlineData("CHAR(5)", "'abcdefgh'")]
     [InlineData("LONG", "'5'")]
+    [InlineData("TEXT(20)", ".5")]                  // a number with a leading point
+    [InlineData("DOUBLE", ".5")]
+    [InlineData("DOUBLE", "-.5")]
+    [InlineData("LONG", ".5e2")]
     public void A_default_ACE_wrote_inserts_what_ACE_inserts(string type, string defaultSql)
     {
         string path = TemporaryDatabase.CreatePath("default-parity-");

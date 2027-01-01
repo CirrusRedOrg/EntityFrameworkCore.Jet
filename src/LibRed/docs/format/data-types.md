@@ -25,6 +25,11 @@
 | `0x13` | Int64 — **BIGINT** (ACE 16 / Access 2016) | 8-byte little-endian signed integer. Stored as a *variable*-length column (see below) |
 | `0x14` | DateTimeExtended — **DATETIME2** (ACE 17 / Access 2019+) | fixed 42-byte ASCII `<day>:<time>:<precision>`, or an OLE DB `DBTIMESTAMP` (see below) |
 
+> **A DateTime holds the whole double, finer than a millisecond** (verified). `CDate(45000.1234567891234)` stores
+> that serial's double, and ACE keeps its 8 bytes through an `UPDATE` of another column, a self-assignment and an
+> `INSERT … SELECT`; the index key is built from the same double. .NET's `DateTime.FromOADate` keeps whole
+> milliseconds, so LibRed carries such a field with the value it reads and writes it back unchanged.
+
 > **`0x0D` and `0x0E` are not types ACE has** (verified). ACE treats a column carrying either as present but
 > unusable, not as a damaged table: the database and the table open, the other columns read and take inserts —
 > the column left Null — and OLE DB lists the column as binary (`DBTYPE_BYTES`) at its declared length. But ACE
@@ -169,6 +174,15 @@ precision 7 the time is in 100-ns ticks — `…693593:…0:7` is the 1899-12-30
 is 2020-06-15 13:45:30 — and at precision 0 in whole seconds, so `…737790:0000000000000011045:0` is 2021-01-01
 03:04:05 (verified: ACE's `Hour`, `Minute` and `Second` read 3, 4 and 5 from it).
 
+The two numbers are not range-checked on read. The time is added to its day as it stands, so a time of 24 hours or
+more is that many hours on the day, not a carry into the next one: day 737852 (2021-03-04) with time `864010000000`
+at precision 7 reads `Year`/`Month`/`Day` 2021/3/4 and `Hour`/`Minute`/`Second` 24/0/1, and `900000000000` reads
+hour 25 (verified; the same at precision 0 with `90000`). A **day number past 3652058 (9999-12-31)** reads as the
+1899-12-30 day, with the time still added: day 3652059 or 1041529203 with time 0 reads 1899-12-30 00:00:00, and with
+time `183670000000` 05:06:07; with time `864000000000` it reads hour 24 (verified). Day 3652058 with a time past
+24 hours reads `9999/12/31` with that hour. An ADO Recordset's `AddNew` on a column of scale 1 through 7 stores
+day `1041529203`, time 0 and the column's scale as the precision.
+
 Those three fields occupy **41** characters (19 + 1 + 19 + 1 + 1); the 42nd byte is a **NUL (`0x00`), not a
 space** (verified vs ACE: `… 3A 37 00`). The distinction is not cosmetic: the whole
 42 bytes go into the index key verbatim, so a space there would put every key out of step with ACE's and make
@@ -181,26 +195,102 @@ its seeks miss those rows.
 - **`UPDATE`** stores the column's own fractional precision, descriptor byte `0x0C`
   ([page-02b §3.4](page-02b-columns.md)), truncating: with `0x0C` = 0 an update to `05:06:07.9` stores
   `…18367:0`, with 3 `…18367765:3` from `.7654321`, with 7 every place. `SET V = V` rewrites the value in that
-  precision too.
+  precision too. **A stored field whose own precision digit equals the column's scale is kept byte for byte**;
+  any other field is written again at the scale, truncating. So on a column of scale 7 `SET K = K` leaves DAO's
+  short-day field `000000000737852:0000000183670000000:7` and a day-1041529203 field untouched, where at scale 0
+  or 3 the same statement rewrites it as the canonical 19-digit form at that precision, and at scale 0 the short
+  form `000000000737852:0000000000000018367:0` is the one kept. The times past 24 hours and the end-of-day `24:00`
+  forms follow the same rule: `…:0000000864000000000:7` becomes `…:0000000000086400000:3` at scale 3. An assignment
+  from another column (`UPDATE … SET T.K = S.K`) takes the same path: a DAO field copied into a column of its own
+  precision is copied verbatim, a field of another precision is written at the column's. (A day past 9999 written
+  again at another precision does not keep its day number in ACE — day 1041529203 becomes 12258306; LibRed keeps
+  the day.)
 - **DAO's `AddNew` and `Edit`** store the column's precision as well: on a column with `0x0C` = 7 both keep
   `.1234567`, on one with 0 both store whole seconds.
 - **Access's table designer writes `0x0C` = 7; ACE's SQL DDL writes 0**, and DAO's `CreateField` (type 26)
   writes 0 as well. So a column created through SQL loses every fraction an `UPDATE` writes to it. LibRed creates
-  every Date/Time Extended column with Access's 7, and reads and keeps whatever a column carries.
+  a Date/Time Extended column with Access's default of 7. A Core declaration can supply an explicit scale
+  from 0 through 7, including when copying a descriptor.
+
+Time-only text uses December 30, 1899. For example, `03:04:05.1234567` stores day 693593.
+Text with more than seven fractional places rounds to the nearest 100 ns, with a tie rounding up.
+At the end of the day the time field can consequently hold exactly 24 hours. For example, ACE stores
+`2020-02-29 23:59:59.99999995` on the February 29 day number with time `864000000000` at precision 7.
+Assigning March 1 at midnight writes the March 1 day number and a zero time. The 24-hour form
+also occurs on December 31, 9999. ACE copies that endpoint with `INSERT … SELECT`. Core's
+object-valued rows and decoded index entries return its 42 bytes because the instant exceeds the
+CLR `DateTime` range. An explicit scalar decode raises `OverflowException`.
+
+Text written `yyyy-MM-ddTHH:mm:ss` keeps its date. With an hour of 24 and zero minutes and seconds,
+`2021-03-04T24:00:00` stores the March 4 day number with the 24-hour time `864000000000`; ACE refuses
+`24:00:00` and `2021-03-04 24:00:00`. ACE also stores `T24:00:01` and `T25:00:00` as times past 24 hours,
+which LibRed refuses to write; it reads them as the day plus that time. Core returns the date plus that time as a
+`DateTime` with the field attached, and the 42 bytes when the sum passes `DateTime.MaxValue`.
+
+On a populated column, an `ALTER COLUMN` to `DATETIME2` writes the destination precision, including
+when the source is already `DATETIME2`. Converting to a legacy `DATETIME` drops the fractional second.
+In the reverse direction a legacy date rounds to whole seconds before storage, carrying into the next
+day at 23:59:59.500. In the last second of 9999-12-31 there is no next second to carry into and the
+fraction is dropped: 23:59:59.600 stores time `86399` at precision 0. Dates before the OLE Automation epoch round
+the same way.
+Converting to Text or Memo produces `MM/dd/yyyy HH:mm:ss.fffffff`, including all seven places for a
+whole second. The seven places are the **raw sub-second part of the time field, zero-padded and not rescaled**: from
+`…737852:0000000000018367123:3` (precision 3) ACE produces `03/04/2021 05:06:07.0000123`, and from precision 0
+`….0000000`. Converting a Text or Memo column to `DATETIME2` turns the empty string into Null; a string of only
+spaces is refused.
+
+A calculated `DATETIME2` column (DAO field type 26) caches the 42 bytes of its result as they are stored, the end of
+9999 included, and Core projects them as it does a stored column.
+
+The column is always a fixed-length 42-byte field; a Core declaration of a non-calculated `DATETIME2` column that is
+not fixed-length is refused.
 
 **ACE compares the stored bytes, not the instant.** An indexed `=` and `ORDER BY` both go by the 42 bytes, so the
 same instant stored at precision 0 and at 7 is two different values to ACE: an `=` seek finds only the one its
 literal encodes to (precision 7), and `ORDER BY` puts a precision-0 value before every precision-7 value of the
-same day. Without an index, `=` and a range over the column fail with *"Internal error"*. LibRed decodes before it
-compares, so it orders and matches by the instant.
+same day, and an indexed `IN (#…#)` seeks the same way. Without an index, `=`, a range, `BETWEEN` and `IN` against a
+date or a legacy Date/Time column match by the instant, both precisions alike, and a text comparand is read as
+`CDate` reads it, in the regional settings — under en-AU `'3/4/2021 5:06:07'` is 3 April (verified over OLE DB and
+DAO). Two Date/Time Extended values are compared
+by their bytes: `=` between columns, and `IN` over a subquery of the column, match only the same field, and `<`
+between two tables' columns is *"Data type mismatch in criteria expression"*. LibRed's engine compares and orders by
+the instant throughout and refuses a text comparand; these are open differences. Core indexes
+the stored bytes. A scalar seek builds a precision-7 key. A seek using the original field matches its exact
+representation. Core retains the original field when a projected column value is copied directly from
+one row to another. A `TableCursor` with `StoredDateTimes = true` returns the 42 bytes explicitly.
 
-**A second stored form: OLE DB's `DBTIMESTAMP`.** Through an ADO Recordset's `AddNew` or `Update`, ACE's OLE DB
-provider stores the 16-byte `DBTIMESTAMP` it converts the value to — year, month, day, hour, minute and second as
-little-endian uint16, the fraction in nanoseconds as a uint32 — followed by 26 zero bytes, in place of the text:
-2021-03-04 05:06:07 is `E5070300 04000500 06000700 00000000` (verified; the month is right on this path, and a
-fraction is rounded to the second). ACE evaluates nothing over such a value — `Year`, `Hour` and the rest fail —
-though the row's other columns read. The text form always has a colon at offset 19 where this one has zeros;
-LibRed reads it as the date it holds and never writes it.
+Relationship indexes use the same physical key. On a precision-0 child column, `SET K=K` can
+therefore fail if the parent holds only the precision-7 representation. On the parent, ACE refuses
+the corresponding key change while a child references the old field. With `ON UPDATE CASCADE`,
+it copies the new parent field into the child, including when the child's declared precision is 7.
+
+**A second stored form: OLE DB's `DBTIMESTAMP`.** Through an ADO Recordset's `AddNew` or `Update` on a column of
+precision 0, ACE's OLE DB provider stores the 16-byte `DBTIMESTAMP` it converts the value to — year, month, day,
+hour, minute and second as little-endian uint16, the fraction in nanoseconds as a uint32 — followed by 26 zero
+bytes, in place of the text: 2021-03-04 05:06:07 is `E5070300 04000500 06000700 00000000` (verified; the month is
+right on this path, and a fraction is rounded to the second). ACE evaluates nothing over such a value — `Year`,
+`Hour` and the rest fail — though the row's other columns read. Once the column holds one, every predicate over the
+column fails for the whole query, an `=` or range against a date included: *"Internal error"* over OLE DB, and over
+DAO *"This expression is typed incorrectly"* (*"Internal error"* for `<` against a legacy Date/Time column);
+`ORDER BY` still runs (verified). Both ASCII forms extend beyond byte 16, where the
+struct's padding begins. LibRed reads the date in the struct.
+
+On a column of precision 1 through 7 the same Recordset write stores the ASCII form instead, with day number
+`1041529203`, a zero time and the column's precision: 2021-03-04 05:06:07 is stored as
+`0000000001041529203:0000000000000000000:3` on a precision-3 column. It is a day past 9999-12-31, and reads as
+1899-12-30 00:00:00.
+
+What ACE does with a stored `DBTIMESTAMP` depends on the destination column's precision. An `INSERT … SELECT` copies
+the 42 bytes into a column of any precision, and an `ALTER COLUMN` to DATETIME2 keeps them. `SET K=K`, and an
+assignment from another row, keep them on a precision-0 column; on a column of precision 1 through 7 ACE replaces
+them with the day-`1041529203` field at that precision, losing the value. LibRed keeps the 42 bytes on a written
+update at every precision. An ALTER to legacy DATETIME fails. An ALTER to Text or Memo interprets all 42 bytes as
+21 little-endian UTF-16 code units, including the trailing NULs.
+
+DAO can also write the ASCII form with a shorter day field. Its first NUL terminates the text. The
+remaining bytes still participate in the index key. A unique index built by ACE accepted four rows
+for 2021-03-04 05:06:07 written by a SQL insert, a precision-0 SQL update, DAO and an ADO Recordset.
+The rows decode to one CLR instant and carry four different keys.
 
 **Indexing.** ACE does permit an index on the type, and keys the 42 bytes verbatim through its `Binary`
 chunking rather than folding the value to a number — which it can do because the stored form is
@@ -215,7 +305,8 @@ The bytes on disk are correct, but **ACE's own OLE DB provider cannot read this 
 
 A text value that begins with the 2-byte marker `FF FE` is **compressed**: the following bytes
 are one per character (ASCII range), not UTF-16. Otherwise the value is UTF-16LE. Applies to
-both `Text` and resolved `Memo`.
+both `Text` and resolved `Memo`. Each two bytes are a character: half a surrogate pair, such as a default cut inside
+one leaves (`'ab😀'` on a `TEXT(3)`), is stored and read as it is (verified).
 
 > **A leading U+FEFF is indistinguishable from the marker, and the format does not resolve it.** U+FEFF in
 > UTF-16LE *is* `FF FE`, so a value whose first character is one cannot be told from a compressed value by its
@@ -371,8 +462,10 @@ Points verified against ACE that aren't obvious from that page:
   (`{00000001-0002-0003-0004-000000000005}` stores `01 00 00 00 02 00 03 00 00 04 00 00 00 00 00 05`) — on
   `INSERT`, `INSERT … SELECT`, `UPDATE` and `ALTER COLUMN` alike, text wider than the column being refused (verified).
 - **A Long or a Byte stored into a GUID column is the GUID's first four bytes** (verified: 1 stores
-  `{00000001-0000-0000-0000-000000000000}`, -1 `{FFFFFFFF-0000-…}`). **Text that is not a GUID depends on the
-  engine** — on `INSERT`, `UPDATE`, `INSERT … SELECT`, `ALTER COLUMN` and a DEFAULT alike (verified): the Microsoft 365
+  `{00000001-0000-0000-0000-000000000000}`, -1 `{FFFFFFFF-0000-…}`). **Text is a GUID only as `8-4-4-4-12` hex digits,
+  bare or in braces, in either case; other text of 36 or 38 characters is refused as a type mismatch** (verified on the
+  Microsoft 365 runtime, a DEFAULT's declaration included). LibRed also takes the quoted `'{guid {…}}'` as the GUID in
+  it. **Text of any other length depends on the engine** — on `INSERT`, `UPDATE`, `INSERT … SELECT`, `ALTER COLUMN` and a DEFAULT alike (verified): the Microsoft 365
   runtime stores the zero GUID; ACE 2010 and the ACE 2016 redistributable store sixteen bytes of uninitialised memory —
   address-shaped (`54 78 5A 0B 59 CF FF 79 00 00 00 00 00 00 23 1A` from an x86 process), different on every write,
   and stored in the row itself, so every later read returns them. LibRed stores the zero GUID. **A Decimal, a Large

@@ -333,12 +333,28 @@ public class CalculatedEvaluatorTests
     [InlineData("[Qty]+[Qty]", "[Amount]+[Amount]")]
     [InlineData("[D1] > #2003-09-29#", "[D1] > #2003-09-29#")]
     public void Renames_only_real_references_to_a_column(string expression, string expected)
-        => Assert.Equal(expected, CalculatedExpression.RenameColumnReference(expression, "Qty", "Amount"));
+        => Assert.Equal(expected, CalculatedExpression.RenameColumnReference(expression, "Qty", "Amount", StringComparer.OrdinalIgnoreCase, table: false));
+
+    [Fact]
+    public void Refuses_calculated_columns_that_read_each_other()
+    {
+        string path = TemporaryDatabase.CreatePath("calc-cycle-");
+        try
+        {
+            JetDatabase.Create(path);
+            using var db = JetDatabase.Open(path, readOnly: false);
+            Assert.Throws<CalculatedExpressionException>(() => db.CreateTable("T", [
+                ColumnSpec.Calculated("C1", JetDataType.Int32, "[C2]+1"),
+                ColumnSpec.Calculated("C2", JetDataType.Int32, "[C1]+1"),
+            ]));
+        }
+        finally { TemporaryDatabase.Delete(path); }
+    }
 
     // A new name that is not a plain identifier has to gain brackets, even where the old one had none.
     [Fact]
     public void Brackets_a_renamed_reference_when_the_new_name_needs_them()
-        => Assert.Equal("[Order Qty]*2", CalculatedExpression.RenameColumnReference("Qty*2", "Qty", "Order Qty"));
+        => Assert.Equal("[Order Qty]*2", CalculatedExpression.RenameColumnReference("Qty*2", "Qty", "Order Qty", StringComparer.OrdinalIgnoreCase, table: false));
 
     // Without a firstDayOfWeek, WeekdayName counts from the system's first day: Monday under en-AU, where ACE's
     // calculated WeekdayName(1) is Monday and WeekdayName(2, True) is Tue (measured through DAO).

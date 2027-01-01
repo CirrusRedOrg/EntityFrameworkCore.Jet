@@ -266,4 +266,148 @@ public class UpdateAccessTests
         }
         finally { TemporaryDatabase.Delete(path); }
     }
+
+    // ACE counts a key move in an index's statistics for every UPDATE that writes a column the index holds — the
+    // value it already had included, whatever the column's type — and counts it before it checks the new key against
+    // the indexes, so a write a unique, primary or DISALLOW NULL index then refuses has counted it too. Each step is
+    // one statement (WHERE Id = n) run through ACE on one copy of the file and through Table.Update on the other.
+    [Theory]
+    [InlineData("LONG", "", true)]
+    [InlineData("LONG", "UNIQUE", true)]
+    [InlineData("LONG", "PRIMARY", true)]
+    [InlineData("LONG", "DISALLOW", true)]
+    [InlineData("LONG", "UNIQUE", false)]
+    [InlineData("DATETIME", "", true)]
+    [InlineData("DATETIME", "UNIQUE", true)]
+    [InlineData("DATETIME", "PRIMARY", true)]
+    [InlineData("DATETIME", "DISALLOW", true)]
+    [InlineData("TEXT(20)", "", true)]
+    [InlineData("TEXT(20)", "UNIQUE", true)]
+    [InlineData("DOUBLE", "", true)]
+    [InlineData("DOUBLE", "PRIMARY", true)]
+    [InlineData("CURRENCY", "UNIQUE", true)]
+    [InlineData("DATETIME2", "UNIQUE", true)]
+    [InlineData("DATETIME2", "PRIMARY", true)]
+    public void Self_assigned_and_refused_updates_count_key_moves_as_ACE_does(string type, string kind, bool rowsFirst)
+    {
+        if (type == "DATETIME2")
+            Assert.SkipUnless(AceTestDatabase.SupportsColumnType(TestDatabases.NorthwindAccdb, "DATETIME2"),
+                AceTestDatabase.UnsupportedColumnTypeReason("DATETIME2"));
+        (Func<int, string> literal, Func<int, object> value) = type switch
+        {
+            "LONG" => ((Func<int, string>)(i => $"{i * 10}"), (Func<int, object>)(i => i * 10)),
+            "DATETIME" => (i => $"#2020-01-{i:00}#", i => new DateTime(2020, 1, i)),
+            "DATETIME2" => (i => $"'2020-01-{i:00} 00:00:00'", i => new DateTime(2020, 1, i)),
+            "DOUBLE" => (i => $"{i}.5", i => i + 0.5),
+            "CURRENCY" => (i => $"{i}.25", i => i + 0.25m),
+            _ => (i => $"'t{i}'", i => $"t{i}"),
+        };
+        string index = kind switch
+        {
+            "UNIQUE" => "CREATE UNIQUE INDEX IX ON T (K)",
+            "PRIMARY" => "CREATE UNIQUE INDEX IX ON T (K) WITH PRIMARY",
+            "DISALLOW" => "CREATE INDEX IX ON T (K) WITH DISALLOW NULL",
+            _ => "CREATE INDEX IX ON T (K)",
+        };
+
+        // Id, then the SQL literal and the value the statement assigns to K (NULL is a null).
+        (int Id, string Sql, object? Value)[] steps =
+        [
+            (1, literal(1), value(1)),          // the value it holds: accepted, counts
+            (2, literal(3), value(3)),          // another row's key: refused by a unique index
+            (3, "NULL", null),                  // refused by a primary or DISALLOW NULL index, accepted otherwise
+            (4, literal(4), value(4)),
+            (5, literal(9), value(9)),          // a key nothing holds
+            (6, "NULL", null),
+        ];
+
+        using var native = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "upd-count-ace-");
+        if (type == "DATETIME2")
+            using (var db = JetDatabase.Open(native.Path, readOnly: false)) db.EnsureFormatAtLeast(Formats.JetVersion.Version17_2019);
+        using (var connection = OpenOleDb(native.Path))
+        {
+            Exec(connection, $"CREATE TABLE T (Id LONG, K {type}, Txt TEXT(20))");
+            if (!rowsFirst) Exec(connection, index);
+            for (int i = 1; i <= 8; i++) Exec(connection, $"INSERT INTO T (Id, K, Txt) VALUES ({i}, {literal(i)}, 'x')");
+            if (rowsFirst) Exec(connection, index);
+        }
+        using var managed = TemporaryDatabase.CopyOf(native.Path, "upd-count-lr-");
+
+        using (var db = JetDatabase.Open(managed.Path, readOnly: false))
+        {
+            Table table = db.OpenTable("T");
+            int idColumn = table.Definition.RequireColumn("Id").Index, k = table.Definition.RequireColumn("K").Index;
+            foreach ((int id, string sql, object? assigned) in steps)
+            {
+                bool aceRefused = false;
+                using (var connection = OpenOleDb(native.Path))
+                    try { Exec(connection, $"UPDATE T SET K={sql} WHERE Id={id}"); }
+                    catch (OleDbException) { aceRefused = true; }
+
+                (RowId row, object?[] values) = table.Rows().WithIds().Single(r => Convert.ToInt32(r.Values[idColumn]) == id);
+                object? held = values[k];
+                values[k] = assigned;
+                bool refused = false;
+                try { table.Update(row, values, Equals(held, assigned) ? new HashSet<int>() : new HashSet<int> { k }, new HashSet<int> { k }); }
+                catch (InvalidOperationException) { refused = true; }
+                Assert.Equal(aceRefused, refused);
+            }
+        }
+        Assert.Equal(AceTestDatabase.IndexCounts(native.Path, "T"), AceTestDatabase.IndexCounts(managed.Path, "T"));
+        Assert.Equal(Rows(native.Path), Rows(managed.Path));
+
+        // Each record as stored, and each index's pages as they are.
+        static string[] Rows(string path)
+        {
+            using var db = JetDatabase.Open(path);
+            Table table = db.OpenTable("T");
+            var snapshot = table.Rows().WithIds()
+                .Select(r => Convert.ToHexString(db.ReadDataPage(r.Id.Page).GetRow(r.Id.Row))).ToList();
+            foreach (IndexDef index in table.Definition.RealIndexes)
+                foreach (int page in new UsageMap(db.Channel, table.Definition).PagesInMap(index.UsageMap.Row, index.UsageMap.Page).Order())
+                    snapshot.Add($"{page}:{Convert.ToHexString(db.Channel.ReadPage(page).Span)}");
+            return [.. snapshot];
+        }
+    }
+
+    // Written with the value it holds, a column an index holds still moves its key in the statistics — and where the
+    // index is one of several, only that one; a column no index holds moves none.
+    [Fact]
+    public void Self_assigning_counts_only_the_indexes_that_hold_the_column_as_ACE_does()
+    {
+        using var native = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "upd-self-ace-");
+        using (var connection = OpenOleDb(native.Path))
+        {
+            Exec(connection, "CREATE TABLE T (Id LONG, K LONG, K2 LONG, Txt TEXT(20))");
+            for (int i = 1; i <= 6; i++) Exec(connection, $"INSERT INTO T (Id, K, K2, Txt) VALUES ({i}, {i * 10}, {i}, 'x')");
+            Exec(connection, "CREATE INDEX IA ON T (K)");
+            Exec(connection, "CREATE INDEX IB ON T (K2)");
+            Exec(connection, "CREATE INDEX IC ON T (K, K2)");
+        }
+        using var managed = TemporaryDatabase.CopyOf(native.Path, "upd-self-lr-");
+
+        // Columns written by each statement: K, then Txt alone, then K2, then both.
+        (string Sql, string[] Columns)[] steps =
+        [
+            ("K=K", ["K"]), ("Txt=Txt", ["Txt"]), ("K2=K2", ["K2"]), ("K=K, K2=K2", ["K", "K2"]), ("K=K, Txt=Txt", ["K", "Txt"]),
+        ];
+        using (var db = JetDatabase.Open(managed.Path, readOnly: false))
+        {
+            Table table = db.OpenTable("T");
+            foreach ((string sql, string[] columns) in steps)
+            {
+                using (var connection = OpenOleDb(native.Path)) Exec(connection, $"UPDATE T SET {sql} WHERE Id=1");
+                (RowId row, object?[] values) = table.Rows().WithIds().First();
+                table.Update(row, values, new HashSet<int>(), columns.Select(c => table.Definition.RequireColumn(c).Index).ToHashSet());
+            }
+        }
+        Assert.Equal(AceTestDatabase.IndexCounts(native.Path, "T"), AceTestDatabase.IndexCounts(managed.Path, "T"));
+    }
+
+    private static void Exec(OleDbConnection connection, string sql)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
+    }
 }

@@ -27,6 +27,8 @@ namespace EntityFrameworkCore.LibRed.Query.Sql.Internal
 
         private readonly ITypeMappingSource _typeMappingSource;
         private readonly ISqlGenerationHelper _sqlGenerationHelper;
+        // Nested string concats an enclosing concat's NULL guard already covers, so they emit no guard of their own.
+        private readonly HashSet<SqlExpression> _guardedConcats = new(ReferenceEqualityComparer.Instance);
         private CoreTypeMapping? _boolTypeMapping;
         /// <summary>
         ///     This API supports the Entity Framework Core infrastructure and is not intended to be used
@@ -148,21 +150,12 @@ namespace EntityFrameworkCore.LibRed.Query.Sql.Internal
             // zero-length string instead (see GetOperator for why '+', which does propagate, is not usable).
             // Restore the propagation around the concat rather than in it, and only for operands that can
             // actually be NULL - a concat of non-nullable operands generates exactly as it did before.
-            if (sqlBinaryExpression.OperatorType == ExpressionType.Add
-                && sqlBinaryExpression.Type == typeof(string)
-                && (MayBeNull(sqlBinaryExpression.Left) || MayBeNull(sqlBinaryExpression.Right)))
+            // A chain (a + b) + c is guarded once, at its top, on the columns of the whole chain: the nested
+            // concat is NULL whenever one of its own columns is, so the outer '&' has to propagate that too.
+            if (!_guardedConcats.Contains(sqlBinaryExpression)
+                && ConcatNullChecks(sqlBinaryExpression, checks: [], concats: []) is ({ Count: > 0 } checks, var concats))
             {
-                // Guard shape follows EF's own: IS NOT NULL checks ANDed together, concat in the THEN. The two
-                // operands are frequently the same expression (x + x), so check each distinct one once.
-                var checks = new List<SqlExpression>(2);
-                foreach (var operand in new[] { sqlBinaryExpression.Left, sqlBinaryExpression.Right })
-                {
-                    if (MayBeNull(operand) && !checks.Any(c => c.Equals(operand)))
-                    {
-                        checks.Add(operand);
-                    }
-                }
-
+                // Guard shape follows EF's own: IS NOT NULL checks ANDed together, concat in the THEN.
                 Sql.Append("IIF(");
 
                 for (var i = 0; i < checks.Count; i++)
@@ -178,7 +171,9 @@ namespace EntityFrameworkCore.LibRed.Query.Sql.Internal
 
                 Sql.Append(", ");
 
+                _guardedConcats.UnionWith(concats);
                 base.VisitSqlBinary(sqlBinaryExpression);
+                _guardedConcats.ExceptWith(concats);
 
                 Sql.Append(", NULL)");
                 return sqlBinaryExpression;
@@ -189,14 +184,30 @@ namespace EntityFrameworkCore.LibRed.Query.Sql.Internal
         }
 
         /// <summary>
-        ///     Whether an operand of a string concatenation needs a NULL guard: only a bare nullable column does.
-        ///     Anything composed - a COALESCE, a CASE, a function, a parameter - is left alone, because EF has
-        ///     already expressed whatever null handling it wants there. Guarding those as well produced
-        ///     IIF(IIF(x IS NULL, '', x) IS NOT NULL, ...), a null check on an expression that cannot be null,
-        ///     with the operand duplicated three times.
+        ///     Collects the NULL checks a string concatenation chain needs (none if it cannot be NULL, or is not a
+        ///     concat), and the chain's concats, which the one guard covers. A bare nullable column needs a check; a
+        ///     concat contributes its operands' checks. Anything else composed - a COALESCE, a CASE, a function, a
+        ///     parameter - is left alone, because EF has already expressed whatever null handling it wants there.
+        ///     Guarding those as well produced IIF(IIF(x IS NULL, '', x) IS NOT NULL, ...), a null check on an
+        ///     expression that cannot be null, with the operand duplicated three times. Operands are frequently the
+        ///     same expression (x + x), so each distinct one is checked once.
         /// </summary>
-        private static bool MayBeNull(SqlExpression expression)
-            => expression is ColumnExpression { IsNullable: true };
+        private static (List<SqlExpression> Checks, List<SqlExpression> Concats) ConcatNullChecks(
+            SqlExpression expression, List<SqlExpression> checks, List<SqlExpression> concats)
+        {
+            if (expression is ColumnExpression { IsNullable: true } && !checks.Contains(expression))
+            {
+                checks.Add(expression);
+            }
+            else if (expression is SqlBinaryExpression { OperatorType: ExpressionType.Add } concat && concat.Type == typeof(string))
+            {
+                concats.Add(concat);
+                ConcatNullChecks(concat.Left, checks, concats);
+                ConcatNullChecks(concat.Right, checks, concats);
+            }
+
+            return (checks, concats);
+        }
 
         protected override Expression VisitSqlConstant(SqlConstantExpression sqlConstantExpression)
         {

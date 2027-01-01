@@ -223,9 +223,10 @@ public sealed class PageChannel : IDisposable
     /// </summary>
     /// <remarks><c>exclusive</c> takes the file for this channel alone (<c>FileShare.None</c>), the equivalent
     /// of ACE's <c>Mode=Share Exclusive</c>: the open fails while anyone else holds the file, and nobody else
-    /// can open it until this channel closes. Off by default, because the ordinary state of a Jet database is
-    /// shared. Operations that rewrite the whole file — changing a password or the page encoding — require it,
-    /// exactly as ACE requires an exclusive connection for the same statements.</remarks>
+    /// can open it until this channel closes. With <c>readOnly</c> it keeps out writers alone, as ACE's
+    /// <c>Mode=Share Deny Write</c> does. Off by default, because the ordinary state of a Jet database is shared.
+    /// Operations that rewrite the whole file — changing a password or the page encoding — require it, exactly as
+    /// ACE requires an exclusive connection for the same statements.</remarks>
     public static PageChannel Open(string path, bool readOnly = true, string? password = null,
         ILockManager? locks = null, bool exclusive = false)
     {
@@ -240,7 +241,7 @@ public sealed class PageChannel : IDisposable
             path,
             FileMode.Open,
             readOnly ? FileAccess.Read : FileAccess.ReadWrite,
-            exclusive ? FileShare.None : FileShare.ReadWrite);
+            !exclusive ? FileShare.ReadWrite : readOnly ? FileShare.Read : FileShare.None);
 
         try
         {

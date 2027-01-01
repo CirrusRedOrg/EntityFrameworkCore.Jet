@@ -41,10 +41,11 @@ public class AcePreEpochDateRegressionTests(ITestOutputHelper output)
         _ => $"{Convert.ToString(v, CultureInfo.InvariantCulture)} ({v?.GetType().Name})",
     };
 
+    // `Id` is selected beside each constant because ACE 2016 can crash without a column (see CollationQueryProbeTests).
     private void Report(OleDbConnection c, string label, string expr)
     {
         string value;
-        try { value = Describe(Scalar(c, $"SELECT {expr} FROM `P`")); }
+        try { value = Describe(Scalar(c, $"SELECT {expr}, `Id` FROM `P`")); }
         catch (OleDbException ex) { value = $"<ACE error: {ex.Message.Trim()}>"; }
         output.WriteLine($"{label,-34} {expr,-42} = {value}");
     }
@@ -108,13 +109,13 @@ public class AcePreEpochDateRegressionTests(ITestOutputHelper output)
             //
             // ACE inherits the OA representation exactly: below the epoch the day count is negative but the
             // time fraction is still added, so 06:00 is -1.25 and 18:00 is -1.75 on the same day.
-            Assert.Equal(-1.25d, Scalar(conn, "SELECT CDbl(#12/29/1899 06:00:00#) FROM `P`"));
-            Assert.Equal(-1.75d, Scalar(conn, "SELECT CDbl(#12/29/1899 18:00:00#) FROM `P`"));
+            Assert.Equal(-1.25d, Scalar(conn, "SELECT CDbl(#12/29/1899 06:00:00#), `Id` FROM `P`"));
+            Assert.Equal(-1.75d, Scalar(conn, "SELECT CDbl(#12/29/1899 18:00:00#), `Id` FROM `P`"));
 
             // The DATE FUNCTIONS are correct — they work in date space, not on the raw serial. This is why the
             // existing DateAdd/DateDiff functional tests never revealed any of this.
-            Assert.Equal(new DateTime(1899, 12, 29, 18, 0, 0), Scalar(conn, "SELECT DateAdd('h', 12, #12/29/1899 06:00:00#) FROM `P`"));
-            Assert.Equal(12, Scalar(conn, "SELECT DateDiff('h', #12/29/1899 06:00:00#, #12/29/1899 18:00:00#) FROM `P`"));
+            Assert.Equal(new DateTime(1899, 12, 29, 18, 0, 0), Scalar(conn, "SELECT DateAdd('h', 12, #12/29/1899 06:00:00#), `Id` FROM `P`"));
+            Assert.Equal(12, Scalar(conn, "SELECT DateDiff('h', #12/29/1899 06:00:00#, #12/29/1899 18:00:00#), `Id` FROM `P`"));
 
             // COMPARISON AND ORDERING are not: they use the raw double, so within a pre-epoch day ACE puts
             // later times FIRST. 06:00 < 18:00 evaluates to False (0), and ORDER BY returns 1,3,2,4,5,6 —
@@ -122,7 +123,7 @@ public class AcePreEpochDateRegressionTests(ITestOutputHelper output)
             // the OA DATE representation. LibRed's IndexKeyCodec encodes the same raw serial, so it is
             // expected to be bug-compatible here; the evaluator comparing CLR DateTime values is NOT, and
             // would order these correctly — a parity gap, in the direction of being right.
-            Assert.Equal((short)0, Scalar(conn, "SELECT (#12/29/1899 06:00:00# < #12/29/1899 18:00:00#) FROM `P`"));
+            Assert.Equal((short)0, Scalar(conn, "SELECT (#12/29/1899 06:00:00# < #12/29/1899 18:00:00#), `Id` FROM `P`"));
             Assert.Equal("1,3,2,4,5,6", order);
         }
         finally { TemporaryDatabase.Delete(path); }

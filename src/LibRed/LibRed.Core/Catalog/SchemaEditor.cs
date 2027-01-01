@@ -77,8 +77,7 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         IReadOnlyList<(string Name, string Expression, IReadOnlyList<(string Table, IReadOnlyList<string> Columns)> Reads, int DeclaredAfter)>? checkConstraints = null,
         string? primaryKeyName = null,
         int primaryKeyDeclaredAfter = 0,
-        TableType tableType = TableType.User,
-        bool flatTable = false)
+        TableType tableType = TableType.User)
     {
         relationships ??= [];
         uniqueConstraints ??= [];
@@ -143,7 +142,32 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
             if (columns.FirstOrDefault(c => _catalog.Names.Equals(c.Name, column)) is { } spec)
                 defaults.TryAdd(spec.Name, PropertyBlob.DefaultValue(spec.Name, spec.Type, defaultSql));
 
+        // A rejected descriptor must not upgrade page zero or reserve table pages on a direct Core create.
+        foreach (ColumnSpec column in columns) TableDefinition.ValidateDimensions(column);
+        var columnNames = new HashSet<string>(_catalog.Names);
+        foreach (ColumnSpec column in columns)
+            if (!columnNames.Add(column.Name))
+                throw new NotSupportedException($"Column name '{column.Name}' is used more than once.");
         RaiseFormatFor(columns);
+        WriteTable(name, columns, primaryKey, relationships, uniqueConstraints, defaults, checkConstraints,
+            primaryKeyName, primaryKeyDeclaredAfter, tableType, flatTable: false);
+    }
+
+    /// <summary>Writes a table's pages and catalog rows: one <see cref="Create"/> has checked, or a complex column's flat
+    /// table (<paramref name="flatTable"/>), whose names the engine makes.</summary>
+    private void WriteTable(
+        string name,
+        IReadOnlyList<ColumnSpec> columns,
+        IReadOnlyList<string>? primaryKey,
+        IReadOnlyList<RelationshipSpec> relationships,
+        IReadOnlyList<UniqueIndexSpec> uniqueConstraints,
+        Dictionary<string, PropertyBlob.Property> defaults,
+        IReadOnlyList<(string Name, string Expression, IReadOnlyList<(string Table, IReadOnlyList<string> Columns)> Reads, int DeclaredAfter)> checkConstraints,
+        string? primaryKeyName,
+        int primaryKeyDeclaredAfter,
+        TableType tableType,
+        bool flatTable)
+    {
         JetFormatBase format = _channel.Format;
 
         // Allocate the pages the table needs through the global free-pages map (so Access accounts
@@ -578,7 +602,8 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
     }
 
     /// <summary>Whether every row of <paramref name="childTable"/> has its parent, on ACE's <b>MATCH FULL</b> terms
-    /// (verified vs ACE): a key that is entirely null needs no parent, and a partly null one can never match.</summary>
+    /// (verified vs ACE): a key that is entirely null needs no parent, and a partly null one a parent null in the same
+    /// columns.</summary>
     internal bool ExistingRowsHaveParents(
         string childTable, string parentTable, IReadOnlyList<(string Column, string ReferencedColumn)> columns)
     {
@@ -591,11 +616,9 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         var rows = new Table(_channel, child, _catalog, _collation);
         var parentKeys = new IndexTree(_channel, parent);
         var probe = new object?[parent.Columns.Count];
-        foreach (object?[] row in rows.Rows(rows.DecodeOnly(childColumns)))
+        foreach (object?[] row in new TableCursor(rows, rows.DecodeOnly(childColumns)) { StoredDateTimes = true })
         {
-            int nulls = childColumns.Count(c => row[c] is null);
-            if (nulls == childColumns.Length) continue;
-            if (nulls > 0) return false;
+            if (childColumns.All(c => row[c] is null)) continue;
             for (int i = 0; i < childColumns.Length; i++) probe[parentColumns[i]] = row[childColumns[i]];
             if (!parentKeys.KeyExists(key, probe)) return false;
         }
@@ -907,7 +930,7 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
 
         var seen = new HashSet<string>();
         var rows = new Table(_channel, table, _catalog, _collation);
-        foreach (object?[] values in rows.Rows(rows.DecodeOnly(keyColumns.Select(k => k.Column.Index))))
+        foreach (object?[] values in new TableCursor(rows, rows.DecodeOnly(keyColumns.Select(k => k.Column.Index))) { StoredDateTimes = true })
         {
             if (keyColumns.Any(k => values[k.Column.Index] is null))
             {
@@ -958,7 +981,8 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         // The key is all an entry is made from, so it is all that is decoded: a wide row, or one whose memo the
         // index cannot even hold, would otherwise be read whole for every entry.
         var rows = new Table(_channel, table, _catalog, _collation);
-        foreach ((RowId id, object?[] values) in rows.Rows(rows.DecodeOnly(keyColumnIds)).WithIds())
+        var cursor = new TableCursor(rows, rows.DecodeOnly(keyColumnIds)) { StoredDateTimes = true };
+        foreach ((RowId id, object?[] values) in cursor.WithIds())
         {
             if (IndexTree.LeavesOut(index, values)) continue;
             entries.Add((IndexKeyCodec.Encode(index.Columns, values), id.Packed, IndexTree.HasNullKey(index, values)));
@@ -1019,8 +1043,8 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         fk = ResolvePrimaryKeyReference(fk, creatingTable: null);
         EnsureSameDataTypes(fk, ColumnOf(child), ColumnOf(_catalog.FindTable(fk.ReferencedTable)));
 
-        // ACE refuses a relationship the existing rows already break — an orphan, or a partly null composite key
-        // (verified; the ON DELETE action makes no difference).
+        // ACE refuses a relationship the existing rows already break — an orphan, a partly null composite key no
+        // parent holds included (verified; the ON DELETE action makes no difference).
         if (fk.IsEnforced && DesignTable(fk.ReferencedTable) is var parent
             && !ExistingRowsHaveParents(child.Name, parent.Name, fk.Columns))
             throw new InvalidOperationException(
@@ -1173,14 +1197,7 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
     /// child cannot be dropped — drop the referencing table (or the relationship) first. EF drops FKs before
     /// tables, but database-first scaffolding cleanup drops child tables directly, which must work.
     /// </summary>
-    public bool DropTable(string tableName) => DropTable(tableName, keepPermissions: false);
-
-    /// <inheritdoc cref="DropTable(string)"/>
-    /// <param name="tableName">The table to drop.</param>
-    /// <param name="keepPermissions">Leaves the table's <c>MSysACEs</c> rows behind, as ACE does for the flat table
-    /// and template of a version history it drops with the last append-only memo (measured) — see
-    /// <see cref="DropVersionHistory"/>.</param>
-    private bool DropTable(string tableName, bool keepPermissions)
+    public bool DropTable(string tableName)
     {
         TableDefinition? table = _catalog.FindTable(tableName);
         if (table is null) return false;
@@ -1282,7 +1299,9 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         foreach ((string checkName, _) in table.CheckConstraints)
             DeleteObject(checkName, ObjectType.CheckConstraint);
         DeleteCatalogRows("MSysObjects", "Id", tdefPage);
-        if (!keepPermissions) DeleteCatalogRows("MSysACEs", "ObjectId", tdefPage);
+        // ACE leaves the MSysACEs rows of the system tables it drops with another: a complex column's flat table, and a
+        // version history's template (measured).
+        if ((table.ObjectFlags & ObjectAttributes.System) == 0) DeleteCatalogRows("MSysACEs", "ObjectId", tdefPage);
 
         // Then the relationships it owned as the child go — from the parent and the catalog, but not from this
         // table's own definition, which ACE leaves as it was apart from the released type; the foreign key's index
@@ -1412,9 +1431,10 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
     }
 
     /// <summary>
-    /// Renames a table — <c>ALTER TABLE … RENAME TO</c>. Measured against ACE (see <c>RenameFanOutProbeTest</c>):
-    /// only two things move — the object's <c>MSysObjects.Name</c>, and the by-name table references in
-    /// <c>MSysRelationships</c>. Everything else is deliberately left alone, matching ACE exactly:
+    /// Renames a table — <c>ALTER TABLE … RENAME TO</c>. Measured against ACE (see <c>RenameFanOutProbeTest</c>), which
+    /// moves only two things — the object's <c>MSysObjects.Name</c>, and the by-name table references in
+    /// <c>MSysRelationships</c>. LibRed also repoints a calculated column's expression that names the table, which ACE leaves
+    /// unreadable (<see cref="RewriteCalculatedReferences"/>). Everything else is deliberately left alone, as ACE leaves it:
     /// <list type="bullet">
     /// <item>indexes (including the PK) keep their own names and need no fixup — they reference the table by id;</item>
     /// <item>the relationship keeps its own name and its enforcement;</item>
@@ -1449,6 +1469,7 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         // (measured through DAO's TableDef.Name), in the same row write.
         UpdateCatalogRows("MSysObjects", "Id", table.DefinitionPage, required: true, ("Name", newName), ("DateUpdate", DateTime.Now));
         RepointRelationships(columnOf: null, oldName, newName);
+        RewriteObjectProperties(table.DefinitionPage, blob => RewriteCalculatedReferences(blob, table.Name, newName, table: true));
         return true;
     }
 
@@ -1507,6 +1528,7 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         // misname the column, it disconnected it from its values. Read before the TDEF is rewritten, while
         // the catalog still resolves the old name.
         int? complexId = _catalog.FindComplexColumn(tableName, col.Name)?.ComplexId;
+        ComplexColumn? history = VersionHistoryOf(tableName, col.Name);
 
         TableDefinition.Parts parts = TableDefinition.ReadParts(_channel, table.DefinitionPage); // stitches continuation pages for a multi-page TDEF
         // Only the name entry changes; the descriptor stays as it is, and WriteTdef re-lays the names after it.
@@ -1517,6 +1539,13 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         RepointRelationships(columnOf: tableName, col.Name, newName);
         if (complexId is int id) SetComplexColumnName(id, newName);
         _catalog.Invalidate();
+        // An append-only memo's history is kept under its name, which ACE changes in both of the history's tables
+        // (measured through DAO's Field.Name); left behind, the memo would have no history from here on.
+        if (history is not null)
+        {
+            RenameColumn(history.FlatTable.Name, oldName, newName);
+            RenameColumn(history.ElementTypeName!, oldName, newName);
+        }
         return true;
     }
 
@@ -1562,7 +1591,7 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
     /// the column had no properties.</summary>
     private void RenameColumnProperties(int tdefPage, string oldName, string newName) =>
         RewriteObjectProperties(tdefPage, blob =>
-            RewriteCalculatedReferences(PropertyBlob.RenameOwner(blob, oldName, newName), oldName, newName));
+            RewriteCalculatedReferences(PropertyBlob.RenameOwner(blob, oldName, newName), oldName, newName, table: false));
 
     /// <summary>The extended-property blob <c>MSysObjects.LvProp</c> holds for an object — every column's
     /// DefaultValue, Required, ValidationRule, Format, Description, AllowZeroLength and the rest, plus the
@@ -1692,7 +1721,7 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
             if (!candidate.IsCalculated || candidate.CalculatedExpression is null) continue;
             try
             {
-                if (CalculatedValue.ReferencedIndexes(candidate, table.Columns).Contains(column.Index))
+                if (CalculatedValue.ReferencedIndexes(candidate, table).Contains(column.Index))
                     dependents.Add(candidate.Name);
             }
             catch (Storage.Calculated.CalculatedExpressionException) { /* unparseable: reads nothing we can prove */ }
@@ -1704,8 +1733,10 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
     /// <see cref="PropertyBlob.RenameOwner"/> moves the renamed column's own properties; this is about the
     /// OTHER columns that mention it, which nothing else would fix. Measured: without it a rename leaves
     /// <c>[Qty]*2</c> pointing at a column that no longer exists, and ACE fails every read of the calculated
-    /// column — a table broken by an operation that named a different column entirely.</summary>
-    private static byte[] RewriteCalculatedReferences(byte[] blob, string oldName, string newName)
+    /// column — a table broken by an operation that named a different column entirely. With <paramref name="table"/> it is
+    /// the table that was renamed, and its name before a column's that is repointed: ACE leaves that too, and every read
+    /// of the column fails (verified).</summary>
+    private byte[] RewriteCalculatedReferences(byte[] blob, string oldName, string newName, bool table)
     {
         var properties = PropertyBlob.Read(blob).ToList();
         bool changed = false;
@@ -1713,7 +1744,7 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         {
             if (properties[i].Name != PropertyBlob.ExpressionProperty) continue;
             string rewritten = Storage.Calculated.CalculatedExpression.RenameColumnReference(
-                properties[i].Value, oldName, newName);
+                properties[i].Value, oldName, newName, _catalog.Names, table);
             if (rewritten == properties[i].Value) continue;
             // Drop RawValue so the new text is encoded rather than the original bytes replayed.
             properties[i] = properties[i] with { Value = rewritten, RawValue = null };
@@ -1757,8 +1788,11 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         }
 
         foreach (IndexDef index in def.RealIndexes)
-            if (index.Columns.Any(c => changed.Contains(c.Column.Index)))
+            if (IndexTree.HoldsAny(index, changed))
+            {
                 table.MoveIndexEntry(index, values, newValues, id);
+                table.CountKeyMoved(index, values);
+            }
 
         new RowInserter(table.Channel, def, databaseCollation: null).Update(id, newValues, changed);
     }
@@ -1955,7 +1989,7 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         // the new column's own width, and what it does to the widest record the table can now hold.
         int fixedEnd = RowCodec.ComputeFixedDataLength(table.Columns);
         RowCodec.ValidateFieldWidth(spec.Name, spec.Type, spec.Length);
-        TableDefinition.ValidateNumericPrecision(spec);
+        TableDefinition.ValidateDimensions(spec);
         RowCodec.ValidateRecordFits(tableName,
             fixedEnd + (spec.OccupiesFixedData ? spec.Length : 0),
             varCount + (spec.IsFixedLength ? 0 : 1),
@@ -2125,7 +2159,8 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         if (spec.Increment == 0) throw TableDefinition.ZeroIncrement(spec.Name);
         int increment = spec.Increment;
 
-        var rows = new Table(_channel, table, _catalog, _collation).Rows().WithIds().ToList();
+        var cursor = new TableCursor(new Table(_channel, table, _catalog, _collation)) { StoredDateTimes = true };
+        var rows = cursor.WithIds().ToList();
         if (rows.Count > 0)
         {
             var writer = new RowInserter(_channel, table, _collation);
@@ -2173,7 +2208,8 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         static string NewGuidName() => Guid.NewGuid().ToString("N").ToUpperInvariant();
 
         // Value columns take ids in name order, then the value id, then the owner link; neither of those two
-        // carries a LANGID.
+        // carries a LANGID. The link is stored first where the collation keys the two names equal (verified vs ACE), so it
+        // is listed first, and the indexes go by id.
         string link = Cut($"_{column.Name}");
         string valueId = $"{ownerName}_{column.Name}".Length <= JetName.MaxLength
             ? $"{ownerName}_{column.Name}" : Cut($"{ownerName[0]}_{column.Name}");
@@ -2181,18 +2217,25 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         ColumnSpec[] flatColumns =
         [
             .. valueColumns,
-            new(valueId, JetDataType.Int32, sizeof(int), IsFixedLength: false, IsAutoNumber: true,
-                ColumnId: valueColumns.Length, Ordinal: 0,
-                ExtendedFlags: (byte)ColumnExtendedFlags.ComplexValueId) { Collation = default(Collation) },
             new(link, JetDataType.Int32, sizeof(int), IsFixedLength: false,
                 ColumnId: valueColumns.Length + 1, Ordinal: 0,
                 ExtendedFlags: (byte)ColumnExtendedFlags.ComplexOwnerLink) { Collation = default(Collation) },
+            new(valueId, JetDataType.Int32, sizeof(int), IsFixedLength: false, IsAutoNumber: true,
+                ColumnId: valueColumns.Length, Ordinal: 0,
+                ExtendedFlags: (byte)ColumnExtendedFlags.ComplexValueId) { Collation = default(Collation) },
         ];
         string flatName = Cut($"f_{NewGuidName()}_{column.Name}");
-        Create(flatName, [.. flatColumns.OrderBy(c => c.Name, byName)], flatTable: true);
-        AddIndex(flatName, FlatPrimaryIndex, [(valueId, false)], isUnique: true, isPrimary: true, disallowNull: true, ignoreNulls: false);
-        AddIndex(flatName, link, [(link, false)], isUnique: false, isPrimary: false, disallowNull: true, ignoreNulls: false);
-        AddIndex(flatName, FlatScalarIndex, [(link, false), (key, false)], isUnique: true, isPrimary: false, disallowNull: true, ignoreNulls: false);
+        WriteTable(flatName, [.. flatColumns.OrderBy(c => c.Name, byName)], primaryKey: null, relationships: [],
+            uniqueConstraints: [], defaults: [], checkConstraints: [], primaryKeyName: null, primaryKeyDeclaredAfter: 0,
+            TableType.User, flatTable: true);
+        foreach ((string index, bool unique, List<(int Id, bool Ascending)> slots) in
+            ((string, bool, List<(int, bool)>)[])[
+                (FlatPrimaryIndex, true, [(valueColumns.Length, true)]),
+                (link, false, [(valueColumns.Length + 1, true)]),
+                (FlatScalarIndex, true, [(valueColumns.Length + 1, true), (Array.FindIndex(valueColumns, v => v.Name == key), true)]),
+            ])
+            InsertIndex(DesignTable(flatName), index, slots, unique, required: true, ignoreNulls: false, complexColumn: false,
+                (num, ord) => TableDefinition.LogicalIndexSpec.Plain(num, ord, index == FlatPrimaryIndex, index));
         int flatPage = _catalog.RequireTable(flatName).DefinitionPage;
 
         TableDefinition registry = _catalog.RequireTable("MSysComplexColumns");
@@ -2457,7 +2500,7 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         // Create enforces apply here too. This sits ahead of the identity and counter short-circuits below
         // deliberately: re-declaring an already-oversized column should report the problem, not wave it on.
         RowCodec.ValidateFieldWidth(newSpec.Name, newSpec.Type, newSpec.Length);
-        TableDefinition.ValidateNumericPrecision(newSpec);
+        TableDefinition.ValidateDimensions(newSpec);
         // A pre-check, so an oversized re-declaration reports rather than being waved on by the short-circuits
         // below; AlterColumnTypeInPlace makes the same check. The old slot stays as dead space, so nothing is
         // subtracted for it. The variable-slot count comes from the stored 0x2B high-water — it never decrements,
@@ -2507,7 +2550,7 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
                 or JetDataType.FixedPoint
             && col.Type == newSpec.Type
             && col.Length == newSpec.Length && col.IsFixedLength == newSpec.IsFixedLength
-            && (col.Type != JetDataType.FixedPoint || (col.Precision == newSpec.Precision && col.Scale == newSpec.Scale)))
+            && (col.Type != JetDataType.FixedPoint || (col.Precision == newSpec.Precision && col.Scale == (newSpec.Scale ?? 0))))
             return;
 
         // Every other change — numeric type, a fixed size, fixed↔variable, to or from a long value, and a text or
@@ -2635,7 +2678,7 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         // Also reached directly, not only through AlterColumn, so it carries the width limits itself.
         // The record-fits check needs the true fixed-region end, so it runs once that is measured, below.
         RowCodec.ValidateFieldWidth(newSpec.Name, newSpec.Type, newSpec.Length);
-        TableDefinition.ValidateNumericPrecision(newSpec);
+        TableDefinition.ValidateDimensions(newSpec);
 
         // A column becoming Memo/OLE, or ceasing to be one, takes the same in-place edit as any other retype plus the
         // long-value side of ADD and DROP COLUMN (verified vs ACE, both directions): the new column gets its §3.3.2
@@ -2650,15 +2693,32 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
             .Where(i => i.Columns.Any(col => col.Column.Index == oldTarget.Index))
             .GroupBy(i => i.RealIndexOrdinal).ToDictionary(g => g.Key, g => g.First());
         int oldTargetId = oldTarget.ColumnId;
+        ComplexColumn? history = VersionHistoryOf(tableName, columnName);
 
         // 1. Materialize (id + raw bytes + values) before touching disk; conversion throws here on bad data.
         var reader = new RowInserter(_channel, oldDef, _collation);
-        var rows = new Table(_channel, oldDef, _catalog, _collation).Rows().WithIds()
-            .Select(r => (r.Id, Raw: reader.ReadRow(r.Id), Values: (object?[])r.Values.Clone()))
+        var cursor = new TableCursor(new Table(_channel, oldDef, _catalog, _collation)) { StoredDateTimes = true };
+        var rows = cursor.WithIds()
+            .Select(r => (r.Id, Raw: reader.ReadRow(r.Id), r.Values))
             .ToList();
+        // ACE visits the rows through the index it scans the table by — the unique one, else the one with the most
+        // distinct keys, else the one named last in order, an IGNORE NULL index never, since it holds no row whose key
+        // is Null — and the table's own order when there is none (measured, on a column that index does not cover as
+        // well). Visit order shows in the bytes: the buffer every row is built in is never cleared, so a row that
+        // writes no value leaves the previous row's behind it.
+        if (oldDef.RealIndexes.Where(i => !i.IgnoreNulls && i.RootPage > 0)
+                .OrderByDescending(i => i.IsUnique).ThenByDescending(i => i.UniqueEntryCount)
+                .ThenByDescending(i => i.Name, StringComparer.OrdinalIgnoreCase).FirstOrDefault() is { } scanned)
+        {
+            var visit = new Dictionary<int, int>();
+            foreach ((_, RowId entry) in new IndexCursor(_channel, scanned.RootPage).RawEntries())
+                visit[entry.Packed] = visit.Count;
+            rows = [.. rows.OrderBy(r => visit.GetValueOrDefault(r.Id.Packed, int.MaxValue))];
+        }
+        byte scale = TableDefinition.EffectiveDimensions(newSpec).Scale;
         foreach (var r in rows)
-            r.Values[oldTarget.Index] = ConvertValue(
-                r.Values[oldTarget.Index], newSpec.Type, newSpec.Name, currency: oldTarget.Type == JetDataType.Currency);
+            r.Values[oldTarget.Index] = ConvertValue(r.Values[oldTarget.Index], newSpec.Type, newSpec.Name,
+                currency: oldTarget.Type == JetDataType.Currency, source: oldTarget.Type, scale: scale);
 
         // The new slot goes where the live fixed columns end, not past a dead slot an existing row still carries:
         // ACE writes it over a dropped or retyped-away column's bytes (verified vs ACE). A row whose own region is
@@ -2765,6 +2825,19 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
             {
                 BackfillIndex(newDef, p.Name, validateUnique: true);
                 _allocator.Release(p.OldRoot);
+            }
+
+            // An append-only memo is one no longer, a memo declared again included: its history goes as DROP COLUMN takes
+            // it, and its AppendOnly is set to False rather than removed (measured).
+            if (history is not null)
+            {
+                MutateLvPropForColumn(tableName, columnName, (props, column, owner) =>
+                {
+                    int at = props.FindIndex(p => p.IsOwnedBy(column.Name) && p.Name == AppendOnlyProperty);
+                    if (at >= 0) Put(props, at, PropertyBlob.Bool(owner, AppendOnlyProperty, false));
+                    if (history.HoldsOneMemo) props.RemoveAll(p => p.IsOwnedBy("") && p.Name == AppendOnlyProperty);
+                });
+                DropVersionHistory(tableName, columnName, history);
             }
 
             if (ownTx) _channel.CommitTransaction();
@@ -2945,11 +3018,24 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
     /// <remarks>Throwing is the intent; the type has to be actionable. The bare <c>Convert.To*</c> calls leaked
     /// <see cref="InvalidCastException"/>/<see cref="FormatException"/>/<see cref="OverflowException"/>, none
     /// naming the column and none distinguishable from a bug in the rewrite.</remarks>
-    internal static object? ConvertValue(object? value, JetDataType type, string columnName, bool currency)
+    internal static object? ConvertValue(object? value, JetDataType type, string columnName, bool currency,
+        JetDataType? source = null, byte? scale = null)
     {
         if (value is null) return null;
         try
         {
+            if (type == JetDataType.DateTimeExtended && source is not null)
+            {
+                if (source is not (JetDataType.DateTimeExtended or JetDataType.DateTime or JetDataType.Text or JetDataType.Memo))
+                    throw new InvalidCastException();
+                // The empty string becomes Null (verified vs ACE, Text and Memo alike); a string of spaces is refused.
+                if (value is "") return null;
+                if (source == JetDataType.DateTime)
+                    value = Storage.Types.JetTypeCodec.RoundToSecond((DateTime)value);
+                return Storage.Types.JetTypeCodec.EncodeExtendedDateTime(value, scale);
+            }
+            if (source == JetDataType.DateTimeExtended)
+                return Storage.Types.JetTypeCodec.ConvertExtendedDateTime((byte[])value, type);
             return ConvertCore(value, type, currency);
         }
         catch (Exception ex) when (ex is InvalidCastException or FormatException or OverflowException
@@ -3107,64 +3193,46 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         // An append-only memo's version history goes with it (DropVersionHistory). Found before the catalog moves on,
         // and when this is the table's last append-only memo its table-level AppendOnly leaves in the same property
         // rewrite as the memo's own block — one rewrite, as ACE makes it.
-        VersionHistory? history = VersionHistoryOf(tableName, columnName);
-        RemoveColumnProperties(table.DefinitionPage, col.Name, history is { IsLast: true }); // ACE drops its properties
+        ComplexColumn? history = VersionHistoryOf(tableName, columnName);
+        RemoveColumnProperties(table.DefinitionPage, col.Name, history is { HoldsOneMemo: true }); // ACE drops its properties
         _catalog.Invalidate();
-        if (history is { } h) DropVersionHistory(tableName, columnName, h);
+        if (history is not null) DropVersionHistory(tableName, columnName, history);
         return true;
     }
 
-    /// <summary>A version-history template's timestamp column, <c>Modified_&lt;GUID&gt;</c>, beside the value column
-    /// it holds for each append-only memo.</summary>
-    private const string VersionHistoryTimestampPrefix = "Modified_";
-
-    /// <summary>The table-level property Access sets while a table has an append-only memo.</summary>
+    /// <summary>The property Access sets on an append-only memo, and on its table while it has one.</summary>
     private const string AppendOnlyProperty = "AppendOnly";
-
-    /// <summary>A table's version-history column as it stands for one of its append-only memos: the complex column,
-    /// its template's name, and whether that memo is the last whose history it keeps.</summary>
-    private sealed record VersionHistory(string ColumnName, int ComplexId, string FlatTable, string Template, bool IsLast);
 
     /// <summary>The version history keeping <paramref name="memoName"/>'s history, or null when the column is not an
     /// append-only memo. A table has at most one version-history column, the one its descriptor's extended flag
-    /// <c>0x20</c> marks; its template carries a value column named for each append-only memo.</summary>
-    private VersionHistory? VersionHistoryOf(string tableName, string memoName)
-    {
-        if (_catalog.ComplexColumns.FirstOrDefault(c =>
-                _catalog.Names.Equals(c.OwnerTable.Name, tableName)
-                && c.OwnerTable.FindColumn(c.ColumnName)?.IsVersionHistory == true) is not { } history)
-            return null;
-        var values = _catalog.RequireTable(history.ElementTypeName!).Columns
-            .Where(c => !c.Name.StartsWith(VersionHistoryTimestampPrefix, StringComparison.Ordinal)).ToList();
-        if (!values.Any(c => _catalog.Names.Equals(c.Name, memoName))) return null;
-        return new VersionHistory(history.ColumnName, history.ComplexId, history.FlatTable.Name, history.ElementTypeName!,
-            IsLast: values.Count == 1);
-    }
+    /// <c>0x20</c> marks.</summary>
+    private ComplexColumn? VersionHistoryOf(string tableName, string memoName) =>
+        _catalog.ComplexColumns.FirstOrDefault(c => _catalog.Names.Equals(c.OwnerTable.Name, tableName) && c.IsVersionHistory
+            && c.VersionColumns.Any(v => _catalog.Names.Equals(v.Name, memoName)));
 
     /// <summary>
-    /// Takes a dropped append-only memo's version history with it, as ACE does (measured). A table keeps the history
+    /// Takes a dropped or retyped append-only memo's version history with it, as ACE does (measured). A table keeps the history
     /// of all its append-only memos in one hidden complex column, whose template and flat table carry a value column
     /// per memo. While another append-only memo remains, only the dropped memo's value column goes, from both. When it
     /// was the last, the history goes entirely: the hidden column and its index, its <c>MSysComplexColumns</c> row, the
-    /// flat table and the template — each released as a dropped table's is, but with its <c>MSysACEs</c> rows left
-    /// behind, as ACE leaves them — and, when no other complex column is left on the table, its complex-column flag.
+    /// flat table and the template — each dropped as <see cref="DropTable"/> drops one — and, when no other complex column is left on the table, its complex-column flag.
     /// (The table-level <c>AppendOnly</c> property has already gone, with the memo's own properties.) Unlike dropping
     /// an attachment or multi-value column directly, which leaves its registration and flat table behind.
     /// </summary>
-    private void DropVersionHistory(string tableName, string memoName, VersionHistory history)
+    private void DropVersionHistory(string tableName, string memoName, ComplexColumn history)
     {
-        if (!history.IsLast)
+        if (!history.HoldsOneMemo)
         {
-            DropColumn(history.FlatTable, memoName);
-            DropColumn(history.Template, memoName);
+            DropColumn(history.FlatTable.Name, memoName);
+            DropColumn(history.ElementTypeName!, memoName);
             return;
         }
 
         int tdefPage = _catalog.RequireTable(tableName).DefinitionPage;
         DropColumn(tableName, history.ColumnName);   // the complex-column branch takes its index with it
-        DropTable(history.FlatTable, keepPermissions: true);
+        DropTable(history.FlatTable.Name);
         DeleteCatalogRows("MSysComplexColumns", "ComplexID", history.ComplexId);
-        DropTable(history.Template, keepPermissions: true);
+        DropTable(history.ElementTypeName!);
 
         if (!_catalog.ComplexColumns.Any(c => _catalog.Names.Equals(c.OwnerTable.Name, tableName))
             && _catalog.RequireTable(tableName).ObjectFlags is var flags && (flags & ObjectAttributes.OwnsComplexColumns) != 0)

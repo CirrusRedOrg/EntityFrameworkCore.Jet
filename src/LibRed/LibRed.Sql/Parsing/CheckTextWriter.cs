@@ -116,7 +116,7 @@ internal static class CheckTextWriter
     private static string Literal(LiteralContext literal) => literal switch
     {
         IntLiteralContext or NumberLiteralContext => Number(literal.GetText()),
-        DateLiteralContext => Date(AstBuilder.ParseDate(literal.GetText())),
+        DateLiteralContext d => Date(AstBuilder.ParseDate(d)),
         TrueLiteralContext or FalseLiteralContext => literal.Start.Type switch
         {
             TRUE => "True",

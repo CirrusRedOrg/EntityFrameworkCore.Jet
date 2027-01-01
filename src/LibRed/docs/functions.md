@@ -214,8 +214,8 @@ fraction dropped, as ACE does; elsewhere LibRed keeps milliseconds where ACE rou
 
 A `#…#` literal and text converted to a date (`CDate`, `CVDate`, `DateValue`, `TimeValue`, `IsDate`, text stored
 into a Date/Time column) are one reading: OLE Automation's string-to-date conversion (`VbaDateText`, one source file
-compiled into LibRed.Sql and LibRed.Core). A literal reads it in US English whatever the machine's settings, and takes
-no comma; a conversion reads it in the regional settings, where the regional order of day and month comes first and
+compiled into LibRed.Sql and LibRed.Core). A literal reads it in US English whatever the machine's settings; a
+conversion reads it in the regional settings, where the regional order of day and month comes first and
 the regional names and separators count. Measured over OLE DB on an en-AU machine (`d/MM/yyyy`) under several
 thread locales, none of which changed a single reading of either (`DateLiteralAccessTests`). A literal's rules:
 
@@ -234,11 +234,22 @@ thread locales, none of which changed a single reading of either (`DateLiteralAc
   `sEpTeMbEr`; not `Ja` or `Janux`), anywhere among the parts. Two numbers beside it are day then year, else year then
   day (`#20 Jan 13#` is 2013-01-20, `#2020 Jan 13#` 2020-01-13); one is the day of the current year, else the year
   (`#Jan 13#`, `#Jan 32#` is 2032-01-01).
-- **Separators** are `/`, `-` and spacing (spaces or tabs), mixed freely; leading zeros, runs of spaces and spaces
-  around a separator (`#1 / 13 / 2020#`) are fine. A date separator never touches a time (`#1/13/2020-13:45#` and
-  `#13:45-1/13/2020#` are refused). A full stop between date parts (`#1.13.2020#`), a comma, a day name, a sign, an
-  empty part, a fourth number or a second month name is refused. A conversion also takes a comma (`CDate('1,2020')`
-  is January 2020).
+- **Separators** are `/`, `-`, `,` and spacing (spaces or tabs), mixed freely; leading zeros, runs of spaces and spaces
+  around a separator (`#1 / 13 / 2020#`, `#Jan 2 , 2003#`) are fine, so `#Jan 2, 2003#` and `#1,2,2003#` are
+  2 January 2003. A date separator never touches a time (`#1/13/2020-13:45#`, `#1/13/2020, 13:45#` and
+  `#13:45-1/13/2020#` are refused), and a leading, trailing or doubled one is refused. A full stop between date parts
+  (`#1.13.2020#`), a day name, a sign, an empty part, a fourth number or a second month name is refused.
+- **A comma is cut by a list before the literal is read.** ACE splits a select list, an ORDER BY, a GROUP BY, an
+  UPDATE's SET list, a VALUES row and a FROM clause at every comma outside parentheses, so a literal holding a comma
+  that stands directly in one of their items is refused: `SELECT #Jan 2, 2003#`, `SELECT X + #Jan 2, 2003#`,
+  `SELECT (1) + #Jan 2, 2003#`, `ORDER BY #Jan 2, 2003#`, `SET D = #Jan 2, 2003#`, `VALUES (2, #Jan 2, 2003#)`, a
+  JOIN's ON condition, and a subquery's own select list. Inside parentheses of its own within the item it reads
+  whole — `SELECT (#Jan 2, 2003#)`, `SELECT Year(#Jan 2, 2003#)`, `GROUP BY (#Jan 2, 2003#)`, `ON (… #Jan 2, 2003#)`,
+  an IN list, a function's arguments — and so it does in WHERE, HAVING, PIVOT and a CHECK. A DDL `DEFAULT` is cut
+  through parentheses too and kept whole only by a function's arguments: `DEFAULT (#Jan 2, 2003#)` is refused,
+  `DEFAULT Year(#Jan 2, 2003#)` taken. A stored expression is not cut: a calculated column, a field's `DefaultValue`
+  and its `ValidationRule` read `#Jan 2, 2003#` (verified over OLE DB; the select list, ORDER BY, WHERE and IN cases
+  over DAO too, with the same results, and the stored expressions through DAO).
 - **A time** is `h:m` or `h:m:s` (hours 0–23, minutes and seconds 0–59), either separator a colon or a full stop
   (`#13.45#` is 13:45, `#13.45:30#` 13:45:30, `#13:45.5#` 13:45:05; a trailing full stop is refused), or an hour with AM/PM
   (`#1 PM#`), before or after the date. `AM`, `PM`, `A` and `P` count in any case: PM adds twelve below 12
@@ -257,7 +268,13 @@ A refused literal is ACE's *"Syntax error in date in query expression"*, in LibR
 `Format` `FormatCurrency` `FormatNumber` `FormatPercent` `FormatDateTime` `Partition`
 
 `Format` maps VBA custom and named formats onto .NET; it is culture-driven, so the date and currency named formats
-are locale-dependent by design. `Partition` gives a `"lower:upper"` range-bucket label.
+are locale-dependent by design. A `%` multiplies by 100 only after a digit placeholder or a point, an earlier
+section's included: `Format(5, '%0')` is `%5`, `'0%'` `500%`, and `Format(-0.05, '%0;%0')` `%5` (verified vs ACE).
+A number its section rounds to zero is written by the zero section as one unit of its last digit where its first
+significant digit is 5 or more, and as zero otherwise: `Format(0.05, '0;0;0.00')` is `0.01` (verified vs ACE). An
+exponent's digits end at the first character that is no placeholder, and placeholders after that are further digits of
+the number: `Format(1234.5, '0E+0x0')` is `1E+3x2` (verified vs ACE).
+`Partition` gives a `"lower:upper"` range-bucket label.
 
 ### Logical and selection
 

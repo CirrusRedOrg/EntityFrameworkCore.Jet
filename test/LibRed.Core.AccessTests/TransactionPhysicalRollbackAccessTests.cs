@@ -160,6 +160,82 @@ public class TransactionPhysicalRollbackAccessTests
         finally { TemporaryDatabase.Delete(path); }
     }
 
+    // A write an index refuses is undone, and the transaction it was made in goes on: ACE has written the row before
+    // it gives the indexes its key, and takes it back when it refuses, so the transaction commits the rows around it
+    // and the refused one is nowhere — not in the table, which a scan would show, and not among the index's entries.
+    // The same transaction is run through ACE on one copy of a file and through the Core API on another.
+    [Theory]
+    [InlineData("LONG", "UNIQUE")]
+    [InlineData("LONG", "PRIMARY")]
+    [InlineData("TEXT(20)", "UNIQUE")]
+    [InlineData("DATETIME", "UNIQUE")]
+    [InlineData("DATETIME2", "UNIQUE")]
+    [InlineData("DATETIME2", "PRIMARY")]
+    public void A_refused_insert_inside_a_transaction_leaves_no_row_as_ACE_does(string type, string kind)
+    {
+        if (type == "DATETIME2")
+            Assert.SkipUnless(AceTestDatabase.SupportsColumnType(TestDatabases.NorthwindAccdb, "DATETIME2"),
+                AceTestDatabase.UnsupportedColumnTypeReason("DATETIME2"));
+        (Func<int, string> literal, Func<int, object> value) = type switch
+        {
+            "LONG" => ((Func<int, string>)(i => $"{i * 10}"), (Func<int, object>)(i => i * 10)),
+            "DATETIME" => (i => $"#2020-01-{i:00}#", i => new DateTime(2020, 1, i)),
+            "DATETIME2" => (i => $"'2020-01-{i:00} 00:00:00'", i => new DateTime(2020, 1, i)),
+            _ => (i => $"'t{i}'", i => $"t{i}"),
+        };
+        using var native = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "txn-refused-ace-");
+        if (type == "DATETIME2")
+            using (var db = JetDatabase.Open(native.Path, readOnly: false)) db.EnsureFormatAtLeast(Formats.JetVersion.Version17_2019);
+        using (var connection = AceTestDatabase.Open(native.Path))
+        {
+            ExecuteScalar(connection, $"CREATE TABLE U (Id LONG, K {type}, S TEXT(20))");
+            ExecuteScalar(connection, $"CREATE {(kind == "PRIMARY" ? "UNIQUE INDEX IX ON U (K) WITH PRIMARY" : "UNIQUE INDEX IX ON U (K)")}");
+            ExecuteScalar(connection, $"INSERT INTO U (Id, K, S) VALUES (1, {literal(1)}, 'one')");
+        }
+        using var managed = TemporaryDatabase.CopyOf(native.Path, "txn-refused-lr-");
+
+        using (var connection = AceTestDatabase.Open(native.Path))
+        using (OleDbTransaction transaction = connection.BeginTransaction())
+        {
+            Insert(2, 2);
+            Assert.ThrowsAny<OleDbException>(() => Insert(3, 2));   // the key row 2 holds
+            Insert(4, 4);
+            transaction.Commit();
+
+            void Insert(int id, int key)
+            {
+                using var command = connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText = $"INSERT INTO U (Id, K, S) VALUES ({id}, {literal(key)}, 'row{id}')";
+                command.ExecuteNonQuery();
+            }
+        }
+        using (var db = JetDatabase.Open(managed.Path, readOnly: false))
+        {
+            Table table = db.OpenTable("U");
+            db.BeginTransaction();
+            table.Insert([2, value(2), "row2"]);
+            Assert.Throws<ConstraintViolationException>(() => table.Insert([3, value(2), "row3"]));
+            table.Insert([4, value(4), "row4"]);
+            db.Commit();
+        }
+        Assert.Equal(Snapshot(native.Path), Snapshot(managed.Path));
+
+        static string[] Snapshot(string path)
+        {
+            using var db = JetDatabase.Open(path);
+            Table table = db.OpenTable("U");
+            var snapshot = table.Rows().Select(r => string.Join("|", r.Select(v => Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture)))).ToList();
+            foreach (IndexDef index in table.Definition.RealIndexes)
+            {
+                snapshot.Add($"{index.Name} count {index.UniqueEntryCount}");
+                foreach ((byte[] key, RowId row) in new IndexCursor(table.Channel, index.RootPage).RawEntries())
+                    snapshot.Add($"{index.Name} {Convert.ToHexString(key)} {table.GetRow(row)![0]}");
+            }
+            return [.. snapshot];
+        }
+    }
+
     private static object? Value(Table table, object?[] row, string column) =>
         row[table.Definition.FindColumn(column)!.Index];
 

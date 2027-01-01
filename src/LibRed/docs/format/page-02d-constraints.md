@@ -57,6 +57,9 @@ count, and it is gated on the total:
   above), and Access stops touching the pair rather than taking it negative. This is **not** a clamp at zero:
   an index whose total was `0` and unique `3` comes back from a delete still `0` and `3`, where a clamp would
   have taken unique to `2`.
+- **An IGNORE NULL index the row is left out of** (its key is Null in every column) is left alone as well — total
+  and unique both: it never counted the row, so a delete does not count it out (a six-key index with one Null-keyed
+  row beside them reads 6 and 6 after that row is deleted, then 5 and 5 after a keyed one).
 - **Otherwise the total drops by one**, on every real index, for each row removed.
 - **And the unique count drops by one** on those indexes where the deleted row was the **last** holder of its
   key — compared as index keys, exactly as on the insert side — **and is then held to no more than the
@@ -80,6 +83,15 @@ differently from a delete:
   matter, and the new key advances nothing. So an index at 6/4 reads 5/4 after one row's key changes (to a key
   it already held or to one it did not), one at 11/11 reads 6/6 after five rows' keys change, and changing
   every key of a 6/4 index takes it to 0/0.
+- **Writing a column the index holds is a key move, whatever value it is given** — the one the row already has
+  included (`SET K = K`), for every column type, in a plain, unique or primary index alike. A column no index
+  holds, or one the statement does not write, moves nothing in that index.
+- **The move is counted before the new key is checked against the indexes**, so an UPDATE that a unique, primary
+  or `DISALLOW NULL` index then refuses has counted it, in **every** index holding a column it writes — those
+  ahead of the refusing one in the table, the refusing one, and those after it — and the count stays. Five rows
+  refused one after the other leave a five-key index at 0 and 0. A refusal before the indexes are reached — a
+  Required column, a validation rule or a value too wide for its field — counts nothing. A statement that refuses its fifth row after four accepted ones
+  leaves the five moves counted (a six-key index reads 1 and 1).
 - An index the row is absent from before the update — an all-Null key in an IGNORE NULL index — is not touched,
   even when the update brings the row in.
 
@@ -296,6 +308,11 @@ physical (data-block) index, prefer a real index's name over a foreign-key relat
 > of any precision and scale pair, and `BINARY` pairs with `VARBINARY`. An AutoNumber is a Long on either side.
 > Any other pairing is refused — *"Relationship must be on the same number of fields with the same data types."*
 > — as is a column count that differs between the two sides.
+>
+> **A Null in the key is a value like any other** (verified vs ACE): a child row Null in some of the columns needs a
+> parent Null in the same ones, one Null in all of them needs no parent, and deleting a parent with a Null in its key,
+> or changing that key, applies the relationship's rule to the children holding it. A row of a table that is its own
+> parent, given an all-Null foreign key by the same `UPDATE`, is not its own child.
 >
 > **`REFERENCES table` with no column list references the parent's primary key** (verified vs ACE): the child
 > columns pair with the key's columns in order, whatever either side's columns are named, and

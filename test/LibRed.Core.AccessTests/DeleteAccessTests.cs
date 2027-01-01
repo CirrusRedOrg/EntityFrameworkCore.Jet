@@ -122,6 +122,58 @@ public class DeleteAccessTests(ITestOutputHelper output) : TempDatabaseTest
             Assert.Equal(PageType.ReleasedDataPage, PageHeader.ReadType(reopened.Channel.ReadPage(page).Span));
     }
 
+    // An IGNORE NULL index holds no row whose key is Null in every column, so deleting one counts nothing in it: the
+    // pair of statistics reads as it did, where deleting a row it holds takes both down by one.
+    [Theory]
+    [InlineData("LONG", "CREATE INDEX IX ON T (K) WITH IGNORE NULL", true)]
+    [InlineData("LONG", "CREATE UNIQUE INDEX IX ON T (K) WITH IGNORE NULL", true)]
+    [InlineData("LONG", "CREATE INDEX IX ON T (K) WITH IGNORE NULL", false)]
+    [InlineData("LONG", "CREATE INDEX IX ON T (K, K2) WITH IGNORE NULL", true)]
+    [InlineData("LONG", "CREATE INDEX IX ON T (K)", true)]
+    [InlineData("DATETIME", "CREATE INDEX IX ON T (K) WITH IGNORE NULL", true)]
+    [InlineData("DATETIME2", "CREATE INDEX IX ON T (K) WITH IGNORE NULL", true)]
+    [InlineData("DATETIME2", "CREATE UNIQUE INDEX IX ON T (K) WITH IGNORE NULL", true)]
+    public void Deleting_a_row_an_IGNORE_NULL_index_leaves_out_counts_as_ACE_does(string type, string index, bool rowsFirst)
+    {
+        if (type == "DATETIME2")
+            Assert.SkipUnless(AceTestDatabase.SupportsColumnType(TestDatabases.NorthwindAccdb, "DATETIME2"),
+                AceTestDatabase.UnsupportedColumnTypeReason("DATETIME2"));
+        string Literal(int i) => type switch
+        {
+            "LONG" => $"{i * 10}",
+            "DATETIME" => $"#2020-01-{i:00}#",
+            _ => $"'2020-01-{i:00} 00:00:00'",
+        };
+        int[] nullRows = [3, 7, 11];
+        using var native = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "del-ignore-ace-");
+        if (type == "DATETIME2")
+            using (var db = JetDatabase.Open(native.Path, readOnly: false)) db.EnsureFormatAtLeast(Formats.JetVersion.Version17_2019);
+        using (var connection = OpenOleDb(native.Path))
+        {
+            Exec(connection, $"CREATE TABLE T (Id LONG, K {type}, K2 LONG)");
+            if (!rowsFirst) Exec(connection, index);
+            for (int i = 1; i <= 14; i++)
+                Exec(connection, nullRows.Contains(i)
+                    ? $"INSERT INTO T (Id, K2) VALUES ({i}, 1)"
+                    : $"INSERT INTO T (Id, K, K2) VALUES ({i}, {Literal(i)}, {i})");
+            if (rowsFirst) Exec(connection, index);
+        }
+        using var managed = TemporaryDatabase.CopyOf(native.Path, "del-ignore-lr-");
+
+        // A row it leaves out first, a row it holds, then the rest alternately.
+        int[] deleted = [7, 1, 3, 2, 11, 4, 5];
+        using (var connection = OpenOleDb(native.Path))
+            foreach (int id in deleted) Exec(connection, $"DELETE FROM T WHERE Id={id}");
+        using (var db = JetDatabase.Open(managed.Path, readOnly: false))
+        {
+            Table table = db.OpenTable("T");
+            int idColumn = table.Definition.RequireColumn("Id").Index;
+            foreach (int id in deleted)
+                table.Delete(table.Rows().WithIds().Single(r => Convert.ToInt32(r.Values[idColumn]) == id).Id);
+        }
+        Assert.Equal(AceTestDatabase.IndexCounts(native.Path, "T"), AceTestDatabase.IndexCounts(managed.Path, "T"));
+    }
+
     private static void Exec(OleDbConnection connection, string sql)
     {
         using OleDbCommand command = connection.CreateCommand();

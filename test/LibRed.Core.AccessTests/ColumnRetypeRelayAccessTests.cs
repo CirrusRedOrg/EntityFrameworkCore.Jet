@@ -175,6 +175,81 @@ public class ColumnRetypeRelayAccessTests(ITestOutputHelper output)
         finally { TemporaryDatabase.Delete(path); }
     }
 
+    // ACE builds every re-laid row in one buffer it never clears, so a row that writes no value to its new slot (a
+    // Null) leaves what the row before it left there — and the row before is the one ACE visited, which is the table's
+    // order only when ACE scans no index. It scans the unique one, else the one with the most distinct keys, else the one
+    // named last, never an IGNORE NULL one, and the index need not hold the column: K3 below is not the column altered.
+    // Each case is compared record for record with ACE's own ALTER over a copy of one starting file.
+    [Theory]
+    [InlineData("LONG", "DOUBLE", 0, "")]
+    [InlineData("LONG", "DOUBLE", 0, "CREATE INDEX IX ON E (K)")]
+    [InlineData("LONG", "DOUBLE", 0, "CREATE INDEX IX ON E (K DESC)")]
+    [InlineData("LONG", "DOUBLE", 0, "CREATE UNIQUE INDEX IX ON E (K)")]
+    [InlineData("LONG", "DOUBLE", 0, "CREATE INDEX IX ON E (K, Id)")]
+    [InlineData("LONG", "DOUBLE", 0, "CREATE INDEX IX ON E (Id)")]
+    [InlineData("LONG", "DOUBLE", 0, "CREATE INDEX IX ON E (K) WITH IGNORE NULL")]
+    [InlineData("LONG", "DOUBLE", 0, "CREATE INDEX IX3 ON E (K3)")]
+    [InlineData("LONG", "DOUBLE", 0, "CREATE INDEX IX3 ON E (K3 DESC)")]
+    [InlineData("LONG", "DOUBLE", 0, "CREATE INDEX IX ON E (K);CREATE INDEX IX3 ON E (K3)")]
+    [InlineData("LONG", "DOUBLE", 0, "CREATE INDEX IX3 ON E (K3);CREATE INDEX IY ON E (Id)")]
+    [InlineData("LONG", "DOUBLE", 0, "CREATE UNIQUE INDEX PK ON E (K3) WITH PRIMARY;CREATE INDEX IX ON E (K)")]
+    [InlineData("LONG", "DOUBLE", 0, "CREATE UNIQUE INDEX IA ON E (K);CREATE INDEX IB ON E (K3)")]
+    [InlineData("LONG", "DOUBLE", 0, "CREATE UNIQUE INDEX IB ON E (K);CREATE INDEX IA ON E (K3)")]
+    [InlineData("LONG", "DOUBLE", 1, "CREATE INDEX IA ON E (K);CREATE INDEX IB ON E (K3)")]
+    [InlineData("LONG", "DOUBLE", 0, "CREATE INDEX IA ON E (K3);CREATE INDEX IB ON E (Id)")]
+    [InlineData("LONG", "DOUBLE", 0, "CREATE INDEX IB ON E (K3);CREATE INDEX IA ON E (Id)")]
+    [InlineData("DATETIME", "DOUBLE", 0, "CREATE INDEX IX ON E (K)")]
+    [InlineData("DATETIME", "DATETIME2", 0, "")]
+    [InlineData("DATETIME", "DATETIME2", 0, "CREATE INDEX IX ON E (K)")]
+    [InlineData("DATETIME2", "DATETIME2", 0, "CREATE INDEX IX ON E (K)")]
+    [InlineData("DATETIME2", "DATETIME2", 0, "CREATE UNIQUE INDEX IX ON E (K)")]
+    [InlineData("DATETIME2", "DATETIME", 0, "")]
+    [InlineData("DATETIME2", "DATETIME", 0, "CREATE INDEX IX ON E (K)")]
+    public void A_retype_visits_rows_in_the_order_ACE_scans_them_in(string source, string destination, int sharedKey, string indexes)
+    {
+        bool extended = source == "DATETIME2" || destination == "DATETIME2";
+        if (extended)
+            Assert.SkipUnless(AceTestDatabase.SupportsColumnType(TestDatabases.NorthwindAccdb, "DATETIME2"),
+                AceTestDatabase.UnsupportedColumnTypeReason("DATETIME2"));
+        string[] literals = source switch
+        {
+            "LONG" => ["30", "10", "NULL", "20", "NULL", "50", "40"],
+            "DATETIME" => ["#2021-03-04 05:06:07#", "#2021-03-05 05:06:07#", "NULL", "#2021-03-07 05:06:07#", "NULL", "#2021-03-09 05:06:07#", "#2021-03-08 05:06:07#"],
+            _ => ["'2021-03-04 05:06:07.1234567'", "'2021-03-05 05:06:07.1234567'", "NULL", "'2021-03-07 05:06:07.1234567'", "NULL", "'2021-03-09 05:06:07.1234567'", "'2021-03-08 05:06:07.1234567'"],
+        };
+        // K3 is a second column an index can hold: seven distinct keys, or (sharedKey) four.
+        int[] k3 = sharedKey == 0 ? [5, 3, 7, 1, 6, 2, 4] : [5, 3, 5, 1, 3, 2, 1];
+
+        using var native = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "retype-order-ace-");
+        if (extended)
+            using (var db = JetDatabase.Open(native.Path, readOnly: false)) db.EnsureFormatAtLeast(Formats.JetVersion.Version17_2019);
+        using (var connection = AceTestDatabase.Open(native.Path))
+        {
+            Exec(connection, $"CREATE TABLE E (Id LONG, K {source}, K3 LONG)");
+            Exec(connection, $"CREATE TABLE Shape (K {destination})");
+            for (int i = 0; i < literals.Length; i++)
+                Exec(connection, $"INSERT INTO E (Id, K, K3) VALUES ({i + 1}, {literals[i]}, {k3[i]})");
+            foreach (string index in indexes.Split(';', StringSplitOptions.RemoveEmptyEntries)) Exec(connection, index);
+        }
+        using var managed = TemporaryDatabase.CopyOf(native.Path, "retype-order-lr-");
+
+        using (var connection = AceTestDatabase.Open(native.Path)) Exec(connection, $"ALTER TABLE E ALTER COLUMN K {destination}");
+        using (var db = JetDatabase.Open(managed.Path, readOnly: false))
+        {
+            ColumnDef shape = db.OpenTable("Shape").Definition.RequireColumn("K");
+            db.AlterColumn("E", "K", new ColumnSpec("K", shape.Type, shape.Length, shape.IsFixedLength, Precision: shape.Precision, Scale: shape.Scale));
+        }
+        Assert.Equal(Records(native.Path), Records(managed.Path));
+
+        static string[] Records(string path)
+        {
+            using var db = JetDatabase.Open(path);
+            Table table = db.OpenTable("E");
+            bool[] id = table.DecodeOnly([table.Definition.RequireColumn("Id").Index]);
+            return [.. table.Rows(id).WithIds().Select(r => $"{r.Values[0]} {Convert.ToHexString(db.ReadDataPage(r.Id.Page).GetRow(r.Id.Row))}")];
+        }
+    }
+
     private static string CreateWithAce(string path, string[] ddl)
     {
         JetDatabase.Create(path);

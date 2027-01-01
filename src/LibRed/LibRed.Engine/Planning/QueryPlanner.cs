@@ -360,18 +360,20 @@ public static class QueryPlanner
         // selection recognises. Over a lateral join it lands above the join instead, and the difference is
         // seeking the inner table once per outer row versus rescanning all of it.
         HashSet<string> introduced = SubtreeAliases(joinTree, names);
-        (PlanNode node, List<Expression> unplaced) = Place(joinTree, conjuncts, introduced, c => Qualifiers(c, joinTree, database, names), database);
+        (PlanNode node, List<Expression> unplaced) = Place(
+            joinTree, introduced, conjuncts, introduced, c => Qualifiers(c, joinTree, database, names), database);
         return unplaced.Count == 0 ? node : new FilterNode(node, CombineAnd(unplaced));
     }
 
     /// <summary>Pushes each conjunct that lies entirely within <paramref name="node"/>'s subtree as deep as it
     /// fits; returns the rewritten node and the conjuncts that reference tables outside it (to bubble up).
-    /// <paramref name="introduced"/> is the alias set of the whole tree — qualifiers outside it are the
+    /// <paramref name="aliases"/> is the alias set of <paramref name="node"/>, and <paramref name="introduced"/> that
+    /// of the whole tree — qualifiers outside it are the
     /// enclosing query's and are ignored when deciding where a conjunct fits. <paramref name="qualifiers"/> gives a
     /// conjunct's tables (<see cref="Qualifiers"/>).</summary>
     private static (PlanNode Node, List<Expression> Unplaced) Place(
-        PlanNode node, List<Expression> conjuncts, HashSet<string> introduced, Func<Expression, HashSet<string>?> qualifiers,
-        JetDatabase database)
+        PlanNode node, HashSet<string> aliases, List<Expression> conjuncts, HashSet<string> introduced,
+        Func<Expression, HashSet<string>?> qualifiers, JetDatabase database)
     {
         // A tree planned already — a saved query's, given its caller's WHERE (IndexSelection) — holds the filters its
         // own WHERE was placed as. Each is taken apart and placed again with the new conjuncts, which lands them
@@ -380,10 +382,10 @@ public static class QueryPlanner
         {
             var all = new List<Expression>(conjuncts);
             SplitAnd(filtered.Predicate, all);
-            return Place(filtered.Input, all, introduced, qualifiers, database);
+            return Place(filtered.Input, aliases, all, introduced, qualifiers, database);
         }
 
-        HashSet<string> aliases = SubtreeAliases(node, database.Catalog.Names);
+        IEqualityComparer<string> names = database.Catalog.Names;
         var candidates = new List<Expression>();
         var outside = new List<Expression>();
         foreach (Expression c in conjuncts)
@@ -393,8 +395,10 @@ public static class QueryPlanner
         // Only CROSS/INNER joins are safe to push below (an outer join's null-supplying side changes meaning).
         if (node is JoinNode { Kind: JoinKind.Cross or JoinKind.Inner } j)
         {
-            (PlanNode left, List<Expression> afterLeft) = Place(j.Left, candidates, introduced, qualifiers, database);
-            (PlanNode right, List<Expression> both) = Place(j.Right, afterLeft, introduced, qualifiers, database);
+            (PlanNode left, List<Expression> afterLeft) = Place(
+                j.Left, SubtreeAliases(j.Left, names), candidates, introduced, qualifiers, database);
+            (PlanNode right, List<Expression> both) = Place(
+                j.Right, SubtreeAliases(j.Right, names), afterLeft, introduced, qualifiers, database);
             // `both` reference columns from each side → this is the lowest join that sees them: fold into ON.
             Expression? on = j.On;
             foreach (Expression c in both) on = on is null ? c : new BinaryExpression(BinaryOperator.And, on, c);
@@ -414,11 +418,12 @@ public static class QueryPlanner
             && candidates.Any(c => qualifiers(c) is { } q
                 && q.Where(introduced.Contains).All(SubtreeAliases(optional, database.Catalog.Names).Contains)
                 && IndexSelection.Restriction(c, optional.Alias ?? optional.Table, def, [], database.Catalog.Names) is not null))
-            return Place(leftJoin with { Kind = JoinKind.Inner }, conjuncts, introduced, qualifiers, database);
+            return Place(leftJoin with { Kind = JoinKind.Inner }, aliases, conjuncts, introduced, qualifiers, database);
 
         if (node is JoinNode { Kind: JoinKind.CrossApply or JoinKind.OuterApply or JoinKind.Left } a)
         {
-            (PlanNode left, List<Expression> rest) = Place(a.Left, candidates, introduced, qualifiers, database);
+            (PlanNode left, List<Expression> rest) = Place(
+                a.Left, SubtreeAliases(a.Left, names), candidates, introduced, qualifiers, database);
             PlanNode lateral = a with { Left = left };
             return (rest.Count > 0 ? new FilterNode(lateral, CombineAnd(rest)) : lateral, outside);
         }

@@ -189,6 +189,47 @@ public class IndexUniqueEntryCountAccessTests(ITestOutputHelper output)
         }
     }
 
+    // An UPDATE that a primary-key or DISALLOW NULL index refuses for a Null has already counted its key moves, and
+    // the refusal leaves them counted — for every index holding a column the statement writes.
+    [Theory]
+    [InlineData("WITH PRIMARY", "UPDATE S SET A = NULL WHERE Id = 1")]
+    [InlineData("WITH DISALLOW NULL", "UPDATE S SET A = NULL WHERE Id = 1")]
+    [InlineData("WITH PRIMARY", "UPDATE S SET A = NULL, T = 'q' WHERE Id = 1")]
+    [InlineData("WITH DISALLOW NULL", "UPDATE S SET A = NULL, T = 'q' WHERE Id = 1")]
+    [InlineData("WITH PRIMARY", "UPDATE S SET A = NULL")]
+    [InlineData("WITH DISALLOW NULL", "UPDATE S SET T = 'q', A = NULL WHERE Id = 3")]
+    public void An_update_refused_for_a_null_key_keeps_its_key_moves_counted(string option, string sql)
+    {
+        string northwind = Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb");
+        string start = TemporaryDatabase.CopyPath(northwind, "uniqcount-null-start-");
+        string ace = "", libred = "";
+        try
+        {
+            foreach (string statement in (string[])
+            [
+                "CREATE TABLE S (Id LONG, A LONG, T TEXT(10))",
+                "INSERT INTO S VALUES (1, 5, 'a')", "INSERT INTO S VALUES (2, 6, 'b')", "INSERT INTO S VALUES (3, 7, 'c')",
+                "INSERT INTO S VALUES (4, 8, 'd')",
+                $"CREATE INDEX ixA ON S (A) {option}", "CREATE INDEX ixT ON S (T)", "CREATE INDEX ixId ON S (Id)",
+            ])
+                Ace(start, statement);
+
+            ace = TemporaryDatabase.CopyPath(start, "uniqcount-null-ace-");
+            libred = TemporaryDatabase.CopyPath(start, "uniqcount-null-lib-");
+            Assert.ThrowsAny<Exception>(() => Ace(ace, sql));
+            Assert.ThrowsAny<Exception>(() => LibRed(libred, sql));
+            string before = Statistics(start), aceStats = Statistics(ace), libredStats = Statistics(libred);
+            output.WriteLine($"{sql}\n  before {before}\n  ACE    {aceStats}\n  LibRed {libredStats}");
+            Assert.Equal(aceStats, libredStats);
+        }
+        finally
+        {
+            TemporaryDatabase.Delete(start);
+            if (ace.Length > 0) TemporaryDatabase.Delete(ace);
+            if (libred.Length > 0) TemporaryDatabase.Delete(libred);
+        }
+    }
+
     // A retype to or from Memo/OLE, which LibRed does by rebuilding the whole table, leaves the counts as ACE's ALTER
     // does: only an index over the changed column is rebuilt (a primary key included), every other index here keeps
     // its cumulative counts, and so does the foreign-key index of a table referencing this one.

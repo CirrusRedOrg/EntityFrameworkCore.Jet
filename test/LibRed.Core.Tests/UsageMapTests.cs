@@ -58,6 +58,79 @@ public class UsageMapTests
         finally { TemporaryDatabase.Delete(path); }
     }
 
+    /// <summary>A bitmap lists exactly the pages its bits mark, wherever it starts, and one marking a page outside the
+    /// file is refused, whether its pages are listed or only checked.</summary>
+    [Fact]
+    public void A_bitmap_lists_each_page_it_marks_and_refuses_one_outside_the_file()
+    {
+        byte[][] bitmaps =
+        [
+            [], [0x00], [0xFF], [0x01], [0x80], [0x00, 0x00, 0x10, 0x00], [0xFF, 0x00, 0xFF], [0x80, 0xFF, 0x7F],
+            [.. new byte[70], 0x04, .. new byte[70]], [0x02, .. new byte[100], 0x40],
+        ];
+        foreach (byte[] bitmap in bitmaps)
+            foreach (int start in (int[])[-8, 0, 1, 2, 5, 8, 4096])
+            {
+                int[] marked = [.. Enumerable.Range(0, bitmap.Length * 8)
+                    .Where(bit => (bitmap[bit / 8] >> (bit % 8) & 1) != 0).Select(bit => start + bit)];
+                int last = marked.Length == 0 ? start : marked[^1];
+                Assert.Equal(marked.Length == 0 ? -1 : last - start, BitmapBits.LastSetBit(bitmap));
+
+                foreach (int? pageCount in (int?[])[null, last - 1, last, last + 1, last + 2])
+                {
+                    var pages = new List<int>();
+                    void List() => BitmapBits.AppendPages(pages, bitmap, start, pageCount, "The map");
+                    void Check() => BitmapBits.CheckPages(bitmap, start, pageCount, "The map");
+                    if (Array.Exists(marked, page => page < 0 || pageCount is { } count && (page <= 1 || page >= count)))
+                    {
+                        Assert.Throws<InvalidDataException>(List);
+                        Assert.Throws<InvalidDataException>(Check);
+                        continue;
+                    }
+                    List();
+                    Check();
+                    Assert.Equal(marked, pages);
+                }
+            }
+    }
+
+    /// <summary>A run of bits is copied to any place in another bitmap, keeping what is set there, and the n-th set bit
+    /// is found, as going bit by bit has it.</summary>
+    [Fact]
+    public void A_bitmap_copies_a_run_and_finds_its_nth_bit_as_bit_by_bit()
+    {
+        var random = new Random(20261222);
+        for (int run = 0; run < 20_000; run++)
+        {
+            bool[] bits = Random(), target = Random();
+            byte[] bitmap = Pack(bits), copied = Pack(target);
+
+            int[] set = [.. Enumerable.Range(0, bits.Length).Where(i => bits[i])];
+            for (int n = 0; n <= set.Length; n++)
+                Assert.Equal(n < set.Length ? set[n] : -1, BitmapBits.SetBitAfter(bitmap, n));
+
+            int from = random.Next(0, bits.Length + 1), to = random.Next(0, target.Length + 1);
+            int count = random.Next(0, Math.Min(bits.Length - from, target.Length - to) + 1);
+            for (int i = 0; i < count; i++) target[to + i] |= bits[from + i];
+            BitmapBits.Copy(bitmap, from, count, copied, to);
+            Assert.Equal(Pack(target), copied);
+        }
+
+        bool[] Random()
+        {
+            int density = random.Next(1, 20);
+            return [.. Enumerable.Range(0, 8 * random.Next(1, 40)).Select(_ => random.Next(density) == 0)];
+        }
+
+        static byte[] Pack(bool[] bits)
+        {
+            var bytes = new byte[bits.Length / 8];
+            for (int i = 0; i < bits.Length; i++)
+                if (bits[i]) bytes[i / 8] |= (byte)(1 << (i % 8));
+            return bytes;
+        }
+    }
+
     [Fact]
     public void Exact_empty_reference_usage_map_remains_valid()
     {

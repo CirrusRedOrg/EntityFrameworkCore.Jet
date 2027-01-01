@@ -44,4 +44,26 @@ public class PlainTextCollationTests
                 byFolded[folded] = text;
         }
     }
+
+    /// <summary>Equals answers at the first two unlike letters or digits, whatever stands around them, as the texts'
+    /// keys do.</summary>
+    [Theory]
+    [MemberData(nameof(Versions))]
+    public void Equality_agrees_with_the_keys_whatever_stands_around_a_difference(byte version)
+    {
+        const string Characters = "aAbB1 _-'áÁß\u00AD\u0301\uFF41æあ";
+        JetTextComparer comparer = JetTextComparer.For(new Collation(CollatingOrder.General, version));
+        var random = new Random(20261222);
+        string Text() => new([.. Enumerable.Range(0, random.Next(0, 5)).Select(_ => Characters[random.Next(Characters.Length)])]);
+
+        int equal = 0;
+        for (int i = 0; i < 300_000; i++)
+        {
+            string x = Text(), y = Text();
+            bool same = comparer.Key(x).AsSpan().SequenceEqual(comparer.Key(y));
+            Assert.True(comparer.Equals(x, y) == same, $"'{x}' and '{y}'");
+            if (same) equal++;
+        }
+        Assert.True(equal > 1000);
+    }
 }

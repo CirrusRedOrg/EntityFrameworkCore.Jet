@@ -86,6 +86,8 @@ public class ParameterDbTypeAccessTests : TempDatabaseTest
             Assert.SkipUnless(
                 AceTestDatabase.SupportsColumnType(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "BIGINT"),
                 AceTestDatabase.UnsupportedColumnTypeReason("BIGINT"));
+        SkipInt64WhereAceCarriesItAsText(declared);
+        SkipGuidTextWhereAceStoresMemory(type, value, declared);
 
         string[] setup = [$"CREATE TABLE T (ID LONG PRIMARY KEY, V {type})", .. indexed ? (string[])["CREATE INDEX IX_T ON T (V)"] : [],
             "INSERT INTO T (ID) VALUES (2)"];
@@ -196,6 +198,7 @@ public class ParameterDbTypeAccessTests : TempDatabaseTest
             Assert.SkipUnless(
                 AceTestDatabase.SupportsColumnType(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "BIGINT"),
                 AceTestDatabase.UnsupportedColumnTypeReason("BIGINT"));
+        SkipInt64WhereAceCarriesItAsText(declared);
 
         string[] seed = type switch
         {
@@ -237,10 +240,32 @@ public class ParameterDbTypeAccessTests : TempDatabaseTest
     [MemberData(nameof(StoredThenCompared))]
     public void A_parameter_stored_under_a_DbType_finds_the_row_it_stored_as_ACE_finds_it(string type, bool value, DbType declared)
     {
+        SkipInt64WhereAceCarriesItAsText(declared);
+        SkipGuidTextWhereAceStoresMemory(type, value, declared);
+
         string[] setup = [$"CREATE TABLE T (ID LONG PRIMARY KEY, V {type})"];
         string[] bound = ["INSERT INTO T (ID, V) VALUES (1, @p)"];
         string[] queries = ["SELECT V FROM T", "SELECT COUNT(*) FROM T WHERE V = @p"];
         Assert.Equal(Describe(setup, bound, queries, value, declared, AceQuery), Describe(setup, bound, queries, value, declared, LibRedQuery));
+    }
+
+    // The Microsoft 365 runtime refuses a Boolean under Int64, and so does LibRed; ACE 2010 and the 2016 redistributable
+    // carry it as the text "1" or "0". Only the 365 runtime has DATETIME2, which tells it from those two.
+    private static void SkipInt64WhereAceCarriesItAsText(DbType? declared)
+    {
+        if (declared == DbType.Int64)
+            Assert.SkipUnless(
+                AceTestDatabase.SupportsColumnType(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "DATETIME2"),
+                "This ACE carries a Boolean declared Int64 as text; the Microsoft 365 runtime refuses it, as LibRed does.");
+    }
+
+    // A value that reaches a GUID column as text that is not a GUID.
+    private static void SkipGuidTextWhereAceStoresMemory(string type, object? value, DbType? declared)
+    {
+        if (type == "GUID" && (declared is { } d ? AsText.Contains(d) : value is string))
+            Assert.SkipUnless(
+                AceTestDatabase.StoresZeroGuidForText(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb")),
+                AceTestDatabase.ZeroGuidReason);
     }
 
     /// <summary>The setup's outcomes through ACE, then each bound statement's, then what the reads read, as ACE's reader

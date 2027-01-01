@@ -11,7 +11,7 @@ namespace LibRed.Storage;
 /// </summary>
 /// <remarks>
 /// Encoding reads values by <see cref="ColumnDef.Index"/>; decoding returns values in index-column order.
-/// Text, Binary and DATETIME2 cannot be decoded reliably from a stored key. Decoding stops at the first
+/// Text and Binary cannot be decoded reliably from a stored key. Decoding stops at the first
 /// such column or incomplete value, leaving it and subsequent columns null. The existing text collations
 /// supply weights; this codec owns the key structure around them.
 /// </remarks>
@@ -56,8 +56,7 @@ public static class IndexKeyCodec
     }
 
     /// <summary>
-    /// The key width of a fixed-width column type, or -1 where the key is not fixed-width — TEXT, Binary,
-    /// GUID and DATETIME2 all encode to a variable, and for the first three lossy, form
+    /// The key width for a fixed-width numeric encoding, or -1 for a collation or chunked encoding
     /// (page-03-04 §10.4). Here for the same reason as the prefixes above: the encoder and the decoder each had
     /// their own copy of this table and they drifted, the decoder never learning the widths the encoder
     /// writes for <see cref="JetDataType.Complex"/> and <see cref="JetDataType.FixedPoint"/>.
@@ -271,20 +270,10 @@ public static class IndexKeyCodec
 
             // Binary key (verified against ACE's EverythingIsBytes fixture): see EncodeBinaryChunked. The old fixed
             // 4-byte MSysQueries.Order case is the single-chunk form (7F <4B> 00 00 00 00 04).
-            if (column.Type == JetDataType.Binary)
+            // A DATETIME2 key includes every stored byte, even padding after a DAO field's terminator.
+            if (column.Type is JetDataType.Binary or JetDataType.DateTimeExtended)
             {
                 EncodeBinaryChunked(buffer, (byte[])value, ascending);
-                continue;
-            }
-
-            // DATETIME2 keys the whole 42-byte stored value through that same chunking, rather than folding
-            // it to a number the way DateTime folds to its OA double — verified against ACE, which stores
-            // 7F <8B> 09 … <final> <count> over exactly the bytes on the page. It works because the encoding
-            // is already order-preserving: both numeric fields are zero-padded to 19 digits, so byte order is
-            // chronological order. Note the value's 42nd byte is a NUL (see JetTypeCodec) and lands in the key.
-            if (column.Type == JetDataType.DateTimeExtended)
-            {
-                EncodeBinaryChunked(buffer, JetTypeCodec.EncodeExtendedDateTime((DateTime)value), ascending);
                 continue;
             }
 
@@ -479,11 +468,14 @@ public static class IndexKeyCodec
                 continue;
             }
 
-            // GUID key: the 16 bytes of the GUID's canonical string order, chunked (see IndexKeyCodec).
-            if (column.Type == JetDataType.Guid)
+            // Both types key a fixed number of bytes using binary chunks.
+            if (column.Type is JetDataType.Guid or JetDataType.DateTimeExtended)
             {
-                if (ReadChunked(key, ref pos, ascending) is not { Length: 16 } guid) break;
-                values[i] = new Guid(Convert.ToHexString(guid));
+                byte[]? field = ReadChunked(key, ref pos, ascending);
+                int width = column.Type == JetDataType.Guid ? 16 : JetTypeCodec.ExtendedDateTimeLength;
+                if (field?.Length != width) break;
+                values[i] = column.Type == JetDataType.Guid
+                    ? new Guid(Convert.ToHexString(field)) : JetTypeCodec.ProjectExtendedDateTime(field);
                 continue;
             }
 

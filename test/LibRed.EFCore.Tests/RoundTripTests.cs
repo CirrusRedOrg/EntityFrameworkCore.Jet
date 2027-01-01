@@ -34,7 +34,7 @@ public class RoundTripTests
     private static NorthwindContext CreateContext()
     {
         var options = new DbContextOptionsBuilder<NorthwindContext>()
-            .UseLibRed($"Data Source={Northwind}")
+            .UseLibRed($"Data Source={Northwind};Mode=Read")
             .Options;
         return new NorthwindContext(options);
     }

@@ -186,7 +186,7 @@ internal sealed partial class ExpressionEvaluator(
     /// logical operator, a function, or a choice.</summary>
     private static bool OpensService(Expression expression) => expression is FunctionCall or CaseExpression
         or InSubqueryExpression or InListExpression or BetweenExpression
-        or UnaryExpression { Operator: not (UnaryOperator.Negate or UnaryOperator.BitNot) }
+        or UnaryExpression { Operator: not (UnaryOperator.Negate or UnaryOperator.Plus or UnaryOperator.BitNot) }
         or BinaryExpression { Operator: not (BinaryOperator.Add or BinaryOperator.Subtract or BinaryOperator.Multiply
             or BinaryOperator.Divide or BinaryOperator.IntDivide or BinaryOperator.Modulo or BinaryOperator.Power
             or BinaryOperator.Concat or BinaryOperator.BitAnd or BinaryOperator.BitOr or BinaryOperator.BitXor) };
@@ -241,7 +241,7 @@ internal sealed partial class ExpressionEvaluator(
             // An uncorrelated body is hoisted by ExecuteColumn and runs once; what used to cost outer × inner
             // was the membership test over its values, repeated per outer row. Hoisting also builds a hash set,
             // so ask that first and only walk the values when it declines (mixed or non-hashable kinds).
-            IEnumerable<object?> items = subqueries.ExecuteColumn(inq.Query, scope);
+            List<object?> items = subqueries.ExecuteColumn(inq.Query, scope);
             // A number or date looked up in a Yes/No column by a condition is compared by its truth (ComparedByTruth;
             // verified vs ACE: 1 and 2 are IN a subquery's Yes/No column holding True) — not under NOT IN, not in a select
             // list, not against a Boolean the subquery computes. A column's value is, unless the subquery reads the outer
@@ -250,10 +250,10 @@ internal sealed partial class ExpressionEvaluator(
             // True, and in a select list T.V IN (…) is False for 1); a parameter nowhere (verified vs ACE: an Integer 1 is
             // not IN one holding True, with an index or without). A derived table's column is the expression it projects
             // (OutputColumn.Projected).
-            if (membership && !inq.Negated && _condition
-                && val is not null && ComparedByTruth(val.GetType(), inq.Value is ColumnReference && IsCurrency(inq.Value))
+            if (membership && !inq.Negated && _condition && val is not null
+                && items.Find(item => item is not null) is bool
+                && ComparedByTruth(val.GetType(), inq.Value is ColumnReference && IsCurrency(inq.Value))
                 && inq.Query is SelectStatement { IsSelectStar: false, Projection: [{ Value: ColumnReference }] }
-                && items.FirstOrDefault(item => item is not null) is bool
                 && (Column(inq.Value)?.Projected ?? inq.Value) is var taken and not ParameterExpression
                 && (Planning.IndexSelection.IsWritten(taken) ? subqueries.LooksUpByIndex(inq.Query, joined: false)
                     : !SubqueryHoisting.MayReferenceOuter(inq.Query, scope.VisibleAliases().ToHashSet(subqueries.Names))
@@ -273,16 +273,18 @@ internal sealed partial class ExpressionEvaluator(
                     {
                         unknown = true;
                         if (val is null) break;
+                        continue;
                     }
                     // A date beside a number or Boolean is its serial, as = compares them (Comparable), and a Boolean
                     // beside text the number it is — unless both are columns, which is CompareAsKinds' type mismatch.
-                    else if (Holds(inq.Comparison,
+                    (object l, object r) = TextAsGuid(val, item);
+                    (l, r) = DatesAsSerials(l, r);
+                    if (Holds(inq.Comparison,
                             val is string && item is bool || val is bool && item is string
                                 ? inq.Query is SelectStatement { IsSelectStar: false, Projection: [{ Value: ColumnReference body }] }
                                     ? CompareAsKinds(inq.Value, val, body, item)
                                     : Compare(Numeric(val), Numeric(item), Text)
-                            : val is DateTime != item is DateTime ? Compare(Serial(val), Serial(item), Text)
-                            : Compare(val, item, Text)) == any)
+                            : Compare(l, r, Text)) == any)
                     {
                         result = any;
                         break;
@@ -308,8 +310,10 @@ internal sealed partial class ExpressionEvaluator(
         if (val is null) return null;
 
         bool found = false, hasNull = false;
-        foreach (Expression itemExpr in inl.Items)
+        // By index: enumerating the list through its interface allocates an enumerator for every row.
+        for (int i = 0; i < inl.Items.Count; i++)
         {
+            Expression itemExpr = inl.Items[i];
             if (Evaluate(itemExpr) is not { } item) hasNull = true;
             else if (CompareAsKinds(inl.Value, val, itemExpr, item) == 0) { found = true; break; }
         }
@@ -346,7 +350,7 @@ internal sealed partial class ExpressionEvaluator(
     }
 
 
-    private Dictionary<FunctionCall, string>? _functions;
+    private Dictionary<FunctionCall, (string Name, Implementation Run)>? _functions;
 
     private object? EvaluateFunction(FunctionCall f)
     {
@@ -357,24 +361,25 @@ internal sealed partial class ExpressionEvaluator(
 
         // VBA "$" variants (Left$, UCase$, Chr$, …) return a String instead of a Variant — so a trailing "$" is
         // stripped and dispatched to the base name, which raises where it would give Null (ExpressionFunctions.Function).
-        // Names, FILTER eligibility and arity belong to the AST, not the current row. Validate on the
-        // first reached evaluation so lazy branches still defer their errors, then retain only that shape.
+        // Names, FILTER eligibility, arity and which function a name is belong to the AST, not the current row.
+        // Validate on the first reached evaluation so lazy branches still defer their errors, then retain only that
+        // shape.
 #pragma warning disable IDE0028 // AST calls are keyed by identity, as in the other per-execution caches.
-        _functions ??= new Dictionary<FunctionCall, string>(ReferenceEqualityComparer.Instance);
+        _functions ??= new Dictionary<FunctionCall, (string Name, Implementation Run)>(ReferenceEqualityComparer.Instance);
 #pragma warning restore IDE0028
-        if (!_functions.TryGetValue(f, out string? name))
+        if (!_functions.TryGetValue(f, out (string Name, Implementation Run) function))
         {
             // Upper case by ACE's own table, the same on every platform: a long s or a dotless i is no s or i, so
             // Abſ and ſum are no functions (verified vs ACE: "Undefined function").
-            name = TextFold.Fold(f.Name, TextFold.Letters.None, out _);
+            string name = TextFold.Fold(f.Name, TextFold.Letters.None, out _);
             if (name.Length > 1 && name[^1] == '$') name = name[..^1];
             if (f.Filter is not null && !Planning.QueryPlanner.IsAggregate(name))
                 throw new InvalidOperationException($"{f.Name} takes no FILTER; only an aggregate does.");
             ValidateArity(name, f.Arguments.Count);
-            _functions[f] = name;
+            _functions[f] = function = (name, Implemented(name));
         }
 
-        return Function(name, new Call(f.Name, f.Arguments));
+        return Function(function.Name, new Call(f.Name, f.Arguments), function.Run);
     }
 
     protected override object? EvaluatePower(Expression left, Expression right) =>
@@ -482,7 +487,7 @@ internal sealed partial class ExpressionEvaluator(
     }
 
     /// <summary>Whether an expression is a Currency over this scope's columns (<see cref="ClassOf"/>).</summary>
-    protected override bool IsCurrency(Expression expression) =>ClassOf(expression) == NumberClass.Currency;
+    internal override bool IsCurrency(Expression expression) => ClassOf(expression) == NumberClass.Currency;
 
     /// <summary>Whether an expression is a Currency: a Currency column, CCur, or arithmetic that keeps one —
     /// <paramref name="expression"/> over <paramref name="columns"/> (<see cref="NumberTypeOf"/>), with
@@ -545,6 +550,9 @@ internal sealed partial class ExpressionEvaluator(
         // NOT EXISTS is not the lookup EXISTS is: ACE compares its correlation as written (ExecuteExists).
         if (u is { Operator: UnaryOperator.Not, Operand: ExistsExpression notExists })
             return !subqueries.ExecuteExists(notExists.Query, scope, negated: true);
+        // A VBA Boolean stays one (verified vs ACE: +IsNull(x) & 'x' is "Truex").
+        if (u.Operator == UnaryOperator.Plus)
+            return Evaluate(u.Operand);
 
         object? v = VbaBoolean.Plain(Evaluate(u.Operand));
         return u.Operator switch
@@ -726,7 +734,7 @@ internal sealed partial class ExpressionEvaluator(
         return expression switch
         {
             ParameterExpression parameter => duration(parameter.Name) is not null,
-            UnaryExpression { Operator: UnaryOperator.Negate } negation => Span(negation.Operand),
+            UnaryExpression { Operator: UnaryOperator.Negate or UnaryOperator.Plus } signed => Span(signed.Operand),
             BinaryExpression { Operator: BinaryOperator.Add or BinaryOperator.Subtract } sum => Span(sum.Left) && Span(sum.Right),
             BinaryExpression { Operator: BinaryOperator.Multiply } product => Span(product.Left) != Span(product.Right),
             BinaryExpression { Operator: BinaryOperator.Divide } quotient => Span(quotient.Left) && !Span(quotient.Right),
@@ -765,8 +773,8 @@ internal sealed partial class ExpressionEvaluator(
                 return parameters!.Duration(parameter.Name);
             case LiteralExpression { Value: null }:
                 return null;
-            case UnaryExpression negation:
-                return -SpanOf(negation.Operand);
+            case UnaryExpression signed:
+                return signed.Operator == UnaryOperator.Plus ? SpanOf(signed.Operand) : -SpanOf(signed.Operand);
             case BinaryExpression { Operator: BinaryOperator.Add or BinaryOperator.Subtract } sum:
                 return SpanOf(sum.Left) is { } a && SpanOf(sum.Right) is { } b
                     ? checked(sum.Operator == BinaryOperator.Add ? a + b : a - b)
@@ -851,7 +859,7 @@ internal sealed partial class ExpressionEvaluator(
 
     /// <summary>The order of two values once <see cref="Comparable"/> has brought them to a common kind. A parameter
     /// compared with text takes the text's type (verified vs ACE: a numeric parameter against a text column compares
-    /// as text, so <c>[S] &gt; ?</c> with 100 counts 'abc' and '11'). So does a number or Boolean the statement
+    /// as text, so <c>[S] &gt; ?</c> with 100 counts 'abc' and '11'). So does a number, Boolean or date the statement
     /// computes beside any text — a text column, a literal, a parameter or a function's result alike (verified vs ACE:
     /// <c>[S] = CInt(True)</c> and <c>[S] = (1=1)</c> find '-1', <c>[S] &gt; CInt(0)</c> every text sorting after '0',
     /// and over a number column holding 5 and 10, <c>[L] + 0 = '5.0'</c> finds nothing and <c>[L] + 0 &lt; '9'</c>
@@ -875,6 +883,81 @@ internal sealed partial class ExpressionEvaluator(
             return CompareInService(leftOperand, left, rightOperand, right, ServiceWritten, Text);
         bool subqueryAsColumn = stored == Stored.ReadsTables;
 
+        // Each rule concerns one kind of value — text, a binary value, a GUID, a Currency column beside a Double or
+        // Single — so the kinds of the two sides choose the rules, and a pair of any other kinds has none.
+        switch (left, right)
+        {
+            case (string or char, _) or (_, string or char):
+                (left, right) = BesideText(leftOperand, left, rightOperand, right, subqueryAsColumn);
+                (left, right) = TextAsGuid(left, right);
+                break;
+            case (byte[], _) or (_, byte[]):
+                (left, right) = BesideBinary(leftOperand, left, rightOperand, right, subqueryAsColumn);
+                break;
+            case (Guid, _) or (_, Guid):
+                if (left is Guid ? AboveGuid(right, rightOperand, subqueryAsColumn) : AboveGuid(left, leftOperand, subqueryAsColumn))
+                    return left is Guid ? -1 : 1;
+                break;
+            case (decimal, double or float) or (double or float, decimal):
+                (left, right) = BesideCurrency(leftOperand, left, rightOperand, right);
+                break;
+            default:
+                // Numbers, Booleans and dates: all Comparable does with them is take a date beside a number as its serial.
+                (left, right) = DatesAsSerials(left, right);
+                return Compare(left, right, Text);
+        }
+        return CompareValues(left, right, Text);
+    }
+
+    /// <summary>The two sides of a comparison, with text beside a GUID that reads as one, braced or bare and whatever
+    /// spaces end it, as that GUID. ACE takes bare text only through an index on the GUID column (measured); by the
+    /// owner's decision LibRed takes it with an index or without.</summary>
+    private static (object Left, object Right) TextAsGuid(object left, object right) => (left, right) switch
+    {
+        (Guid, string text) when JetTypeCodec.TryParseGuid(text.TrimEnd(' '), out Guid read) => (left, read),
+        (string text, Guid) when JetTypeCodec.TryParseGuid(text.TrimEnd(' '), out Guid read) => (read, right),
+        _ => (left, right),
+    };
+
+    private Expression? Arm(FunctionCall iif) => IifArm(iif.Arguments);
+
+    // The operands ACE's expression service takes as written: a literal, or the arm an IIf takes when that is one.
+    // DELIBERATE DUPLICATE (the owner's decision, 2026-11-28): CalculatedEvaluator.Written is this rule over a
+    // CalcNode, part of the CompareAsKinds pair. A change to one is made to the other.
+    private bool ServiceWritten(Expression operand) => operand switch
+    {
+        LiteralExpression => true,
+        FunctionCall call when TextFold.Fold(call.Name.TrimEnd('$'), TextFold.Letters.None, out _) is "IIF" =>
+            Arm(call) is { } arm && ServiceWritten(arm),
+        _ => false,
+    };
+
+    /// <summary>The two sides of a comparison with a binary value on one: both as text where the other is a Currency
+    /// value, a number or Boolean the statement is passed, or one it computes other than a Large Number (Int64), which
+    /// stays Comparable's type mismatch (verified vs ACE: [B] = [L] + 0 is "Type mismatch in expression").</summary>
+    private (object Left, object Right) BesideBinary(Expression leftOperand, object left, Expression rightOperand, object right,
+        bool subqueryAsColumn)
+    {
+        (left, right) = ComparedBooleans(left, right);
+        var (number, numberOperand) = left is byte[] ? (right, rightOperand) : (left, leftOperand);
+        return number is decimal && IsCurrency(numberOperand)
+            || IsNumeric(number)
+                && (number is not long && IsComputed(numberOperand, Arm, subqueryAsColumn) || numberOperand is ParameterExpression)
+            ? (ConcatText(left), ConcatText(right))
+            : (left, right);
+    }
+
+    /// <summary>Whether the value beside a GUID sorts above it: any number or Boolean the statement computes or is
+    /// passed (verified vs ACE: [G] = CInt(True) and [G] >= (1=1) select nothing, [G] &lt;&gt; ? and [G] &lt; ? every row
+    /// with a value). Beside a written number the GUID stays Comparable's type mismatch.</summary>
+    private bool AboveGuid(object beside, Expression besideOperand, bool subqueryAsColumn) =>
+        IsNumeric(beside) && (besideOperand is ParameterExpression || IsComputed(besideOperand, Arm, subqueryAsColumn));
+
+    /// <summary>The two sides of a comparison with text on one, as <see cref="CompareAsKinds"/>'s rules for text
+    /// leave them, in ACE's order.</summary>
+    private (object Left, object Right) BesideText(Expression leftOperand, object left, Expression rightOperand, object right,
+        bool subqueryAsColumn)
+    {
         // Text as written — a text column or written text — beside a number, date or Boolean that is not computed
         // either — a column, a written number or True, an aggregate, an IIf choosing one — is ACE's
         // type mismatch, whichever operator compares them (verified vs ACE 2010 and Microsoft 365: [q] = [a], 7 = '7',
@@ -883,35 +966,17 @@ internal sealed partial class ExpressionEvaluator(
         var (text, textOperand, plain, plainOperand) = left is string
             ? (left, leftOperand, right, rightOperand) : (right, rightOperand, left, leftOperand);
         if (text is string && (IsNumeric(plain) || plain is DateTime)
-            && TakenAsWritten(textOperand) && TakenAsWritten(plainOperand))
+            && TakenAsWritten(textOperand, subqueryAsColumn) && TakenAsWritten(plainOperand, subqueryAsColumn))
             throw new InvalidCastException("Data type mismatch in criteria expression.");
 
         (left, right) = ComparedBooleans(left, right);
-        bool currencyOnLeft = CurrencyBeside(left, leftOperand, right, rightOperand);
-        if (currencyOnLeft || CurrencyBeside(right, rightOperand, left, leftOperand))
-        {
-            object given = currencyOnLeft ? right : left;
-            try
-            {
-                given = AsCurrencyColumn(given);
-            }
-            catch (OverflowException)
-            {
-                // Past a Currency, the value is compared as it is.
-            }
-            (left, right) = currencyOnLeft ? (left, given) : (given, right);
-        }
-        else if ((left is byte[] ? (Number: right, NumberOperand: rightOperand) : (Number: left, NumberOperand: leftOperand))
-            is var beside && (left is byte[] || right is byte[])
-            && (beside.Number is decimal && IsCurrency(beside.NumberOperand)
-                || IsNumeric(beside.Number)
-                    && (beside.Number is not long && IsComputed(beside.NumberOperand, Arm, subqueryAsColumn) || beside.NumberOperand is ParameterExpression)))
-            (left, right) = (ConcatText(left), ConcatText(right));
+        (left, right) = BesideCurrency(leftOperand, left, rightOperand, right);
 
         bool textOnRight = right is string;
         var (textSide, other, otherOperand) = textOnRight ? (right, left, leftOperand) : (left, right, rightOperand);
         if (textSide is string && other is not string
-            && (otherOperand is ParameterExpression || (IsNumeric(other) && IsComputed(otherOperand, Arm, subqueryAsColumn))))
+            && (otherOperand is ParameterExpression
+                || ((IsNumeric(other) || other is DateTime) && IsComputed(otherOperand, Arm, subqueryAsColumn))))
         {
             object converted = ConcatText(other);
             (left, right) = textOnRight ? (converted, right) : (left, converted);
@@ -927,39 +992,41 @@ internal sealed partial class ExpressionEvaluator(
             object read = column is long ? 0L : AsDateColumn(given);
             (left, right) = columnOnLeft ? (left, read) : (read, right);
         }
-        // A GUID sorts below any number or Boolean the statement computes or is passed (verified vs ACE: [G] = CInt(True)
-        // and [G] >= (1=1) select nothing, [G] <> ? and [G] < ? every row with a value; one a binary value is beside
-        // compares as text, above); beside a written number it stays Comparable's type mismatch, and so does a Large
-        // Number (Int64) the statement computes beside a binary value (verified vs ACE: [B] = [L] + 0 is "Type mismatch
-        // in expression").
-        // Written once with the GUID first; the order is the other way round when it is on the right.
-        bool keyOnLeft = left is Guid;
-        var (key, number, numberOperand) = keyOnLeft ? (left, right, rightOperand) : (right, left, leftOperand);
-        if (key is Guid && IsNumeric(number) && (numberOperand is ParameterExpression || IsComputed(numberOperand, Arm, subqueryAsColumn)))
-            return keyOnLeft ? -1 : 1;
-        return CompareValues(left, right, Text);
+        return (left, right);
 
-        Expression? Arm(FunctionCall iif) => IifArm(iif.Arguments);
         // Neither a parameter nor computed: a column, a written value, an aggregate, an IIf choosing one.
-        bool TakenAsWritten(Expression operand) => operand is not ParameterExpression && !IsComputed(operand, Arm, subqueryAsColumn);
-        // The operands ACE's expression service takes as written: a literal, or the arm an IIf takes when that is one.
-        // DELIBERATE DUPLICATE (the owner's decision, 2026-11-28): CalculatedEvaluator.Written is this rule over a
-        // CalcNode, part of the CompareAsKinds pair. A change to one is made to the other.
-        bool ServiceWritten(Expression operand) => operand switch
-        {
-            LiteralExpression => true,
-            FunctionCall call when TextFold.Fold(call.Name.TrimEnd('$'), TextFold.Letters.None, out _) is "IIF" =>
-                Arm(call) is { } arm && ServiceWritten(arm),
-            _ => false,
-        };
+        bool TakenAsWritten(Expression operand, bool subqueryAsColumn) =>
+            operand is not ParameterExpression && !IsComputed(operand, Arm, subqueryAsColumn);
 
-        // Each rule is written with the column first; the caller asks it both ways round.
+        // Written with the column first; asked both ways round.
+        static bool TextBesideColumn(object column, Expression columnOperand, object given, Expression givenOperand) =>
+            column is long or DateTime && columnOperand is ColumnReference && given is string or char && NotWritten(givenOperand);
+    }
+
+    /// <summary>The two sides of a comparison, with text, a Double or a Single beside a Currency column read as that
+    /// Currency (<see cref="CompareAsKinds"/>).</summary>
+    private (object Left, object Right) BesideCurrency(Expression leftOperand, object left, Expression rightOperand, object right)
+    {
+        bool currencyOnLeft = CurrencyBeside(left, leftOperand, right, rightOperand);
+        if (currencyOnLeft || CurrencyBeside(right, rightOperand, left, leftOperand))
+        {
+            object given = currencyOnLeft ? right : left;
+            try
+            {
+                given = AsCurrencyColumn(given);
+            }
+            catch (OverflowException)
+            {
+                // Past a Currency, the value is compared as it is.
+            }
+            (left, right) = currencyOnLeft ? (left, given) : (given, right);
+        }
+        return (left, right);
+
+        // Written with the column first; asked both ways round.
         bool CurrencyBeside(object column, Expression columnOperand, object given, Expression givenOperand) =>
             column is decimal && given is string or char or double or float && columnOperand is ColumnReference
             && (given is string or char ? NotWritten(givenOperand) : givenOperand is ParameterExpression) && IsCurrency(columnOperand);
-
-        static bool TextBesideColumn(object column, Expression columnOperand, object given, Expression givenOperand) =>
-            column is long or DateTime && columnOperand is ColumnReference && given is string or char && NotWritten(givenOperand);
     }
 
     /// <summary>Whether an operand is a value the statement computes, rather than a number as it writes one —
@@ -985,10 +1052,10 @@ internal sealed partial class ExpressionEvaluator(
         _ => true,
     };
 
-    /// <summary>Whether an operand is a value the statement does not write: a parameter, a function's result, or an
-    /// expression holding either.</summary>
+    /// <summary>Whether an operand is a value the statement does not write: a parameter, a function's result or a value
+    /// under a plus, which is one (<see cref="UnaryOperator.Plus"/>), or an expression holding any of them.</summary>
     private static bool NotWritten(Expression e) =>
-        e is ParameterExpression or FunctionCall || (e.Operands()?.Any(NotWritten) ?? false);
+        e is ParameterExpression or FunctionCall or UnaryExpression { Operator: UnaryOperator.Plus } || (e.Operands()?.Any(NotWritten) ?? false);
 
     /// <summary>What a value compared with an indexed column is to that column's index — every seek, whether by
     /// <c>=</c>, by a join, or by a range bound, asks here before it builds a key.</summary>
@@ -1146,6 +1213,7 @@ internal sealed partial class ExpressionEvaluator(
                 ? ColumnNumberType(column.Currency, column.Scale, column.Precision, column.ClrType)
                 : new(NumberClass.Other)),
             UnaryExpression { Operator: UnaryOperator.Negate } negation => new NumberNode.Negation(negation.Operand),
+            UnaryExpression { Operator: UnaryOperator.Plus } plus => new NumberNode.Same(plus.Operand),
             BinaryExpression { Operator: BinaryOperator.Multiply or BinaryOperator.Divide } product =>
                 new NumberNode.Multiplied(product.Left, product.Right, product.Operator == BinaryOperator.Divide),
             BinaryExpression { Operator: BinaryOperator.Add or BinaryOperator.Subtract } sum =>
@@ -1199,7 +1267,7 @@ internal sealed partial class ExpressionEvaluator(
             return value;
         if (type == typeof(string)) return ConcatText(value);
         if (type == typeof(byte[]))
-            return JetTypeCodec.AsBinary(value, currency) ?? Encoding.Unicode.GetBytes(ConcatText(value));
+            return JetTypeCodec.AsBinary(value, currency) ?? JetTypeCodec.EncodeUtf16(ConcatText(value));
         if (type == typeof(decimal)) return ArithmeticDecimal(value);
         if (type == typeof(double)) return Oa(value);
         if (type == typeof(float)) return (float)Oa(value);   // a Decimal through its OLE Automation double

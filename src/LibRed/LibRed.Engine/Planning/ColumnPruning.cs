@@ -144,25 +144,26 @@ internal static class ColumnPruning
     /// type it does not know, and so could not see everything.</summary>
     internal static bool Walk(object? value, Func<object, bool> visit)
     {
-        switch (value)
-        {
-            case null or string or byte[] or decimal or DateTime or DateTimeOffset or TimeSpan or Guid or Type:
-                return true;
-            case IEnumerable items:
-                foreach (object? item in items)
-                    if (!Walk(item, visit)) return false;
-                return true;
-        }
-
-        Type type = value.GetType();
-        if (type.IsPrimitive || type.IsEnum || type.Namespace == "LibRed.Catalog")
-            return true;
+        // Asked first: nearly every value met is a node, and no node is anything tested for below.
         if (value is not SqlNode node)
-            return false;
+        {
+            switch (value)
+            {
+                case null or string or byte[] or decimal or DateTime or DateTimeOffset or TimeSpan or Guid or Type:
+                    return true;
+                case IEnumerable items:
+                    foreach (object? item in items)
+                        if (!Walk(item, visit)) return false;
+                    return true;
+            }
+
+            Type type = value.GetType();
+            return type.IsPrimitive || type.IsEnum || type.Namespace == "LibRed.Catalog";
+        }
         if (!visit(value))
             return true;
 
-        foreach (Func<object, object?> property in Getters.GetOrAdd(type, static (_, n) => ReadableProperties(n), node))
+        foreach (Func<object, object?> property in Getters.GetOrAdd(value.GetType(), static (_, n) => ReadableProperties(n), node))
         {
             object? child;
 #pragma warning disable CA1031 // Whatever a computed property throws, it means the walk cannot see into it.

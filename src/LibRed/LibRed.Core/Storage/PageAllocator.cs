@@ -112,9 +112,10 @@ internal sealed class PageAllocator
     }
 
     /// <summary>One of the two global map records, as read through its page-0 pointer.</summary>
-    private sealed record MapRecord(string Name, int PageNumber, int Row, byte[] Page, DataPage.RowSlot Slot)
+    /// <remarks><paramref name="Page"/> is the channel's shared copy; a writer copies it before changing any.</remarks>
+    private sealed record MapRecord(string Name, int PageNumber, int Row, PageBuffer Page, DataPage.RowSlot Slot)
     {
-        public ReadOnlySpan<byte> Record => Page.AsSpan(Slot.Offset, Slot.Length);
+        public ReadOnlySpan<byte> Record => Page.Slice(Slot.Offset, Slot.Length);
         public UsageMapType Type => UsageMap.RecordType(Record);
     }
 
@@ -125,7 +126,6 @@ internal sealed class PageAllocator
         bool leaf = false, bool materialize = true, int? rangeStart = null)
     {
         (MapRecord free, MapRecord released) = ReadGlobalMaps();
-        var releasedPages = new ReleasedPages(this, released);
         (int Page, int Held) dataGroup = data is { } dataOwner
             ? (_owners.TryGetValue(dataOwner, out int dataPage) ? dataPage & ~7 : -1,
                 _groups.TryGetValue(dataOwner, out var dataHeld) ? dataHeld.Start : -1)
@@ -150,7 +150,7 @@ internal sealed class PageAllocator
             int other = _otherGroups.GetValueOrDefault(index, -1);
             int lowestOther = -1;
             for (int page = other; other >= 0 && page < other + 8 && lowestOther < 0; page++)
-                if (IsFree(page, free, releasedPages) || leaf && dataTookGroup && Reserved(page)) lowestOther = page;
+                if (IsFree(page, free, released) || leaf && dataTookGroup && Reserved(page)) lowestOther = page;
             int lowestCurrent = LowestHeld(current);
             bool keep = leaf
                 ? dataMoved && lowestCurrent >= 0 && (lowestOther < 0 || lowestCurrent < lowestOther)
@@ -161,20 +161,19 @@ internal sealed class PageAllocator
                 _groups.Remove(index);
                 _otherGroups[index] = current.Start;
                 (free, released) = ReadGlobalMaps();
-                releasedPages = new ReleasedPages(this, released);
                 if (Reserved(lowestOther))
                 {
                     _groups[index] = (lowestOther & ~7, 0);
-                    return TakeReserved(lowestOther, free, released, releasedPages, owner);
+                    return TakeReserved(lowestOther, free, released, owner);
                 }
-                if (lowestOther >= 0) return TakePage(lowestOther, free, released, releasedPages, owner, reserve: false);
+                if (lowestOther >= 0) return TakePage(lowestOther, free, released, owner, reserve: false);
                 _owners[index] = -1; // a fresh group: nothing to continue in, here or after growing the map
             }
         }
 
         if (_reservationBits != 0)
             return TakeReserved(_reservationStart + BitOperations.TrailingZeroCount(_reservationBits), free, released,
-                releasedPages, owner, materialize);
+                owner, materialize);
         // For a bitmap page, a page held by an owner's group counts as not in use: the lowest of those and the free
         // pages is taken (measured).
         (int Row, int Page)? holder = null;
@@ -197,35 +196,45 @@ internal sealed class PageAllocator
                     count += BitOperations.PopCount((uint)bits);
                 groups = count >= 8;
             }
+            // The group the owner continues in. A table's data takes the lowest of its own groups — an aligned eight pages
+            // holding its pages and free ones and no other owner's — with a page free, in a fresh session and as each
+            // group it held runs out (measured: a free page beside a long-value page in its last page's group is passed
+            // over for one beside its own pages lower down, so is a free page in its first group, which other pages
+            // share, and one own group follows another ahead of a fully free one). An index continues in the group of
+            // its last page.
+            int continueIn = -1;
             if (_owners.TryGetValue(pointer, out int last)) previousPage = last;
             else if (previousPage < 0) previousPage = maps.PagesInMap(pointer.Row, pointer.Page).LastOrDefault(-1);
-            // The owner continues in the group of its last page — unless the global map is in reference form and that
-            // group lies before the selected bitmap, which no search goes back to (measured: an index whose last page
-            // sat in range 0 took its next statement's pages past range 1's start, its old group's pages still free).
-            if (groups && previousPage >= 0 && (free.Type == UsageMapType.Inline
-                || previousPage / _channel.Format.UsageMapPagesPerBitmapPage >= _bitmapSlot))
+            if (groups && data is null)
+                continueIn = LowestOwnGroup(record, free, released);
+            else if (previousPage >= 0) continueIn = previousPage & ~7;
+            // Unless the global map is in reference form and that group lies before the selected bitmap, which no search
+            // goes back to (measured: an index whose last page sat in range 0 took its next statement's pages past range
+            // 1's start, its old group's pages still free).
+            if (groups && continueIn >= 0 && (free.Type == UsageMapType.Inline
+                || continueIn / _channel.Format.UsageMapPagesPerBitmapPage >= _bitmapSlot))
             {
-                int first = previousPage & ~7;
+                int first = continueIn;
                 for (int page = first; page < first + 8; page++)
-                    if (IsFree(page, free, releasedPages))
-                        return TakePage(page, free, released, releasedPages, owner, reserve: false);
+                    if (IsFree(page, free, released))
+                        return TakePage(page, free, released, owner, reserve: false);
             }
         }
         if (free.Type == UsageMapType.Reference)
-            return AllocateFromReferenceMap(free, released, releasedPages, owner, groups, materialize, rangeStart, holder, below);
+            return AllocateFromReferenceMap(free, released, owner, groups, materialize, rangeStart, holder, below);
 
         JetFormatBase format = _channel.Format;
         int startPage = UsageMap.StartPage(free.Record, format);
-        Span<byte> bitmap = UsageMap.InlineBits(free.Page.AsSpan(free.Slot.Offset, free.Slot.Length), format);
+        ReadOnlySpan<byte> bitmap = free.Record[format.UsageMapInlineHeaderSize..];
         for (int bit = BitmapBits.NextSetBit(bitmap, Math.Max(0, (rangeStart ?? 0) - startPage)); bit >= 0;
             bit = BitmapBits.NextSetBit(bitmap, bit + 1))
         {
             int allocated = startPage + bit;
             if (allocated > below) break;
-            if (releasedPages.Contains(allocated)) continue; // released, not yet reusable
+            if (IsReleased(allocated, released)) continue; // released, not yet reusable
             if (groups && (allocated % 8 != 0 || bit % 8 != 0 || bitmap[bit / 8] != byte.MaxValue
-                || Enumerable.Range(allocated, 8).Any(releasedPages.Contains))) continue;
-            return TakePage(allocated, free, released, releasedPages, owner, reserve: !groups, materialize);
+                || HoldsReleased(allocated, released))) continue;
+            return TakePage(allocated, free, released, owner, reserve: !groups, materialize);
         }
         if (holder is { } heldBy) return TakeHeld(heldBy, below, owner);
 
@@ -236,6 +245,44 @@ internal sealed class PageAllocator
         }
         // An unrepresented page is not safely recorded as used. Grow the global map before appending.
         return GrowAndAllocate(owner, previousPage);
+    }
+
+    /// <summary>The first page of the lowest aligned eight-page group that holds some of the pages the map record
+    /// <paramref name="owned"/> marks and otherwise only free pages, one of them at least; -1 when there is none.</summary>
+    /// <remarks>Read from the map's bits, never a list of its pages: this runs for every group a table takes, and a list
+    /// made filling a table quadratic. A group the table owns none of, or all of, is passed over.</remarks>
+    private int LowestOwnGroup(ReadOnlySpan<byte> owned, MapRecord free, MapRecord released)
+    {
+        JetFormatBase format = _channel.Format;
+        if (UsageMap.RecordType(owned) == UsageMapType.Inline)
+            return Lowest(owned[format.UsageMapInlineHeaderSize..], UsageMap.StartPage(owned, format));
+        for (int slot = 0; slot < format.UsageMapReferenceSlots; slot++)
+        {
+            int bitmap = UsageMap.ReferencePointer(owned, slot, format);
+            if (bitmap != 0 && Lowest(UsageMap.BitmapPageBits(UsageMap.ReadBitmapPage(_channel, bitmap).Span, format),
+                    slot * format.UsageMapPagesPerBitmapPage) is var found and >= 0)
+                return found;
+        }
+        return -1;
+
+        int Lowest(ReadOnlySpan<byte> bits, int start)
+        {
+            BitmapBits.CheckPages(bits, start, _channel.PageCount, "A usage map");
+            // Each group's bits in turn, bit k its page k: what the map's byte before left over, then this byte's.
+            int into = start & 7, left = 0;
+            for (int at = 0; at <= bits.Length; at++)
+            {
+                int next = (at < bits.Length ? bits[at] : 0) << into, own = (left | next) & 0xFF;
+                left = next >> 8;
+                if (own is 0 or 0xFF) continue;
+                int first = (start & ~7) + at * 8;
+                bool foreign = false;
+                for (int k = 0; k < 8 && !foreign; k++)
+                    foreign = (own & (1 << k)) == 0 && !IsFree(first + k, free, released);
+                if (!foreign) return first;
+            }
+            return -1;
+        }
     }
 
     /// <summary>The lowest page <paramref name="group"/> holds from <paramref name="from"/> on, or -1.</summary>
@@ -259,7 +306,7 @@ internal sealed class PageAllocator
             ReturnGroup((start, bits), toReservation: false);
             _groups.Remove(holder);
             (MapRecord free, MapRecord released) = ReadGlobalMaps();
-            return TakePage(page, free, released, new ReleasedPages(this, released), owner: null, reserve: true);
+            return TakePage(page, free, released, owner: null, reserve: true);
         }
         EnsurePhysicalAllocation(page);
         _groups[holder] = (start, (byte)(bits & ~(1 << (page - start))));
@@ -267,31 +314,27 @@ internal sealed class PageAllocator
         return page;
     }
 
-    private bool IsFree(int page, MapRecord free, ReleasedPages releasedPages) =>
-        !releasedPages.Contains(page) && FreeBit(page, free) == true;
+    private bool IsFree(int page, MapRecord free, MapRecord released) =>
+        !IsReleased(page, released) && FreeBit(page, free) == true;
+
+    /// <summary>Whether the global released-pages map holds <paramref name="page"/>.</summary>
+    private bool IsReleased(int page, MapRecord released) =>
+        page >= 0 && UsageMap.Marks(_channel, released.Record, page) == true;
+
+    /// <summary>Whether it holds any page of the eight-page group starting at <paramref name="first"/>.</summary>
+    private bool HoldsReleased(int first, MapRecord released)
+    {
+        for (int page = first; page < first + 8; page++)
+            if (IsReleased(page, released)) return true;
+        return false;
+    }
 
     /// <summary><paramref name="page"/>'s bit in the global free-pages map, in either form: null where the map has
     /// no bit for it.</summary>
-    private bool? FreeBit(int page, MapRecord free)
-    {
-        JetFormatBase format = _channel.Format;
-        if (free.Type == UsageMapType.Inline)
-        {
-            int bit = page - UsageMap.StartPage(free.Record, format);
-            ReadOnlySpan<byte> bits = free.Record[format.UsageMapInlineHeaderSize..];
-            return bit >= 0 && bit < bits.Length * 8 ? BitmapBits.Get(bits, bit) : null;
-        }
-        int slot = page / format.UsageMapPagesPerBitmapPage;
-        if (slot >= format.UsageMapReferenceSlots) return null;
-        int bitmap = UsageMap.ReferencePointer(free.Record, slot, format);
-        return bitmap != 0
-            ? BitmapBits.Get(UsageMap.BitmapPageBits(UsageMap.ReadBitmapPage(_channel, bitmap).Span, format),
-                page % format.UsageMapPagesPerBitmapPage)
-            : null;
-    }
+    private bool? FreeBit(int page, MapRecord free) => UsageMap.Marks(_channel, free.Record, page);
 
     /// <summary>Takes one page or the free portion of its four-group reservation, using either global map form.</summary>
-    private int TakePage(int page, MapRecord free, MapRecord released, ReleasedPages releasedPages,
+    private int TakePage(int page, MapRecord free, MapRecord released,
         (int Row, int Page)? owner, bool reserve, bool materialize = true)
     {
         JetFormatBase format = _channel.Format;
@@ -302,7 +345,7 @@ internal sealed class PageAllocator
         if (free.Type == UsageMapType.Inline)
         {
             start = UsageMap.StartPage(free.Record, format);
-            bytes = free.Page;
+            bytes = free.Page.Span.ToArray();
             holder = free.PageNumber;
             bits = UsageMap.InlineBits(bytes.AsSpan(free.Slot.Offset, free.Slot.Length), format);
         }
@@ -311,7 +354,7 @@ internal sealed class PageAllocator
             _bitmapSlot = page / format.UsageMapPagesPerBitmapPage;
             start = _bitmapSlot * format.UsageMapPagesPerBitmapPage;
             holder = UsageMap.ReferencePointer(free.Record, _bitmapSlot, format);
-            bytes = ValidateBitmapPage(holder, free, released);
+            bytes = ValidateBitmapPage(holder, free, released).Span.ToArray();
             bits = UsageMap.BitmapPageBits(bytes, format);
         }
         int first = page & ~7;
@@ -321,7 +364,7 @@ internal sealed class PageAllocator
         for (int candidate = first; candidate < end; candidate++)
         {
             int bit = candidate - start;
-            if (bit < 0 || !BitmapBits.Get(bits, bit) || releasedPages.Contains(candidate)) continue;
+            if (bit < 0 || !BitmapBits.Get(bits, bit) || IsReleased(candidate, released)) continue;
             ValidateReusablePage(candidate, "free bit", free, released, Math.Max(candidate, _channel.PageCount));
             if (bitmapPages.Contains(candidate))
                 throw new InvalidDataException($"Global free map marks bitmap page {candidate} itself as free.");
@@ -345,11 +388,17 @@ internal sealed class PageAllocator
     }
 
     /// <summary>Returns unused owner-private group pages, and the pages held until commit, at statement commit;
-    /// shared reservations survive.</summary>
-    internal void ReturnGroups()
+    /// shared reservations survive. With <paramref name="owners"/>, only theirs: what a statement ACE runs inside another
+    /// gives back, the outer one's owners keeping their groups (measured).</summary>
+    internal void ReturnGroups(IReadOnlyCollection<(int Row, int Page)>? owners = null)
     {
-        foreach (var group in _groups.Values) ReturnGroup(group, toReservation: false);
-        _groups.Clear();
+        foreach ((int Row, int Page) owner in owners ?? [.. _groups.Keys])
+        {
+            if (_groups.Remove(owner, out var group)) ReturnGroup(group, toReservation: false);
+            _otherGroups.Remove(owner);
+            _dataGroups.Remove(owner);
+        }
+        if (owners is not null) return;
         _otherGroups.Clear();
         _dataGroups.Clear();
         foreach (int page in _heldUntilCommit) Free(page);
@@ -376,11 +425,11 @@ internal sealed class PageAllocator
         && (_reservationBits & (1u << (page - _reservationStart))) != 0;
 
     /// <summary>Takes <paramref name="page"/> out of the shared reservation.</summary>
-    private int TakeReserved(int page, MapRecord free, MapRecord released, ReleasedPages releasedPages,
+    private int TakeReserved(int page, MapRecord free, MapRecord released,
         (int Row, int Page)? owner, bool materialize = true)
     {
         ValidateReusablePage(page, "session reservation", free, released, Math.Max(page, _channel.PageCount));
-        if (releasedPages.Contains(page))
+        if (IsReleased(page, released))
             throw new InvalidDataException($"Reserved page {page} is also released.");
         if (materialize) EnsurePhysicalAllocation(page);
         _reservationBits &= ~(1u << (page - _reservationStart));
@@ -417,7 +466,9 @@ internal sealed class PageAllocator
 
         JetFormatBase format = _channel.Format;
         int startPage = UsageMap.StartPage(free.Record, format);
-        Span<byte> bitmap = UsageMap.InlineBits(free.Page.AsSpan(free.Slot.Offset, free.Slot.Length), format);
+        // The page as it stands, not as free was read: a rollback writes several bits from one read of the maps.
+        byte[] holder = _channel.ReadPageShared(free.PageNumber).Span.ToArray();
+        Span<byte> bitmap = UsageMap.InlineBits(holder.AsSpan(free.Slot.Offset, free.Slot.Length), format);
         int bit = page - startPage;
         // A page the map has no bit for cannot be recorded as free, and dropping it here is how a page is lost
         // for good — nothing else remembers it. It does not arise in a well-formed file: allocation extends the
@@ -430,7 +481,7 @@ internal sealed class PageAllocator
                 + $"{startPage + bitmap.Length * 8 - 1}, so the page has no bit in it.");
 
         BitmapBits.Set(bitmap, bit, isFree);
-        _channel.WritePage(free.PageNumber, free.Page);
+        _channel.WritePage(free.PageNumber, holder);
     }
 
     /// <summary>
@@ -507,16 +558,16 @@ internal sealed class PageAllocator
 
     /// <summary>
     /// Sizes the released-pages map for <paramref name="pages"/> the way ACE's close does, before they are merged.
-    /// An inline record that already covers them is left alone. Otherwise, when its window reaches the lowest page
-    /// released, it is lengthened, keeping its start page, to the shortest that covers the highest page — the
-    /// header, then the bitmap in whole growth steps — as long as its holder keeps
-    /// <see cref="JetFormatBase.UsageMapHolderReserve"/> bytes free. When it does not, or that is too long, the
-    /// window moves instead: the start becomes the lowest page released rounded down to a byte, and the
-    /// record is sized from there. When even that is too long, the record is grown at its old start to cover the
-    /// highest released page it can reach, the released pages it covers are marked in it, and it is converted to
-    /// reference form: a bitmap page is allocated for each range holding a released page, in range order, and a
-    /// reference record takes its place, the longer record's bytes staying on the page below it. A map already in
-    /// reference form gains a bitmap page for each range holding a released page that it has none for.
+    /// An inline record keeps its length and takes the released pages from its window's start up, lowest first: each
+    /// one past what it covers takes it to seven pages past that page — the header, then the bitmap in whole growth
+    /// steps. Its window stays where it is when it reaches the lowest page released and the record stays short
+    /// enough for its holder to keep <see cref="JetFormatBase.UsageMapHolderReserve"/> bytes free; otherwise the
+    /// window moves to start at the lowest page released, rounded down to a byte, and is sized the same way from there.
+    /// When even that is too long, the record is grown at its old start to cover the highest released page it can
+    /// reach, the released pages it covers are marked in it, and it is converted to reference form: a bitmap page is
+    /// allocated for each range holding a released page, in range order, and a reference record takes its place, the
+    /// longer record's bytes staying on the page below it. A map already in reference form gains a bitmap page for
+    /// each range holding a released page that it has none for.
     /// </summary>
     private void SizeReleasedMap(SortedSet<int> pages)
     {
@@ -533,14 +584,28 @@ internal sealed class PageAllocator
 
         int headerSize = format.UsageMapInlineHeaderSize;
         int start = UsageMap.StartPage(released.Record, format);
-        int lowest = pages.Min, highest = pages.Max;
-        int Covering(int from) => headerSize + UsageMap.InlineBitmapBytes(format, highest - from + 1);
+        int lowest = pages.Min;
         // A map starting below page 0 is left as it was, and the pages are freed all the same: ACE's close does
         // (measured, start -2,147,483,648).
-        if (start < 0 || lowest >= start && highest < start + (released.Slot.Length - headerSize) * 8) return;
+        if (start < 0) return;
+
+        // The record's length once a window starting at `from` has taken the released pages (measured from page 0: one
+        // page released at 664 leaves 84 bitmap bytes, at 665 88; a run 664-670 84 and 665-671 88; page 690 then 729
+        // 96; a 602-page table dropped past page 512 moves the window to its lowest page and covers its highest).
+        int span = (released.Slot.Length - headerSize) * 8;   // the pages the record covers now
+        int Sized(int from)
+        {
+            int covered = from + span - 1;
+            foreach (int page in pages.GetViewBetween(from, int.MaxValue))
+                if (page > covered) covered = from + UsageMap.InlineBitmapBytes(format, page + 7 - from + 1) * 8 - 1;
+            return headerSize + (covered - from + 1) / 8;
+        }
+        bool inWindow = lowest >= start && lowest < start + span;
+        int lengthened = inWindow ? Sized(start) : 0;
+        if (inWindow && lengthened == released.Slot.Length) return;   // it covers them already
 
         var holder = new DataPage();
-        holder.Read(new PageBuffer(released.Page, released.PageNumber), format);
+        holder.Read(released.Page, format);
         int others = 0;
         for (int row = 0; row < holder.RowCount; row++)
             if (row != released.Row) others += holder.Rows[row].Length;
@@ -548,20 +613,19 @@ internal sealed class PageAllocator
         int growth = format.UsageMapInlineGrowthSize;
         int longest = Math.Max(released.Slot.Length, headerSize + (room - headerSize) / growth * growth);
 
-        // Lengthened only when its window already reaches the lowest page released; past it, the window moves
+        // The window stays only when it already reaches the lowest page released; past it, the window moves
         // (verified vs ACE: pages 664-669 released into a 69-byte record at page 0 move it to 664, where pages
         // below 512 released with pages near 1968 lengthen it to 253 bytes).
-        if (lowest >= start && lowest < start + (released.Slot.Length - headerSize) * 8 && Covering(start) <= longest)
+        if (inWindow && lengthened <= longest)
         {
-            LayMapRecord(released, UsageMap.NewInlineRecord(format, start, Covering(start) - headerSize));
+            LayMapRecord(released, UsageMap.NewInlineRecord(format, start, lengthened - headerSize));
             return;
         }
 
-        int moved = lowest / 8 * 8;
-        if (Covering(moved) <= longest)
+        int moved = lowest / 8 * 8, movedLength = Sized(moved);
+        if (movedLength <= longest)
         {
-            LayMapRecord(released,
-                UsageMap.NewInlineRecord(format, moved, Math.Max(Covering(moved), released.Slot.Length) - headerSize));
+            LayMapRecord(released, UsageMap.NewInlineRecord(format, moved, movedLength - headerSize));
             return;
         }
 
@@ -625,8 +689,9 @@ internal sealed class PageAllocator
             return;
         }
 
-        UsageMap.InlineBits(released.Page.AsSpan(released.Slot.Offset, released.Slot.Length), _channel.Format).Clear();
-        _channel.WritePage(released.PageNumber, released.Page);
+        byte[] page = released.Page.Span.ToArray();
+        UsageMap.InlineBits(page.AsSpan(released.Slot.Offset, released.Slot.Length), _channel.Format).Clear();
+        _channel.WritePage(released.PageNumber, page);
     }
 
     /// <summary>
@@ -641,7 +706,7 @@ internal sealed class PageAllocator
     /// <c>k × UsageMapPagesPerBitmapPage</c>. A **set bit is a free page** (the global map's sense, opposite of a
     /// per-table owned map). Finds the first free page, clears its bit on the bitmap page, and returns it;
     /// grows the file when no bitmap records a free page.</summary>
-    private int AllocateFromReferenceMap(MapRecord free, MapRecord released, ReleasedPages releasedPages,
+    private int AllocateFromReferenceMap(MapRecord free, MapRecord released,
         (int Row, int Page)? owner, bool groups, bool materialize, int? rangeStart, (int Row, int Page)? holder, int below)
     {
         JetFormatBase format = _channel.Format;
@@ -656,19 +721,18 @@ internal sealed class PageAllocator
             int bitmapPage = UsageMap.ReferencePointer(map, slot, format);
             if (bitmapPage == 0) continue; // no bitmap page allocated for this range
 
-            byte[] page = ValidateBitmapPage(bitmapPage, free, released);
-            Span<byte> bitmap = UsageMap.BitmapPageBits(page, format);
+            ReadOnlySpan<byte> bitmap = UsageMap.BitmapPageBits(ValidateBitmapPage(bitmapPage, free, released).Span, format);
             for (int bit = BitmapBits.NextSetBit(bitmap, Math.Max(0, (rangeStart ?? 0) - slot * pagesPerBitmap)); bit >= 0;
                 bit = BitmapBits.NextSetBit(bitmap, bit + 1))
             {
                 int allocated = slot * pagesPerBitmap + bit;
                 if (allocated > below) return TakeHeld(holder!.Value, below, owner);
-                if (releasedPages.Contains(allocated)) continue; // released, not yet reusable
+                if (IsReleased(allocated, released)) continue; // released, not yet reusable
                 if (groups && (bit % 8 != 0 || bitmap[bit / 8] != byte.MaxValue
-                    || Enumerable.Range(allocated, 8).Any(releasedPages.Contains))) continue;
+                    || HoldsReleased(allocated, released))) continue;
                 if (bitmapPages.Contains(allocated))
                     throw new InvalidDataException($"Global free map marks bitmap page {allocated} itself as free.");
-                return TakePage(allocated, free, released, releasedPages, owner, reserve: !groups, materialize);
+                return TakePage(allocated, free, released, owner, reserve: !groups, materialize);
             }
         }
 
@@ -701,7 +765,6 @@ internal sealed class PageAllocator
     {
         JetFormatBase format = _channel.Format;
         (MapRecord free, MapRecord released) = ReadGlobalMaps();
-        var releasedPages = new ReleasedPages(this, released);
         byte[] record = free.Record.ToArray();
         int frontier = _channel.PageCount;
         if (free.Type == UsageMapType.Inline)
@@ -724,7 +787,7 @@ internal sealed class PageAllocator
                 BitmapBits.Set(UsageMap.InlineBits(grown, format), bit, true);
             var holder = new DataPage();
             holder.Read(_channel.ReadPage(free.PageNumber), format);
-            byte[]? rewritten = UsageMap.ReplaceMapRecord(free.Page, holder, format, free.Row, grown, out _);
+            byte[]? rewritten = UsageMap.ReplaceMapRecord(free.Page.Span.ToArray(), holder, format, free.Row, grown, out _);
             if (rewritten is not null &&
                 DataPage.ReadFreeSpace(rewritten, format) >= format.UsageMapHolderReserve)
             {
@@ -743,7 +806,7 @@ internal sealed class PageAllocator
             {
                 if (range >= format.UsageMapReferenceSlots)
                     throw new NotSupportedException("Global allocation map has no remaining bitmap slots.");
-                UsageMap.WriteReferencePointer(record, range, format, AppendUnreleasedPage(releasedPages));
+                UsageMap.WriteReferencePointer(record, range, format, AppendUnreleasedPage(released));
             }
             for (int range = 0; range < format.UsageMapReferenceSlots; range++)
             {
@@ -765,7 +828,7 @@ internal sealed class PageAllocator
         int rangeStart = rangeIndex * format.UsageMapPagesPerBitmapPage;
         if (rangeStart > _channel.PageCount) EnsurePhysicalAllocation(rangeStart - 1);
 
-        int newBitmap = AppendUnreleasedPage(releasedPages);
+        int newBitmap = AppendUnreleasedPage(released);
         UsageMap.WriteReferencePointer(record, rangeIndex, format, newBitmap);
         WriteNewGlobalBitmap(newBitmap, rangeIndex);
         LayMapRecord(free, record);
@@ -774,9 +837,9 @@ internal sealed class PageAllocator
 
     /// <summary>Appends the next page past the end of the file that is not released. Released pages at the
     /// frontier are materialized — the file stays contiguous — but not handed out.</summary>
-    private int AppendUnreleasedPage(ReleasedPages releasedPages)
+    private int AppendUnreleasedPage(MapRecord released)
     {
-        while (releasedPages.Contains(_channel.PageCount))
+        while (IsReleased(_channel.PageCount, released))
             Append();
         return Append();
     }
@@ -813,7 +876,7 @@ internal sealed class PageAllocator
         if (bitmapPage == 0) return; // range has no bitmap page — nothing to record into
 
         int bitInRange = page - slot * pagesPerBitmap;
-        byte[] bitmap = ValidateBitmapPage(bitmapPage, free, released);
+        byte[] bitmap = ValidateBitmapPage(bitmapPage, free, released).Span.ToArray();
         if (page == bitmapPage)
             throw new InvalidDataException($"Usage-map bitmap page {page} cannot be marked globally free.");
         BitmapBits.Set(UsageMap.BitmapPageBits(bitmap, format), bitInRange, isFree);
@@ -824,7 +887,7 @@ internal sealed class PageAllocator
     /// name a page outside the file, or name anything other than a usage-map record.</summary>
     private (MapRecord Free, MapRecord Released) ReadGlobalMaps()
     {
-        ReadOnlySpan<byte> page0 = _channel.ReadPage(0).Span;
+        ReadOnlySpan<byte> page0 = _channel.ReadPageShared(0).Span;
         JetFormatBase format = _channel.Format;
         (int Row, int Page) freePointer =
             DatabaseDefinitionPage.ReadMapPointer(page0, format.FreePagesMapPointerOffset, format);
@@ -844,10 +907,10 @@ internal sealed class PageAllocator
     private MapRecord ReadMapRecord(string name, (int Row, int Page) pointer)
     {
         // The global maps' holder belongs to no table either, but its owner field reads 1 rather than 0 (observed),
-        // so it takes only the common checks. The page is copied: Allocate and Free write the record in place.
+        // so it takes only the common checks.
         (PageBuffer page, _, DataPage.RowSlot slot) = UsageMap.ReadRecord(
             _channel, pointer.Row, pointer.Page, $"Page 0's global {name} map pointer");
-        return new MapRecord(name, pointer.Page, pointer.Row, page.Span.ToArray(), slot);
+        return new MapRecord(name, pointer.Page, pointer.Row, page, slot);
     }
 
     /// <summary>The bitmap pages the two reference-form maps own, each validated; a page may belong to only
@@ -872,10 +935,10 @@ internal sealed class PageAllocator
         return pages;
     }
 
-    private byte[] ValidateBitmapPage(int pageNumber, MapRecord free, MapRecord released)
+    private PageBuffer ValidateBitmapPage(int pageNumber, MapRecord free, MapRecord released)
     {
         ValidateReusablePage(pageNumber, "usage-map bitmap pointer", free, released, _channel.PageCount - 1);
-        return UsageMap.ReadBitmapPage(_channel, pageNumber).Span.ToArray();
+        return UsageMap.ReadBitmapPage(_channel, pageNumber);
     }
 
     /// <summary>Page 0 and the pages holding the two global maps are never allocatable; nor is a page past
@@ -907,44 +970,5 @@ internal sealed class PageAllocator
         if (allocated != page)
             throw new InvalidDataException(
                 $"Global free map selected append page {page}, but contiguous allocation produced page {allocated}.");
-    }
-
-    /// <summary>Membership in the global released-pages map, inline or reference form.</summary>
-    private sealed class ReleasedPages
-    {
-        private readonly PageAllocator _owner;
-        private readonly MapRecord _map;
-        private readonly Dictionary<int, byte[]?> _bitmaps = [];
-
-        public ReleasedPages(PageAllocator owner, MapRecord map)
-        {
-            _owner = owner;
-            _map = map;
-        }
-
-        public bool Contains(int page)
-        {
-            if (page < 0) return false;
-            JetFormatBase format = _owner._channel.Format;
-            ReadOnlySpan<byte> record = _map.Record;
-            if (_map.Type == UsageMapType.Inline)
-            {
-                ReadOnlySpan<byte> bits = record[format.UsageMapInlineHeaderSize..];
-                long bit = (long)page - UsageMap.StartPage(record, format);
-                return bit >= 0 && bit < bits.Length * 8L && BitmapBits.Get(bits, (int)bit);
-            }
-
-            int pagesPerBitmap = format.UsageMapPagesPerBitmapPage;
-            int slot = page / pagesPerBitmap;
-            if (slot >= format.UsageMapReferenceSlots) return false;
-            if (!_bitmaps.TryGetValue(slot, out byte[]? bitmap))
-            {
-                int bitmapPage = UsageMap.ReferencePointer(record, slot, format);
-                bitmap = bitmapPage == 0 ? null : UsageMap.ReadBitmapPage(_owner._channel, bitmapPage).Span.ToArray();
-                _bitmaps[slot] = bitmap;
-            }
-            return bitmap is not null
-                && BitmapBits.Get(UsageMap.BitmapPageBits(bitmap, format), page - slot * pagesPerBitmap);
-        }
     }
 }

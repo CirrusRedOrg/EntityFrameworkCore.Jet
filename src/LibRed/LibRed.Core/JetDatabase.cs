@@ -189,6 +189,7 @@ public sealed class JetDatabase : IDisposable
     /// <paramref name="password"/>; writable opens encrypt modified pages again before publishing them.</summary>
     /// <remarks><c>exclusive</c> takes the file for this database alone, as ACE's <c>Mode=Share Exclusive</c>
     /// does: the open fails while anything else holds it, and nothing else can open it until this one closes.
+    /// With <paramref name="readOnly"/> it keeps out writers alone, as ACE's <c>Mode=Share Deny Write</c> does.
     /// Changing the password or the page encoding needs such a database, because it rewrites the whole
     /// file — see <see cref="Crypto.DatabaseEncryption"/>.</remarks>
     public static JetDatabase Open(string path, bool readOnly = true, string? password = null, bool exclusive = false)
@@ -384,11 +385,7 @@ public sealed class JetDatabase : IDisposable
                 $"'{column.OwnerTable.Name}.{column.ColumnName}' takes {column.ValueColumns.Count} value column(s), "
                 + $"not {value.Length}.", nameof(value));
 
-        Storage.Table flat = OpenTable(column.FlatTable.Name);
-        var row = new object?[column.FlatTable.Columns.Count];
-        row[column.OwnerLink.Index] = complexId;   // the value id is left null for the AutoNumber to fill
-        for (int i = 0; i < value.Length; i++) row[column.ValueColumns[i].Index] = value[i];
-        flat.Insert(row);
+        OpenTable(column.FlatTable.Name).Insert(column.FlatRow(complexId, value));
     }
 
     /// <summary>
@@ -465,7 +462,7 @@ public sealed class JetDatabase : IDisposable
         int primaryKeyDeclaredAfter = 0,
         TableType tableType = TableType.User)
     {
-        ValidateCalculated(columns, [.. columns.Select(c => c.Name)]);
+        ValidateCalculated(name, columns, [.. columns.Select(c => (c.Name, c.CalculatedResultType ?? c.Type))]);
         new Catalog.SchemaEditor(_channel, Catalog, Collation)
             .Create(name, columns, primaryKey, relationships, uniqueConstraints, columnDefaults, checkConstraints,
                 primaryKeyName, primaryKeyDeclaredAfter, tableType);
@@ -616,8 +613,9 @@ public sealed class JetDatabase : IDisposable
             return new Catalog.SchemaEditor(_channel, Catalog, Collation).AddColumn(table, column, defaultValue);
 
         // An added column can read the ones already there, and itself is now among them.
-        List<string> visible = [.. OpenTable(table).Definition.Columns.Select(c => c.Name), column.Name];
-        ValidateCalculated([column], visible);
+        Catalog.TableDefinition definition = OpenTable(table).Definition;
+        ValidateCalculated(definition.Name, [column],
+            [.. definition.Columns.Select(c => (c.Name, c.ReportedType)), (column.Name, column.Type)]);
 
         // One unit, so a row the expression fails on takes the column back out with it.
         bool ownTransaction = !_channel.InTransaction;
@@ -646,15 +644,18 @@ public sealed class JetDatabase : IDisposable
     }
 
 
-    /// <summary>Validates every calculated column in <paramref name="columns"/> against
+    /// <summary>Validates every calculated column in <paramref name="columns"/> of <paramref name="table"/> against
     /// <paramref name="visible"/> before any of it is written. Runs first because the failure it prevents is
     /// unrecoverable in place: a column whose expression ACE rejects cannot be read or populated at all.</summary>
-    private static void ValidateCalculated(
-        IReadOnlyList<Catalog.ColumnSpec> columns, IReadOnlyCollection<string> visible)
+    private void ValidateCalculated(string table,
+        IReadOnlyList<Catalog.ColumnSpec> columns, IReadOnlyCollection<(string Name, Catalog.JetDataType Type)> visible)
     {
+        var calculated = new List<(string, Storage.Calculated.CalcNode)>();
         foreach (Catalog.ColumnSpec column in columns)
             if (column.CalculatedExpression is { } expression)
-                Storage.Calculated.CalculatedExpression.ParseValidated(expression, visible, column.Name);
+                calculated.Add((column.Name, Storage.Calculated.CalculatedExpression.ParseValidated(
+                    expression, visible, column.Name, column.CalculatedResultType ?? column.Type, table, Catalog.Names)));
+        Storage.Calculated.CalculatedExpression.RefuseCycle(calculated, Catalog.Names);
     }
 
     /// <summary>Drops an index — DROP INDEX … ON table. Removes its TDEF blocks and frees its B-tree root.

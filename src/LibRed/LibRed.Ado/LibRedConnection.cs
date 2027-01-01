@@ -206,7 +206,21 @@ public sealed class LibRedConnection : DbConnection
         if (string.IsNullOrEmpty(path))
             throw new InvalidOperationException("Connection string is missing a Data Source.");
 
-        _database = JetDatabase.Open(path, readOnly: false, password: builder.Password);
+        (bool ReadOnly, bool Exclusive)? mode = builder.Mode;
+        try
+        {
+            _database = JetDatabase.Open(path, mode?.ReadOnly ?? false, builder.Password, mode?.Exclusive ?? false);
+        }
+        // With no Mode, ACE opens read-only a file it cannot open for writing: keeping writers out in its turn where
+        // another handle does, and sharing the file where it is the file that cannot be written.
+        catch (IOException) when (mode is null)
+        {
+            _database = JetDatabase.Open(path, readOnly: true, builder.Password, exclusive: true);
+        }
+        catch (UnauthorizedAccessException) when (mode is null)
+        {
+            _database = JetDatabase.Open(path, readOnly: true, builder.Password);
+        }
         Engine = new QueryEngine(_database);
         _state = ConnectionState.Open;
         OnStateChange(new StateChangeEventArgs(ConnectionState.Closed, ConnectionState.Open));

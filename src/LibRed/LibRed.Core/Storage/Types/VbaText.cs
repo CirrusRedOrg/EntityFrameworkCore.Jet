@@ -135,7 +135,7 @@ public static class VbaText
         decimal m => m.ToString("0.############################", CultureInfo.CurrentCulture),
         DateTime d => DateText(d),
         Guid g => g.ToString("B").ToUpperInvariant(),
-        byte[] bytes => Encoding.Unicode.GetString(Utf16Layout(bytes)),
+        byte[] bytes => JetTypeCodec.DecodeUtf16(Utf16Layout(bytes)),
         _ => Convert.ToString(v, CultureInfo.CurrentCulture)!,
     };
 

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Data;
 
 namespace EntityFrameworkCore.Jet.Data
@@ -13,6 +14,9 @@ namespace EntityFrameworkCore.Jet.Data
 
         public override DataTable GetTables()
             => _adoxSchema.Value.GetTables(); // either ADOX or DAO is fine
+
+        public override IReadOnlyList<string> GetProcedureNames()
+            => _adoxSchema.Value.GetProcedureNames(); // ADOX, the source GetTables takes its VIEWs from
 
         public override DataTable GetColumns()
         {

@@ -40,11 +40,13 @@ public class DateLiteralAccessTests
         "1-13-2020", "13-1-2020", "1.13.2020", "13.1.2020", "1 13 2020", "12-1-2020", "1/13-2020", "1-13/2020", "1/13/2020 ",
         " 1/13/2020", "Jan  13   2020", "1//13/2020", "-1/13/2020", "1/13/2020-",
         "1 / 13 / 2020", "1 /13/ 2020", "1/13/2020-13:45", "1/13/2020/13:45", "13:45-1/13/2020", "1/13/2020\t13:45",
-        "1/13/2020, 13:45", "1,13,2020",
+        "1/13/2020, 13:45", "1,13,2020", "1, 13, 2020", "1/13,2020", "2020,1,13", ",1/13/2020", "1/13/2020,", "1,,13,2020",
+        "13:45, 1/13/2020", "1,13",
         // Month names.
         "13-Jan-2020", "Jan-13-2020", "Jan 13 2020", "January 13, 2020", "13 January 2020", "2020 Jan 13", "13-Janu-2020",
         "Jan 2020", "Jan 13 20", "20 Jan 13", "13 Jan 20", "Jan 32 2020", "Jan 13", "13 Jan", "2020 Jan", "Ja 13 2020",
         "Janux 13 2020", "Sept 13 2020", "Sep 13 2020", "Mar 13 2020", "March 13 2020", "13 Jan, 2020", "Jan/13/2020",
+        "Jan 13,2020", "Jan 13 , 2020", "Jan, 13 2020", "Jan,13,2020", "2020, Jan 13", "Jan 13, 2020 13:45", "Monday, Jan 13 2020",
         "13/Jan/2020", "2020-Jan-13", "Jan 13 2020 Feb", "jan 13 2020", "JAN 13 2020", "sEpTeMbEr 13 2020", "Jan 50", "Jan 32",
         "50 Jan", "Jan 0", "0 Jan", "Jan 13 0", "Monday 1/13/2020",
         // Times.
@@ -90,9 +92,12 @@ public class DateLiteralAccessTests
             using OleDbConnection connection = AceTestDatabase.Open(path);
             using var database = JetDatabase.Open(path, readOnly: true);
             var engine = new QueryEngine(database);
+            // Bare, and in parentheses: a select item cuts a literal at a comma before reading it, parentheses keep it
+            // whole (A_comma_cuts_a_date_literal_where_ace_splits_a_list).
+            // X is selected too, here and below, because ACE 2016 can crash on a SELECT list that uses no column of its table.
             foreach (string literal in Literals)
+            foreach (string sql in new[] { $"SELECT #{literal}#, X FROM One", $"SELECT (#{literal}#), X FROM One" })
             {
-                string sql = $"SELECT #{literal}# FROM One";
                 string ace, libred;
                 try
                 {
@@ -103,7 +108,7 @@ public class DateLiteralAccessTests
                 catch (OleDbException) { ace = "refused"; }
                 try { libred = Describe(engine.ExecuteQuery(sql).Rows.First()[0]); }
                 catch (LibRed.Sql.Parsing.SqlParseException) { libred = "refused"; }
-                if (ace != libred) differences.Add($"#{literal}#: ACE {ace}, LibRed {libred}");
+                if (ace != libred) differences.Add($"{sql}: ACE {ace}, LibRed {libred}");
             }
             foreach ((string literal, string expected) in Extensions)
                 CheckExtension(connection, engine, $"SELECT #{literal}# FROM One", expected, differences);
@@ -113,6 +118,213 @@ public class DateLiteralAccessTests
         {
             if (locale != 0) SetThreadLocale(before);
             TemporaryDatabase.Delete(path);
+        }
+    }
+
+    // ACE cuts a select list, ORDER BY, GROUP BY, SET list, VALUES row and FROM clause at every comma outside
+    // parentheses before it reads a #…# literal; WHERE, HAVING, PIVOT, a CHECK, an IN list and a function's arguments
+    // are not cut. A DDL DEFAULT is refused even in parentheses.
+    private static readonly string[] CommaStatements =
+    [
+        "SELECT #Jan 2, 2003# FROM One",
+        "SELECT X, #Jan 2, 2003# FROM One",
+        "SELECT #Jan 2,2003# FROM One",
+        "SELECT X, (#Jan 2, 2003#) FROM One",
+        "SELECT X + #Jan 2, 2003# FROM One",
+        "SELECT (X + #Jan 2, 2003#) FROM One",
+        "SELECT (1) + #Jan 2, 2003# FROM One",
+        "SELECT Year(#Jan 2, 2003#) + #Jan 2, 2003# FROM One",
+        "SELECT DISTINCT #Jan 2, 2003# FROM One",
+        "SELECT TOP 1 #Jan 2, 2003# FROM One",
+        "SELECT X, CStr(#Jan 2, 2003#) FROM One",
+        "SELECT X, Format(#Jan 2, 2003#, 'yyyy-mm-dd') FROM One",
+        "SELECT IIf(X = 1, #Jan 2, 2003#, #Jan 3, 2003#) FROM One",
+        "SELECT X, Year(#Jan 2, 2003#) FROM One",
+        "SELECT X FROM One ORDER BY #Jan 2, 2003#",
+        "SELECT X FROM One ORDER BY X, #Jan 2, 2003#",
+        "SELECT X FROM One ORDER BY Year(#Jan 2, 2003#)",
+        "SELECT Count(*) FROM One GROUP BY #Jan 2, 2003#",
+        "SELECT Count(*) FROM One GROUP BY (#Jan 2, 2003#)",
+        "SELECT Count(*) FROM One GROUP BY X HAVING Max(D) <= #Jan 2, 2003#",
+        "SELECT X FROM One WHERE #Jan 2, 2003# = #1/2/2003#",
+        "SELECT X FROM One WHERE D BETWEEN #Jan 1, 2003# AND #Jan 2, 2003#",
+        "SELECT X FROM One WHERE #1/2/2003# IN (#Jan 1, 2003#, #Jan 2, 2003#)",
+        "SELECT X FROM One WHERE X IN (1, Year(#Jan 2, 2003#))",
+        "SELECT X FROM One WHERE X IN (SELECT 1 FROM One WHERE D <= #Jan 2, 2003#)",
+        "SELECT X FROM One WHERE D IN (SELECT #Jan 2, 2003# FROM One)",
+        "SELECT X FROM One WHERE D IN (SELECT (#Jan 2, 2003#) FROM One)",
+        "SELECT X FROM One WHERE X = (SELECT Count(*) FROM One GROUP BY #Jan 2, 2003#)",
+        "SELECT X FROM One WHERE X = (SELECT Count(*) FROM One GROUP BY (#Jan 2, 2003#))",
+        "SELECT X FROM (SELECT X, #Jan 2, 2003# AS Z FROM One) AS S",
+        "SELECT A.X FROM One AS A, (SELECT (#Jan 2, 2003#) AS Q FROM One) AS B",
+        "SELECT A.X FROM One AS A INNER JOIN One AS B ON A.X = B.X AND A.D <= #Jan 2, 2003#",
+        "SELECT A.X FROM (One AS A INNER JOIN One AS B ON A.X = B.X AND A.D <= #Jan 2, 2003#)",
+        "SELECT A.X FROM One AS A INNER JOIN One AS B ON (A.X = B.X AND A.D <= #Jan 2, 2003#)",
+        "SELECT X FROM One UNION SELECT #Jan 2, 2003# FROM One",
+        "SELECT X FROM One UNION SELECT Year(#Jan 2, 2003#) FROM One",
+        "TRANSFORM Count(*) SELECT X FROM One GROUP BY X PIVOT #Jan 2, 2003#",
+        "UPDATE One SET D = #Jan 2, 2003#",
+        "UPDATE One SET X = 1, D = #Jan 4, 2003#",
+        "UPDATE One SET D = D + #Jan 2, 2003# - #Jan 2, 2003#",
+        "UPDATE One SET D = (#Jan 5, 2003#)",
+        "UPDATE One SET D = IIf(X = 1, #Jan 2, 2003#, D)",
+        "UPDATE One SET X = 1 WHERE D <= #Jan 6, 2003#",
+        "INSERT INTO One (X, D) VALUES (2, #Jan 2, 2003#)",
+        "INSERT INTO One (X, D) VALUES (5, (#Jan 2, 2003#))",
+        "INSERT INTO One (X, D) VALUES (Year(#Jan 2, 2003#), #1/2/2003#)",
+        "INSERT INTO One (X, D) SELECT 3, #Jan 2, 2003# FROM One WHERE X = 1",
+        "INSERT INTO One (X, D) SELECT X + 3, (#Jan 2, 2003#) FROM One WHERE X = 1",
+        "DELETE FROM One WHERE D = #Jan 9, 2003#",
+        "CREATE TABLE T1 (D DATETIME DEFAULT #Jan 2, 2003#)",
+        "CREATE TABLE T2 (D DATETIME DEFAULT (#Jan 2, 2003#))",
+        "CREATE TABLE T3 (D DATETIME DEFAULT Year(#Jan 2, 2003#))",
+        "CREATE TABLE T4 (D DATETIME DEFAULT #1/2/2003#)",
+        "CREATE TABLE T6 (D DATETIME DEFAULT ((#Jan 2, 2003#)))",
+        "CREATE TABLE T7 (D DATETIME DEFAULT (#Jan 2, 2003# + 1))",
+        "CREATE TABLE T8 (D DATETIME DEFAULT 1 + (#Jan 2, 2003#))",
+        "CREATE TABLE T9 (D DATETIME DEFAULT (1 + (#Jan 2, 2003#)))",
+        "CREATE TABLE T10 (D DATETIME DEFAULT IIf(True, #Jan 2, 2003#, Null))",
+        "CREATE TABLE T11 (X LONG DEFAULT 1, D DATETIME DEFAULT CDate(#Jan 2, 2003#))",
+        "CREATE TABLE T5 (D DATETIME, CONSTRAINT c5 CHECK (D > #Jan 2, 2003#))",
+        "ALTER TABLE One ADD COLUMN E DATETIME DEFAULT #Jan 2, 2003#",
+        "ALTER TABLE One ALTER COLUMN D DATETIME DEFAULT #Jan 2, 2003#",
+    ];
+
+    [Fact]
+    public void A_comma_cuts_a_date_literal_where_ace_splits_a_list()
+    {
+        string path = TemporaryDatabase.CreatePath("datecomma-");
+        JetDatabase.Create(path);
+        string mirror = TemporaryDatabase.CreatePath("datecomma-lr-");
+        try
+        {
+            using (OleDbConnection setup = AceTestDatabase.Open(path))
+                foreach (string sql in new[] { "CREATE TABLE One (X LONG, D DATETIME)", "INSERT INTO One VALUES (1, #1/1/2003#)" })
+                {
+                    using OleDbCommand command = setup.CreateCommand();
+                    command.CommandText = sql;
+                    command.ExecuteNonQuery();
+                }
+            File.Copy(path, mirror, overwrite: true);
+            var differences = new List<string>();
+            using OleDbConnection connection = AceTestDatabase.Open(path);
+            using var database = JetDatabase.Open(mirror, readOnly: false);
+            var engine = new QueryEngine(database);
+            foreach (string sql in CommaStatements)
+            {
+                bool query = !sql.StartsWith("UPDATE", StringComparison.Ordinal) && !sql.StartsWith("INSERT", StringComparison.Ordinal)
+                    && !sql.StartsWith("DELETE", StringComparison.Ordinal) && !sql.StartsWith("CREATE", StringComparison.Ordinal)
+                    && !sql.StartsWith("ALTER", StringComparison.Ordinal);
+                string ace, libred;
+                try
+                {
+                    using OleDbCommand command = connection.CreateCommand();
+                    command.CommandText = sql;
+                    if (query)
+                    {
+                        using OleDbDataReader reader = command.ExecuteReader();
+                        var rows = new List<string>();
+                        while (reader.Read()) rows.Add(Describe(reader.GetValue(reader.FieldCount - 1)));
+                        ace = string.Join("; ", rows.Order(StringComparer.Ordinal));
+                    }
+                    else ace = $"{command.ExecuteNonQuery()} rows";
+                }
+                catch (OleDbException) { ace = "refused"; }
+                try
+                {
+                    libred = query
+                        ? string.Join("; ", engine.ExecuteQuery(sql).Rows.Select(r => Describe(r[^1])).Order(StringComparer.Ordinal))
+                        : $"{engine.ExecuteNonQuery(sql)} rows";
+                }
+                catch (LibRed.Sql.Parsing.SqlParseException) { libred = "refused"; }
+                if (ace != libred) differences.Add($"{sql}: ACE {ace}, LibRed {libred}");
+            }
+            Assert.True(differences.Count == 0, string.Join("\n", differences));
+        }
+        finally
+        {
+            TemporaryDatabase.Delete(path);
+            TemporaryDatabase.Delete(mirror);
+        }
+    }
+
+    // A stored expression is not cut: a calculated column, a field's DefaultValue and its ValidationRule read a literal
+    // holding a comma whole, as a query's parenthesised literal reads.
+    [Fact]
+    public void A_comma_in_a_stored_expressions_date_literal_reads_as_ace_reads_it()
+    {
+        string path = TemporaryDatabase.CreatePath("datecomma-stored-");
+        JetDatabase.Create(path);
+        string mirror = TemporaryDatabase.CreatePath("datecomma-stored-lr-");
+        try
+        {
+            using (OleDbConnection setup = AceTestDatabase.Open(path))
+            using (OleDbCommand command = setup.CreateCommand())
+            {
+                command.CommandText = "CREATE TABLE S (X LONG, D DATETIME)";
+                command.ExecuteNonQuery();
+            }
+            dynamic engine = AceTestDatabase.CreateDaoEngine() ?? throw new InvalidOperationException("No DAO engine is registered.");
+            dynamic db = engine.OpenDatabase(path);
+            try
+            {
+                dynamic td = db.TableDefs["S"];
+                foreach (var (name, type, expression) in new[]
+                {
+                    ("C1", 8, "#Jan 2, 2003#"), ("C2", 4, "Year(#Jan 2, 2003#)"), ("C3", 8, "[D] + #Jan 2, 2003# - #Jan 2, 2003#"),
+                    ("C4", 8, "#1,2,2003#"),
+                })
+                {
+                    dynamic field = td.CreateField(name, type);
+                    field.Expression = expression;
+                    td.Fields.Append(field);
+                }
+                // ACE refuses the comma between a date and a time here as in a query, when the field is appended.
+                dynamic refused = td.CreateField("C5", 8);
+                refused.Expression = "#1/13/2020, 13:45#";
+                Assert.ThrowsAny<Exception>(() => td.Fields.Append(refused));
+                td.Fields["D"].Properties["DefaultValue"].Value = "#Jan 2, 2003#";
+                td.Fields["D"].Properties["ValidationRule"].Value = "> #Jan 1, 2003#";
+            }
+            finally { db.Close(); }
+            AceTestDatabase.ReleaseAbandonedComObjects();
+            File.Copy(path, mirror, overwrite: true);
+
+            string[] inserts = ["INSERT INTO S (X) VALUES (1)", "INSERT INTO S (X, D) VALUES (2, #1/1/2003#)", "INSERT INTO S (X, D) VALUES (3, #1/5/2003#)"];
+            var ace = new List<string>();
+            using (OleDbConnection connection = AceTestDatabase.Open(path))
+            {
+                foreach (string sql in inserts)
+                {
+                    using OleDbCommand command = connection.CreateCommand();
+                    command.CommandText = sql;
+                    try { command.ExecuteNonQuery(); ace.Add("inserted"); }
+                    catch (OleDbException) { ace.Add("refused"); }
+                }
+                using OleDbCommand read = connection.CreateCommand();
+                read.CommandText = "SELECT * FROM S ORDER BY X";
+                using OleDbDataReader reader = read.ExecuteReader();
+                while (reader.Read())
+                    ace.Add(string.Join(" | ", Enumerable.Range(0, reader.FieldCount).Select(i => Describe(reader.GetValue(i)))));
+            }
+            var libred = new List<string>();
+            using (var database = JetDatabase.Open(mirror, readOnly: false))
+            {
+                var lr = new QueryEngine(database);
+                foreach (string sql in inserts)
+                {
+                    try { lr.ExecuteNonQuery(sql); libred.Add("inserted"); }
+                    catch (InvalidOperationException) { libred.Add("refused"); }
+                }
+                foreach (object?[] row in lr.ExecuteQuery("SELECT * FROM S ORDER BY X").Rows)
+                    libred.Add(string.Join(" | ", row.Select(Describe)));
+            }
+            Assert.Equal(ace, libred);
+        }
+        finally
+        {
+            TemporaryDatabase.Delete(path);
+            TemporaryDatabase.Delete(mirror);
         }
     }
 
@@ -152,7 +364,7 @@ public class DateLiteralAccessTests
             var engine = new QueryEngine(database);
             foreach (string text in Literals.Concat(CdateTexts).Distinct())
             {
-                string sql = $"SELECT CDate('{text}') FROM One";
+                string sql = $"SELECT CDate('{text}'), X FROM One";
                 string ace, libred;
                 try
                 {
@@ -166,7 +378,7 @@ public class DateLiteralAccessTests
                 if (ace != libred) differences.Add($"CDate('{text}'): ACE {ace}, LibRed {libred}");
             }
             foreach ((string text, string expected) in Extensions)
-                CheckExtension(connection, engine, $"SELECT CDate('{text}') FROM One", expected, differences);
+                CheckExtension(connection, engine, $"SELECT CDate('{text}'), X FROM One", expected, differences);
             Assert.True(differences.Count == 0,
                 $"thread locale 0x{GetThreadLocale():X4}, culture {CultureInfo.CurrentCulture.Name}:\n" + string.Join("\n", differences));
         }

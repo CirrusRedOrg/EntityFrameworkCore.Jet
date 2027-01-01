@@ -61,7 +61,10 @@ public enum BinaryOperator
 
 public sealed record BinaryExpression(BinaryOperator Operator, Expression Left, Expression Right) : Expression;
 
-public enum UnaryOperator { Negate, Not, IsNull, IsNotNull, BitNot, IsTrue, IsNotTrue, IsFalse, IsNotFalse }
+/// <summary><see cref="Plus"/> gives its operand's value and type as they are, but as a function's result, where a
+/// literal's or a column's is written, which a comparison tells apart (verified vs ACE: <c>+'7.0' = 7</c> is True,
+/// <c>'7.0' = 7</c> a type mismatch). A parameter under one is the parameter, and has no such node.</summary>
+public enum UnaryOperator { Negate, Plus, Not, IsNull, IsNotNull, BitNot, IsTrue, IsNotTrue, IsFalse, IsNotFalse }
 
 public sealed record UnaryExpression(UnaryOperator Operator, Expression Operand) : Expression;
 

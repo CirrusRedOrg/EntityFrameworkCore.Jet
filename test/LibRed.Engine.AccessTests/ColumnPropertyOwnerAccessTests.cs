@@ -35,6 +35,13 @@ public class ColumnPropertyOwnerAccessTests
     [InlineData("Szxcal", "Ｓzxcal")]
     public void An_owner_spelt_unlike_its_column_is_found_where_ACE_finds_it(string owner, string respelt)
     {
+        // Only the Microsoft 365 runtime counts a trailing space, as LibRed does; only it has DATETIME2, which tells it
+        // from ACE 2010 and the 2016 redistributable.
+        if (owner.TrimEnd() == respelt.TrimEnd())
+            Assert.SkipUnless(
+                AceTestDatabase.SupportsColumnType(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "DATETIME2"),
+                "This ACE finds a property's owner whatever its trailing spaces; the Microsoft 365 runtime counts them.");
+
         string origin = TemporaryDatabase.CreatePath("owner-origin-");
         var paths = new List<string> { origin };
         string Copy(string prefix)

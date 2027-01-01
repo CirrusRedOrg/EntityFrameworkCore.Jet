@@ -657,8 +657,8 @@ namespace EntityFrameworkCore.Jet.FunctionalTests
             var creator = GetDatabaseCreator(testDatabase);
 
             var ex = async
-                ? await Assert.ThrowsAsync<Exception>(() => creator.CreateAsync())
-                : Assert.Throws<Exception>(() => creator.Create());
+                ? await Assert.ThrowsAsync<InvalidOperationException>(() => creator.CreateAsync())
+                : Assert.Throws<InvalidOperationException>(() => creator.Create());
             //todo:check message
         }
     }

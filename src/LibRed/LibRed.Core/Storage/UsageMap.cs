@@ -116,13 +116,50 @@ internal sealed class UsageMap(PageChannel channel, TableDefinition? table = nul
     internal static List<int> PagesInRecord(PageChannel channel, ReadOnlySpan<byte> record, int? rejectBeyond, string what,
         Dictionary<int, ReadOnlyMemory<byte>>? images = null)
     {
-        JetFormatBase format = channel.Format;
         var pages = new List<int>();
+        ReadPages(channel, record, rejectBeyond, what, images, pages);
+        return pages;
+    }
+
+    /// <summary>Checks the map at a <paramref name="mapPage"/>:<paramref name="mapRow"/> pointer as
+    /// <see cref="PagesInMap"/> does, for a caller about to write to it: every page it marks is still proven, from the
+    /// bits, without listing them — which would make storing a table's long values quadratic.</summary>
+    public void CheckMap(int mapRow, int mapPage) =>
+        ReadPages(_channel, ReadRecordAt(mapRow, mapPage), _channel.PageCount, "A usage map", images: null, pages: null);
+
+    /// <summary>Whether the map <paramref name="record"/>, in either form, marks <paramref name="page"/>: null where it
+    /// has no bit for it.</summary>
+    internal static bool? Marks(PageChannel channel, ReadOnlySpan<byte> record, int page)
+    {
+        JetFormatBase format = channel.Format;
         if (RecordType(record) == UsageMapType.Inline)
         {
-            BitmapBits.AppendPages(pages, record[format.UsageMapInlineHeaderSize..], StartPage(record, format),
-                rejectBeyond, what);
-            return pages;
+            int bit = page - StartPage(record, format);
+            ReadOnlySpan<byte> bits = record[format.UsageMapInlineHeaderSize..];
+            return bit >= 0 && bit < bits.Length * 8 ? BitmapBits.Get(bits, bit) : null;
+        }
+        int slot = page / format.UsageMapPagesPerBitmapPage;
+        if (slot >= format.UsageMapReferenceSlots) return null;
+        int bitmap = ReferencePointer(record, slot, format);
+        return bitmap != 0
+            ? BitmapBits.Get(BitmapPageBits(ReadBitmapPage(channel, bitmap).Span, format), page % format.UsageMapPagesPerBitmapPage)
+            : null;
+    }
+
+    // Checks every bitmap of the record, and adds its pages to pages unless that is null.
+    private static void ReadPages(PageChannel channel, ReadOnlySpan<byte> record, int? rejectBeyond, string what,
+        Dictionary<int, ReadOnlyMemory<byte>>? images, List<int>? pages)
+    {
+        JetFormatBase format = channel.Format;
+        void Read(ReadOnlySpan<byte> bits, int basePage)
+        {
+            if (pages is null) BitmapBits.CheckPages(bits, basePage, rejectBeyond, what);
+            else BitmapBits.AppendPages(pages, bits, basePage, rejectBeyond, what);
+        }
+        if (RecordType(record) == UsageMapType.Inline)
+        {
+            Read(record[format.UsageMapInlineHeaderSize..], StartPage(record, format));
+            return;
         }
 
         var bitmapPages = new HashSet<int>();
@@ -134,10 +171,8 @@ internal sealed class UsageMap(PageChannel channel, TableDefinition? table = nul
                 throw new InvalidDataException($"{what} repeats bitmap page {bitmapPage}.");
             PageBuffer bitmap = ReadBitmapPage(channel, bitmapPage);
             if (images is not null) images[bitmapPage] = bitmap.Data;
-            BitmapBits.AppendPages(pages, BitmapPageBits(bitmap.Span, format),
-                e * format.UsageMapPagesPerBitmapPage, rejectBeyond, what);
+            Read(BitmapPageBits(bitmap.Span, format), e * format.UsageMapPagesPerBitmapPage);
         }
-        return pages;
     }
 
     /// <summary>The usage-map record a (row, page) pointer out of a TDEF names: <see cref="ReadRecord"/>, and on top

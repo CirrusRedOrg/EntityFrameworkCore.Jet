@@ -1009,13 +1009,31 @@ unlinked. Three things change together:
 - **The parent node loses the child pointer.** Where the leaf was an entry's trailer, that separator entry
   goes and the child-tail (`0x14`) is untouched. Where it was the child-tail, the last entry's child becomes
   the tail and that entry goes. A node is left with **no entries and only its child-tail** rather than
-  collapsed into its remaining child: `entryCount = 0` over a live `0x14` is a valid node.
+  collapsed into its remaining child: `entryCount = 0` over a live `0x14` is a valid node. It **keeps its
+  compressed-byte count** (`0x18`) — a node stored at prefix 3 that loses its last separator reads
+  `0x18 = 3` with its mask clear and `free = 0x0E20` (4096-byte page), and stays reachable from its parent.
+  So an index page with no entries and a non-zero `0x18` is ordinary for a node.
 - **The page is released** — cleared from the index's own pages map (`+0x22` of its data block) and returned
   to the global map. Its **type stays `0x0104`**: unlike a released data page ([page-09](page-09-released-data.md))
   an index page carries no released-page marker, and the release itself changes none of its bytes.
 
-Two shapes keep an empty leaf, having nowhere to go: a leaf that **is** the root — an index with no rows is
-one empty leaf — and a leaf that is its parent's only remaining child.
+**A leaf that is its parent's only child takes the parent with it.** When the emptied leaf is the child-tail
+of a node that has no entries left, the node leaves too, the same way, one level up:
+
+- the node is written once more with **`0x14 = 0`** — no child at all — and every other byte as it was (its
+  `0x18`, its `prev`/`next`, its dead bytes);
+- its neighbours at its own level close over it — the left node's `0x10` takes its `next`, the right node's
+  `0x0C` its `prev` — exactly as leaves do;
+- its parent loses its pointer by the rules above (separator gone, or the last separator's child becoming the
+  tail), and the node page is released, type `0x0103` kept;
+- if that leaves the parent in the same state, the parent goes as well.
+
+When the node that loses its only child is the **root**, the root is what remains of an index with no keys: it
+becomes an **empty leaf** — the same header a `DELETE` with no `WHERE` leaves (`0x0104`, `0x18 = 0`, `0x1A = 0`,
+mask clear, links and tail 0, the old entry bytes standing past `0x1E0`) — and the pages under it are released.
+
+So only one shape keeps an empty leaf in the tree: a leaf that **is** the root — an index with no rows is one
+empty leaf, stored at `0x18 = 0`.
 
 A `DELETE` with no `WHERE` removes no entry at all: it resets the root to an empty-leaf header over its old
 entry bytes and releases every other page of the tree untouched — see
@@ -1231,14 +1249,18 @@ The split mechanics:
 >
 > `Int64`/BIGINT keys exactly as Currency does — an int64, sign bit flipped, big-endian — verified against ACE
 > including both extremes, ascending and descending. Note its **variable-length storage does not change
-> this**: the key dispatch is on the column's type, not on where the row keeps the bytes. `IndexKeyCodec` decodes it too, unlike DATETIME2 —
-> it is a plain fixed-width numeric key.
+> this**: the key dispatch is on the column's type, not on where the row keeps the bytes.
 >
 > `DateTimeExtended` is **not** a fixed-width numeric key. ACE runs its whole 42-byte stored value through the
 > Binary chunking above — start flag, 8 bytes, `0x09` while more follow, then the final chunk and its
 > real-byte count — instead of folding it to a number the way `DateTime` folds to its OA double. That works
-> because the stored encoding is already order-preserving (both fields zero-padded to 19 digits), and it means
+> for canonical ASCII values at the same precision (both fields zero-padded to 19 digits), and it means
 > the value's trailing NUL is part of the key ([data-types](data-types.md)). Descending inverts every byte
 > except the `0x09` markers, exactly as for Binary. Verified against ACE in both directions.
-> `IndexKeyCodec` does not decode it, for the same reason it does not decode Binary or Text: the chunked
-> form stops the in-place walk, and the caller falls back to reading the row.
+> Index backfill, uniqueness checks, key moves and deletes use the entire original field, including the
+> precision digit and any bytes after a DAO terminator. `IndexKeyCodec` can decode a complete
+> 42-byte field from either direction and continue with the next component of a composite key.
+> Assigning an indexed `DATETIME2` to itself counts as a key move in the TDEF statistics even when the
+> new field is byte-for-byte identical. An update of an unrelated column preserves the key.
+> A decoded DATETIME2 key can be re-encoded with its original bytes, including when other columns
+> follow it in the index. For the endpoint `9999-12-31 24:00`, the decoded component is the 42-byte field.

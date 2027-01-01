@@ -26,6 +26,7 @@ dotnet run --project test\LibRed.Benchmarks -c Release -- --record              
 | `PipelineBenchmarks` | Parse vs bind+plan vs execute vs end-to-end, on a representative spread. Attribution. |
 | `StorageBenchmarks` | Cursors and index seeks with no SQL above them — the floor everything else sits on. |
 | `WriteBenchmarks` | INSERT/UPDATE/DELETE throughput: SQL autocommit, SQL in a transaction, and raw storage. |
+| `MemoWriteBenchmarks` | Storing and replacing a memo in a column that already owns few or many pages: does one value's cost grow with the column? |
 | `DdlBenchmarks` | Creating a database from nothing, creating tables, back-filling an index, adding a column to a populated table. |
 | `CatalogBenchmarks` | Open + catalog decode: the fixed price every connection pays. |
 | `AceComparisonBenchmarks` | Identical SQL and file against ACE OLE DB. ACE is the baseline; ratio < 1 is a win. |

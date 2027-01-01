@@ -400,6 +400,15 @@ internal static class AstBuilder
             ? ctx.GetText()
             : ctx.Start.InputStream.GetText(Antlr4.Runtime.Misc.Interval.Of(ctx.Start.StartIndex, ctx.Stop.StopIndex));
 
+    /// <summary>A DDL DEFAULT's text as written, which the table stores unparsed; refused where ACE cuts a date literal
+    /// in it at a comma (<see cref="RefuseListCommaCut"/>).</summary>
+    private static string DefaultText(DefaultValueContext value)
+    {
+        foreach (DateLiteralContext literal in Trees.FindAllRuleNodes(value, RULE_literal).OfType<DateLiteralContext>())
+            RefuseListCommaCut(literal);
+        return OriginalText(value);
+    }
+
     private static AlterColumnAction BuildAlterColumn(AlterColumnActionContext a)
     {
         ColumnConstraintContext[] constraints = a.columnConstraint();
@@ -447,7 +456,7 @@ internal static class AstBuilder
             throw new SqlParseException("Syntax error in CONSTRAINT clause.");
 
         return new ColumnConstraints(
-            lastDefault >= 0 ? OriginalText(((DefaultConstraintContext)constraints[lastDefault]).defaultValue()) : null,
+            lastDefault >= 0 ? DefaultText(((DefaultConstraintContext)constraints[lastDefault]).defaultValue()) : null,
             notNull >= 0 ? true : constraints.Any(c => c is NullableConstraintContext) ? false : null,
             notNull >= 0 && (firstDefault < 0 || notNull < firstDefault));
     }
@@ -460,7 +469,7 @@ internal static class AstBuilder
             AddConstraintActionContext a => BuildAddConstraint(a.tableConstraint(), Identifier(ctx.table)),
             AlterColumnActionContext a => BuildAlterColumn(a),
             AlterColumnSetDefaultActionContext a => new AlterColumnSetDefaultAction(
-                Identifier(a.field), OriginalText(a.defaultValue())),
+                Identifier(a.field), DefaultText(a.defaultValue())),
             AlterColumnDropDefaultActionContext a => new AlterColumnDropDefaultAction(Identifier(a.field)),
             DropColumnActionContext a => new DropColumnAction(Identifier(a.field)),
             DropConstraintActionContext a => new DropConstraintAction(Identifier(a.cname)),
@@ -1474,9 +1483,13 @@ internal static class AstBuilder
     {
         NotExprContext n => new UnaryExpression(
             n.op.Type == BNOT ? UnaryOperator.BitNot : UnaryOperator.Not, BuildExpression(n.expression())),
-        // A unary plus leaves its operand as it is.
+        // A parameter under a plus is the parameter (UnaryOperator.Plus).
         NegateExprContext n => n.op.Type == PLUS
-            ? BuildExpression(n.expression())
+            ? BuildExpression(n.expression()) switch
+            {
+                ParameterExpression parameter => (Expression)parameter,
+                Expression operand => new UnaryExpression(UnaryOperator.Plus, operand),
+            }
             : SignedNumber(n) is { } signed
                 ? PowerChain(signed.Number, signed.Exponents)
                 : new UnaryExpression(UnaryOperator.Negate, BuildExpression(n.expression())),
@@ -1486,7 +1499,7 @@ internal static class AstBuilder
         ModExprContext m => Binary(m.op, m.left, m.right),
         AddSubExprContext a => Binary(a.op, a.left, a.right),
         ConcatExprContext c => Binary(c.op, c.left, c.right),
-        ComparisonExprContext c => Binary(c.op, c.left, c.right),
+        ComparisonExprContext c => Comparison(Binary(c.op, c.left, c.right)),
         BetweenExprContext b => BuildBetween(b),
         InExprContext i => BuildIn(i),
         InSubqueryExprContext i => new InSubqueryExpression(
@@ -1765,10 +1778,50 @@ internal static class AstBuilder
 
     /// <summary>Parses an Access <c>#…#</c> date literal (e.g. <c>#1/1/1997#</c>) to a <see cref="DateTime"/>, as ACE
     /// reads it — <see cref="VbaDateText"/>, the reader a calculated column's literal goes through too.</summary>
-    internal static DateTime ParseDate(string text) =>
-        VbaDateText.TryParseLiteral(text[1..^1], out DateTime value)
+    internal static DateTime ParseDate(DateLiteralContext literal)
+    {
+        string text = literal.Start.Text;
+        RefuseListCommaCut(literal);
+        return VbaDateText.TryParseLiteral(text[1..^1], out DateTime value)
             ? value
             : throw new SqlParseException($"Syntax error in date in query expression '{text}'.");
+    }
+
+    /// <summary>
+    /// Refuses a literal holding a comma where ACE cuts the literal at that comma (verified vs ACE, over OLE DB and DAO).
+    /// ACE splits a select list, an ORDER BY, a GROUP BY, an UPDATE's SET list, a VALUES row and a FROM clause at every
+    /// comma outside parentheses before it reads a <c>#…#</c> literal, so a literal standing directly in one of their
+    /// items — <c>SELECT #Jan 2, 2003#</c>, <c>X + #Jan 2, 2003#</c>, <c>(1) + #Jan 2, 2003#</c>, a JOIN's ON
+    /// condition — is cut, while one inside parentheses of its own within the item — <c>(#Jan 2, 2003#)</c>,
+    /// <c>Year(#Jan 2, 2003#)</c>, an IN list — and one in WHERE, HAVING, PIVOT or a CHECK reads whole. A DDL DEFAULT is
+    /// cut through parentheses too, and kept whole only by a function's argument list: <c>DEFAULT (#Jan 2, 2003#)</c>
+    /// and <c>DEFAULT 1 + (#Jan 2, 2003#)</c> are refused, <c>DEFAULT Year(#Jan 2, 2003#)</c> is taken.
+    /// </summary>
+    private static void RefuseListCommaCut(DateLiteralContext literal)
+    {
+        if (!literal.Start.Text.Contains(',', StringComparison.Ordinal)) return;
+        bool parenthesised = false, argument = false;
+        IParseTree child = literal;
+        for (var parent = literal.Parent as ParserRuleContext; parent is not null; child = parent, parent = parent.Parent as ParserRuleContext)
+        {
+            if (Enclosed(parent, child))
+            {
+                parenthesised = true;
+                argument |= parent is FunctionCallContext;
+            }
+            if (parent is DefaultValueContext ? !argument
+                : !parenthesised && parent is ExpressionSelectItemContext or OrderByItemContext or GroupByClauseContext
+                    or AssignmentContext or RowValueContext or ConditionalJoinContext)
+                throw new SqlParseException($"Syntax error in date in query expression '{literal.Start.Text}'.");
+        }
+
+        static bool Enclosed(ParserRuleContext parent, IParseTree child)
+        {
+            int at = parent.children.IndexOf(child);
+            return parent.children.Take(at).Any(c => c is ITerminalNode { Symbol.Type: LPAREN })
+                && parent.children.Skip(at + 1).Any(c => c is ITerminalNode { Symbol.Type: RPAREN });
+        }
+    }
 
     // DELIBERATE DUPLICATE (the owner's decision, 2026-11-23; CLAUDE.md "One copy of every function"): LibRed.Core's
     // CalculatedExpression.ParseInteger and ParseNumber copy ParseInteger and ParseNumber, since LibRed.Core cannot
@@ -1869,7 +1922,7 @@ internal static class AstBuilder
         NumberLiteralContext n => BuildNumber(n.Start.Text, NUMBER_LITERAL),
         HexLiteralContext h => new LiteralExpression(ParseHexBytes(h.Start.Text)),
         StringLiteralContext s => new LiteralExpression(Unquote(s.Start.Text)),
-        DateLiteralContext d => new LiteralExpression(ParseDate(d.Start.Text)),
+        DateLiteralContext d => new LiteralExpression(ParseDate(d)),
         GuidLiteralContext g => new LiteralExpression(ParseGuid(g.Start.Text)),
         TrueLiteralContext => new LiteralExpression(true),
         FalseLiteralContext => new LiteralExpression(false),
@@ -1879,6 +1932,22 @@ internal static class AstBuilder
 
     private static BinaryExpression Binary(Antlr4.Runtime.IToken op, ExpressionContext left, ExpressionContext right) =>
         new(MapOperator(op.Type), BuildExpression(left), BuildExpression(right));
+
+    // Text written under a plus is still written text to a column a comparison operator sets it against directly
+    // (verified vs ACE: Qty = +'3' is a type mismatch, as Qty = '3' is, where Qty + 0 = +'3', Qty IN (+'3') and
+    // 3 = +'3' compare).
+    private static BinaryExpression Comparison(BinaryExpression comparison)
+    {
+        return comparison with
+        {
+            Left = comparison.Right is ColumnReference ? Written(comparison.Left) : comparison.Left,
+            Right = comparison.Left is ColumnReference ? Written(comparison.Right) : comparison.Right,
+        };
+
+        static Expression Written(Expression side) =>
+            side is UnaryExpression { Operator: UnaryOperator.Plus } plus && Written(plus.Operand) is LiteralExpression { Value: string } text
+                ? text : side;
+    }
 
     private static BinaryOperator MapOperator(int tokenType) => tokenType switch
     {

@@ -82,6 +82,46 @@ public class PageOwnershipTests : TempDatabaseTest
         TestDatabases.AssertPageOwnership(db);
     }
 
+    // Rows moved off full pages by growing and brought home by shrinking, releasing the pages they leave, among inserts
+    // into a table whose own groups hold free pages a dropped table left — taken lowest first, session after session.
+    [Fact]
+    public void Rows_moving_home_and_inserts_into_own_groups_keep_every_page_to_one_owner()
+    {
+        string path = Fresh("own-home-");
+        var columns = new List<ColumnSpec> { new("Id", JetDataType.Int32, 4, IsFixedLength: true) };
+        for (int i = 1; i <= 3; i++) columns.Add(new ColumnSpec($"T{i}", JetDataType.Text, 510, IsFixedLength: false));
+        using (var setup = JetDatabase.Open(path, readOnly: false))
+        {
+            setup.CreateTable("A", columns);
+            setup.CreateTable("B", columns);
+            for (int i = 0; i < 40; i++)
+            {
+                setup.OpenTable("A").Insert([i, new string('a', 255), null, null]);
+                setup.OpenTable("B").Insert([i, new string('b', 255), new string('b', 255), new string('b', 255)]);
+            }
+        }
+        using (var drop = JetDatabase.Open(path, readOnly: false)) drop.DropTable("B");
+        for (int session = 0; session < 2; session++)
+        {
+            using var db = JetDatabase.Open(path, readOnly: false);
+            Table table = db.OpenTable("A");
+            foreach ((RowId id, object?[] values) in table.Rows().WithIds().Where((_, i) => i % 3 == session).ToList())
+            {
+                values[2] = new string('g', 255);
+                table.Update(id, values, new HashSet<int> { 2 });
+                TestDatabases.AssertPageOwnership(db);
+                table.Insert([100 * (session + 1) + (int)values[0]!, new string('n', 255), null, null]);
+                TestDatabases.AssertPageOwnership(db);
+            }
+            foreach ((RowId id, object?[] values) in table.Rows().WithIds().Where(r => r.Values[2] is not null).ToList())
+            {
+                values[2] = null;
+                table.Update(id, values, new HashSet<int> { 2 });
+                TestDatabases.AssertPageOwnership(db);
+            }
+        }
+    }
+
     // A connection's reservation sits past the end of the file while the other one grows it.
     [Fact]
     public void Two_connections_writing_in_turn_keep_every_page_to_one_owner()

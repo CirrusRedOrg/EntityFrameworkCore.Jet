@@ -1229,6 +1229,37 @@ all of the below). While a table has one, the table itself carries `AppendOnly` 
 - Its flat table, `f_<GUID>_VersionHistory_F5F8918F-0A3F-` (the name is cut short), has the two bookkeeping
   columns `_VersionHistory_…` and `<Table>_VersionHistory_…` and the template's columns.
 
+**A write of an append-only memo adds a version of it (verified; LibRed does the same).**
+
+- Each memo an `INSERT` gives a value, or an `UPDATE` sets, adds a flat row of its own: the record's complex id, the
+  text in that memo's value column, every other memo's column Null, and `Modified_…` the local time of the write, to
+  the millisecond. A memo written as Null or empty text is stored as one `U+0000`.
+- An `UPDATE` to the value the memo already had adds a version too. A memo an `INSERT` leaves out adds none, even where
+  it takes a default, and neither does an `UPDATE` of other columns.
+- An `INSERT`'s versions are in the table's column order, whatever order it names them in, and an `UPDATE`'s in the
+  order of its `SET`.
+- **They are recorded before the row is checked.** A row then refused — for a duplicate key, a Required column, a
+  `ValidationRule` or a missing parent — leaves no version, but the flat table's next id, row count and index counts stay
+  as the versions took them.
+- On the file they come after the record's own chained long values and before its single-page ones, each version's
+  text and then its flat row.
+- It is the value column that decides, not the property: with `AppendOnly` set back to False the memo goes on gaining
+  versions. Making a memo append-only adds no version for the text it already holds.
+- **Renaming the memo renames its value column**, in the flat table and the template alike.
+
+ACE's OLE DB provider cannot write such a memo: ACE 2010 refuses the statement (*"Object invalid or no longer set."*)
+and the Microsoft 365 runtime faults. DAO can. Two `UPDATE`s that set such a memo do not run through it, and LibRed
+runs both (verified):
+
+- one whose `SET` reads a column the statement does not also set, whichever column reads it — `SET M1 = M2`,
+  `SET M1 = 'z', N = ID`, where `SET M1 = 'z', N = N + 1` runs — is refused (*"Too few parameters. Expected 1."*), as is
+  `SET M1 = M1` alone (*"Could not find field."*), though `SET M1 = M1 & 'z'` runs;
+- one through an outer join whose row for the memo's table is missing adds no row, without an error, where the same
+  `UPDATE` without the memo adds one.
+
+ACE 2010 also refuses an `UPDATE` to text that takes more than one page (*"Reserved error (-1517)"*), which the
+Microsoft 365 runtime runs (verified).
+
 **`DROP COLUMN` of an append-only memo takes its history with it (verified).**
 
 - While **another** append-only memo remains, only the dropped memo's value column goes — from the template
@@ -1238,8 +1269,14 @@ all of the below). While a table has one, the table itself carries `AppendOnly` 
   (`0x0108`) — **but their `MSysACEs` rows are left behind**. The table's `AppendOnly` goes, and so does its
   `0x00040000` flag unless another complex column is left on it.
 
+**So does any `ALTER COLUMN` of its type**, one that declares it a memo again included (verified): the history goes in
+the same two ways, and the column's own `AppendOnly` stays, as 0.
+
 That is unlike dropping an attachment or multi-value column itself, which leaves its `MSysComplexColumns` row
-and flat table behind. LibRed's `DROP COLUMN` does the same as ACE on both counts.
+and flat table behind. LibRed does the same as ACE on every count.
+
+`DROP TABLE` takes the `MSysComplexColumns` rows and flat tables of every complex column the table has, a version
+history, multi-value and attachment column alike, and leaves each flat table's two `MSysACEs` rows behind (verified).
 
 ### Attachment payload — `FileData`
 

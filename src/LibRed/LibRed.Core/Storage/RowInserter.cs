@@ -46,8 +46,10 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table, Co
     /// <param name="validate">The caller's checks of the row, run once its ids are drawn and its long values stored (see
     /// <see cref="Table.Insert"/>).</param>
     /// <param name="reference">The caller's check of the row's references (see <see cref="Table.Insert"/>).</param>
+    /// <param name="versions">Records the versions of the row's append-only memos (see <see cref="Table"/>), once its ids
+    /// are drawn; null for a table that keeps none.</param>
     public void Insert(object?[] values, bool updateIndexes, object?[]? defaults = null, IReadOnlyList<int>? order = null,
-        Action<object?[]>? validate = null, Action<object?[]>? reference = null)
+        Action<object?[]>? validate = null, Action<object?[]>? reference = null, Action<object?[]>? versions = null)
     {
         JetFormatBase format = _channel.Format;
         RejectExplicitCalculatedValues(values, null);
@@ -69,7 +71,7 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table, Co
         // (index keys — a Memo is indexable, on the collation key of its first 255 characters — and
         // calculated expressions); only the encoder reads `storage`. See ToStorageValues.
         bool calculated = HasCalculatedColumns;
-        object?[] storage = ToStorageValues(values);
+        object?[] storage = ToStorageValues(values, versions);
         foreach (ColumnDef column in _table.Columns)
         {
             int i = column.Index;
@@ -131,11 +133,12 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table, Co
     /// the row moves to a page with room, as Access does — and one that outgrows its new page moves again.
     /// Index-key maintenance for a changed indexed column is the caller's responsibility. <c>buffer</c> is the one
     /// the statement builds its updated rows in (see RowCodec's <c>Encode</c>), or null for a row rewritten on its own.
-    /// <c>written</c> are the columns the statement writes besides those it changes (see
-    /// <see cref="Table.Update(RowId, object?[], IReadOnlySet{int}, IReadOnlySet{int}?)"/>); null for none.
+    /// <c>written</c> are the columns the statement writes, those it changes among them (see
+    /// <see cref="Table.Update(RowId, object?[], IReadOnlySet{int}, IReadOnlyCollection{int}?, Action{object?[]}?)"/>); null for
+    /// just those it changes.
     /// </summary>
     public object?[] Update(RowId id, object?[] values, HashSet<int> changedColumns, byte[]? buffer = null,
-        IReadOnlySet<int>? written = null, Action<object?[]>? validate = null, bool copyDateTimes = false)
+        IReadOnlyCollection<int>? written = null, Action<object?[]>? validate = null, bool copyDateTimes = false, Action<object?[]>? versions = null)
     {
         // An update is several writes — the old long values are freed, the new ones materialised onto pages,
         // then the row itself — and the row is the last of them, so it is the last thing that can fail (a
@@ -148,10 +151,7 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table, Co
         if (ownTransaction) _channel.BeginTransaction();
         try
         {
-            // A changed column is always written, whatever the caller named.
-            object?[] keys = UpdateCore(id, values, changedColumns, buffer,
-                written is null || changedColumns.IsSubsetOf(written) ? written ?? changedColumns : new HashSet<int>(written.Concat(changedColumns)),
-                validate, copyDateTimes);
+            object?[] keys = UpdateCore(id, values, changedColumns, buffer, written ?? changedColumns, validate, copyDateTimes, versions);
             if (ownTransaction) _channel.CommitTransaction(flush: false);
             return keys;
         }
@@ -163,7 +163,7 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table, Co
     }
 
     private object?[] UpdateCore(RowId id, object?[] values, HashSet<int> changedColumns, byte[]? buffer,
-        IReadOnlySet<int> written, Action<object?[]>? validate, bool copyDateTimes)
+        IReadOnlyCollection<int> written, Action<object?[]>? validate, bool copyDateTimes, Action<object?[]>? versions)
     {
         JetFormatBase format = _channel.Format;
         RejectExplicitCalculatedValues(values, changedColumns);
@@ -240,7 +240,7 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table, Co
 
         List<int> unwritten = MaterializeLongValues(storage, [.. replaced
             .Where(r => LongValueStore.Read(r.Descriptor, format).Storage == LongValueStore.StorageKind.Chained)
-            .Select(r => r.Column.Index)]);
+            .Select(r => r.Column.Index)], versions is null ? null : () => versions(values));
 
         // Checked once the new long values are on their pages, as on the insert path (see Insert).
         validate?.Invoke(values);
@@ -1053,10 +1053,10 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table, Co
     /// <c>byte[]</c> descriptor, an update moved an index entry using a descriptor as a key, a caller was left
     /// holding pages that had been freed. Two arrays makes the distinction one the code can state.</para>
     /// </remarks>
-    private object?[] ToStorageValues(object?[] values)
+    private object?[] ToStorageValues(object?[] values, Action<object?[]>? versions)
     {
         object?[] storage = (object?[])values.Clone();
-        MaterializeLongValues(storage);
+        MaterializeLongValues(storage, versions: versions is null ? null : () => versions(values));
         return storage;
     }
 
@@ -1065,7 +1065,9 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table, Co
     /// <param name="replacingChains">For an UPDATE, the columns whose old value is chained. Before anything is
     /// written ACE takes a long-value page for each whose new value does not chain — null, inline or single-page —
     /// and writes nothing to it (measured); those pages are returned for the caller to free with the old chains.</param>
-    private List<int> MaterializeLongValues(object?[] values, IReadOnlyCollection<int>? replacingChains = null)
+    /// <param name="versions">Records the versions of the row's append-only memos, which ACE writes after the row's
+    /// chained values and before its single-page ones (measured).</param>
+    private List<int> MaterializeLongValues(object?[] values, IReadOnlyCollection<int>? replacingChains = null, Action? versions = null)
     {
         var unwritten = new List<int>();
         int maxSinglePage = _channel.Format.LongValueMaxSinglePage;
@@ -1076,9 +1078,12 @@ internal sealed class RowInserter(PageChannel channel, TableDefinition table, Co
         // (measured), so a single-page value in an earlier column takes the page after the chains, not before.
         LongValueStore? writer = null;
         foreach (bool chained in new[] { true, false })
+        {
+            if (!chained) versions?.Invoke();
             foreach (ColumnDef column in _table.Columns)
                 if (column.Type is JetDataType.Memo or JetDataType.Ole && Chains(values[column.Index]) == chained)
                     values[column.Index] = MaterializeLongValue(column, values[column.Index], ref writer);
+        }
         return unwritten;
 
         // The storage form follows the uncompressed length, as MaterializeLongValue decides it.

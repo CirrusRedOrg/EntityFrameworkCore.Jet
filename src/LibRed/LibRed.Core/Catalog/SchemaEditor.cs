@@ -1197,14 +1197,7 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
     /// child cannot be dropped — drop the referencing table (or the relationship) first. EF drops FKs before
     /// tables, but database-first scaffolding cleanup drops child tables directly, which must work.
     /// </summary>
-    public bool DropTable(string tableName) => DropTable(tableName, keepPermissions: false);
-
-    /// <inheritdoc cref="DropTable(string)"/>
-    /// <param name="tableName">The table to drop.</param>
-    /// <param name="keepPermissions">Leaves the table's <c>MSysACEs</c> rows behind, as ACE does for the flat table
-    /// and template of a version history it drops with the last append-only memo (measured) — see
-    /// <see cref="DropVersionHistory"/>.</param>
-    private bool DropTable(string tableName, bool keepPermissions)
+    public bool DropTable(string tableName)
     {
         TableDefinition? table = _catalog.FindTable(tableName);
         if (table is null) return false;
@@ -1306,7 +1299,9 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         foreach ((string checkName, _) in table.CheckConstraints)
             DeleteObject(checkName, ObjectType.CheckConstraint);
         DeleteCatalogRows("MSysObjects", "Id", tdefPage);
-        if (!keepPermissions) DeleteCatalogRows("MSysACEs", "ObjectId", tdefPage);
+        // ACE leaves the MSysACEs rows of the system tables it drops with another: a complex column's flat table, and a
+        // version history's template (measured).
+        if ((table.ObjectFlags & ObjectAttributes.System) == 0) DeleteCatalogRows("MSysACEs", "ObjectId", tdefPage);
 
         // Then the relationships it owned as the child go — from the parent and the catalog, but not from this
         // table's own definition, which ACE leaves as it was apart from the released type; the foreign key's index
@@ -1533,6 +1528,7 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         // misname the column, it disconnected it from its values. Read before the TDEF is rewritten, while
         // the catalog still resolves the old name.
         int? complexId = _catalog.FindComplexColumn(tableName, col.Name)?.ComplexId;
+        ComplexColumn? history = VersionHistoryOf(tableName, col.Name);
 
         TableDefinition.Parts parts = TableDefinition.ReadParts(_channel, table.DefinitionPage); // stitches continuation pages for a multi-page TDEF
         // Only the name entry changes; the descriptor stays as it is, and WriteTdef re-lays the names after it.
@@ -1543,6 +1539,13 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         RepointRelationships(columnOf: tableName, col.Name, newName);
         if (complexId is int id) SetComplexColumnName(id, newName);
         _catalog.Invalidate();
+        // An append-only memo's history is kept under its name, which ACE changes in both of the history's tables
+        // (measured through DAO's Field.Name); left behind, the memo would have no history from here on.
+        if (history is not null)
+        {
+            RenameColumn(history.FlatTable.Name, oldName, newName);
+            RenameColumn(history.ElementTypeName!, oldName, newName);
+        }
         return true;
     }
 
@@ -2690,6 +2693,7 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
             .Where(i => i.Columns.Any(col => col.Column.Index == oldTarget.Index))
             .GroupBy(i => i.RealIndexOrdinal).ToDictionary(g => g.Key, g => g.First());
         int oldTargetId = oldTarget.ColumnId;
+        ComplexColumn? history = VersionHistoryOf(tableName, columnName);
 
         // 1. Materialize (id + raw bytes + values) before touching disk; conversion throws here on bad data.
         var reader = new RowInserter(_channel, oldDef, _collation);
@@ -2821,6 +2825,19 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
             {
                 BackfillIndex(newDef, p.Name, validateUnique: true);
                 _allocator.Release(p.OldRoot);
+            }
+
+            // An append-only memo is one no longer, a memo declared again included: its history goes as DROP COLUMN takes
+            // it, and its AppendOnly is set to False rather than removed (measured).
+            if (history is not null)
+            {
+                MutateLvPropForColumn(tableName, columnName, (props, column, owner) =>
+                {
+                    int at = props.FindIndex(p => p.IsOwnedBy(column.Name) && p.Name == AppendOnlyProperty);
+                    if (at >= 0) Put(props, at, PropertyBlob.Bool(owner, AppendOnlyProperty, false));
+                    if (history.HoldsOneMemo) props.RemoveAll(p => p.IsOwnedBy("") && p.Name == AppendOnlyProperty);
+                });
+                DropVersionHistory(tableName, columnName, history);
             }
 
             if (ownTx) _channel.CommitTransaction();
@@ -3176,64 +3193,46 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         // An append-only memo's version history goes with it (DropVersionHistory). Found before the catalog moves on,
         // and when this is the table's last append-only memo its table-level AppendOnly leaves in the same property
         // rewrite as the memo's own block — one rewrite, as ACE makes it.
-        VersionHistory? history = VersionHistoryOf(tableName, columnName);
-        RemoveColumnProperties(table.DefinitionPage, col.Name, history is { IsLast: true }); // ACE drops its properties
+        ComplexColumn? history = VersionHistoryOf(tableName, columnName);
+        RemoveColumnProperties(table.DefinitionPage, col.Name, history is { HoldsOneMemo: true }); // ACE drops its properties
         _catalog.Invalidate();
-        if (history is { } h) DropVersionHistory(tableName, columnName, h);
+        if (history is not null) DropVersionHistory(tableName, columnName, history);
         return true;
     }
 
-    /// <summary>A version-history template's timestamp column, <c>Modified_&lt;GUID&gt;</c>, beside the value column
-    /// it holds for each append-only memo.</summary>
-    private const string VersionHistoryTimestampPrefix = "Modified_";
-
-    /// <summary>The table-level property Access sets while a table has an append-only memo.</summary>
+    /// <summary>The property Access sets on an append-only memo, and on its table while it has one.</summary>
     private const string AppendOnlyProperty = "AppendOnly";
-
-    /// <summary>A table's version-history column as it stands for one of its append-only memos: the complex column,
-    /// its template's name, and whether that memo is the last whose history it keeps.</summary>
-    private sealed record VersionHistory(string ColumnName, int ComplexId, string FlatTable, string Template, bool IsLast);
 
     /// <summary>The version history keeping <paramref name="memoName"/>'s history, or null when the column is not an
     /// append-only memo. A table has at most one version-history column, the one its descriptor's extended flag
-    /// <c>0x20</c> marks; its template carries a value column named for each append-only memo.</summary>
-    private VersionHistory? VersionHistoryOf(string tableName, string memoName)
-    {
-        if (_catalog.ComplexColumns.FirstOrDefault(c =>
-                _catalog.Names.Equals(c.OwnerTable.Name, tableName)
-                && c.OwnerTable.FindColumn(c.ColumnName)?.IsVersionHistory == true) is not { } history)
-            return null;
-        var values = _catalog.RequireTable(history.ElementTypeName!).Columns
-            .Where(c => !c.Name.StartsWith(VersionHistoryTimestampPrefix, StringComparison.Ordinal)).ToList();
-        if (!values.Any(c => _catalog.Names.Equals(c.Name, memoName))) return null;
-        return new VersionHistory(history.ColumnName, history.ComplexId, history.FlatTable.Name, history.ElementTypeName!,
-            IsLast: values.Count == 1);
-    }
+    /// <c>0x20</c> marks.</summary>
+    private ComplexColumn? VersionHistoryOf(string tableName, string memoName) =>
+        _catalog.ComplexColumns.FirstOrDefault(c => _catalog.Names.Equals(c.OwnerTable.Name, tableName) && c.IsVersionHistory
+            && c.VersionColumns.Any(v => _catalog.Names.Equals(v.Name, memoName)));
 
     /// <summary>
-    /// Takes a dropped append-only memo's version history with it, as ACE does (measured). A table keeps the history
+    /// Takes a dropped or retyped append-only memo's version history with it, as ACE does (measured). A table keeps the history
     /// of all its append-only memos in one hidden complex column, whose template and flat table carry a value column
     /// per memo. While another append-only memo remains, only the dropped memo's value column goes, from both. When it
     /// was the last, the history goes entirely: the hidden column and its index, its <c>MSysComplexColumns</c> row, the
-    /// flat table and the template — each released as a dropped table's is, but with its <c>MSysACEs</c> rows left
-    /// behind, as ACE leaves them — and, when no other complex column is left on the table, its complex-column flag.
+    /// flat table and the template — each dropped as <see cref="DropTable"/> drops one — and, when no other complex column is left on the table, its complex-column flag.
     /// (The table-level <c>AppendOnly</c> property has already gone, with the memo's own properties.) Unlike dropping
     /// an attachment or multi-value column directly, which leaves its registration and flat table behind.
     /// </summary>
-    private void DropVersionHistory(string tableName, string memoName, VersionHistory history)
+    private void DropVersionHistory(string tableName, string memoName, ComplexColumn history)
     {
-        if (!history.IsLast)
+        if (!history.HoldsOneMemo)
         {
-            DropColumn(history.FlatTable, memoName);
-            DropColumn(history.Template, memoName);
+            DropColumn(history.FlatTable.Name, memoName);
+            DropColumn(history.ElementTypeName!, memoName);
             return;
         }
 
         int tdefPage = _catalog.RequireTable(tableName).DefinitionPage;
         DropColumn(tableName, history.ColumnName);   // the complex-column branch takes its index with it
-        DropTable(history.FlatTable, keepPermissions: true);
+        DropTable(history.FlatTable.Name);
         DeleteCatalogRows("MSysComplexColumns", "ComplexID", history.ComplexId);
-        DropTable(history.Template, keepPermissions: true);
+        DropTable(history.ElementTypeName!);
 
         if (!_catalog.ComplexColumns.Any(c => _catalog.Names.Equals(c.OwnerTable.Name, tableName))
             && _catalog.RequireTable(tableName).ObjectFlags is var flags && (flags & ObjectAttributes.OwnsComplexColumns) != 0)

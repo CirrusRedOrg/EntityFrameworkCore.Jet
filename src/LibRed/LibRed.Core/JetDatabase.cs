@@ -385,11 +385,7 @@ public sealed class JetDatabase : IDisposable
                 $"'{column.OwnerTable.Name}.{column.ColumnName}' takes {column.ValueColumns.Count} value column(s), "
                 + $"not {value.Length}.", nameof(value));
 
-        Storage.Table flat = OpenTable(column.FlatTable.Name);
-        var row = new object?[column.FlatTable.Columns.Count];
-        row[column.OwnerLink.Index] = complexId;   // the value id is left null for the AutoNumber to fill
-        for (int i = 0; i < value.Length; i++) row[column.ValueColumns[i].Index] = value[i];
-        flat.Insert(row);
+        OpenTable(column.FlatTable.Name).Insert(column.FlatRow(complexId, value));
     }
 
     /// <summary>

@@ -465,6 +465,89 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
             dao: kind == "complex");
     }
 
+    /// <summary>Writes to append-only memos, each adding a version to the table's hidden history: text of every storage
+    /// form, rows refused after their versions are recorded, loads that split the history's three indexes, deletes that
+    /// take the versions with their rows or leave them, and the retypes and drops that end a history. Through DAO, as
+    /// ACE's OLE DB provider cannot write such a memo.</summary>
+    [Theory]
+    [InlineData("INSERT INTO T (ID, R, M1, M2) VALUES (1, 1, 'a', 'x')", "UPDATE T SET M1 = 'b'", "UPDATE T SET M2 = 'y', M1 = 'c'",
+        "UPDATE T SET M1 = NULL, M2 = ''", "UPDATE T SET N = 5", "INSERT INTO T (ID, R) VALUES (2, 1)")]
+    [InlineData("INSERT INTO T (ID, R, M1, M2) SELECT 1, 1, String(40, 'k'), String(300, 'm') FROM One", "UPDATE T SET M1 = M1 & 'z', M2 = M2 & 'z'")]
+    [InlineData("INSERT INTO T (ID, R, M1, M2) SELECT 1, 1, String(1500, 'k'), String(1900, 'm') FROM One", "UPDATE T SET M1 = String(1501, 'k'), M2 = String(1901, 'm')",
+        "UPDATE T SET M1 = 'short'")]
+    [InlineData("INSERT INTO T (ID, R, M1, M2) SELECT 1, 1, String(9000, 'k'), String(7000, 'm') FROM One", "UPDATE T SET M1 = String(9001, 'k'), M2 = String(7001, 'm')",
+        "UPDATE T SET M1 = 'short'", "UPDATE T SET M2 = NULL")]
+    [InlineData("INSERT INTO T (ID, R, M1) VALUES (1, 1, 'a')", "INSERT INTO T (ID, R, M1) SELECT 1, 1, String(9000, 'k') FROM One",
+        "INSERT INTO T (ID, M1, M2) SELECT 2, String(1500, 'k'), 'x' FROM One", "UPDATE T SET M1 = 'b', R = NULL", "INSERT INTO T (ID, R, M1) VALUES (3, 1, 'c')")]
+    [InlineData(Load, "DELETE FROM T WHERE ID < 600", LoadMore, "DELETE FROM T", LoadMore)]
+    [InlineData("INSERT INTO T (ID, R, M1, M2) VALUES (1, 1, 'a', 'x')", "DROP TABLE T")]
+    // Open. Each but the first and the DROP COLUMN differs over plain memos too, if on fewer pages.
+    // An UPDATE with no WHERE visits the rows by the primary key through ACE, and one with a WHERE in the table's order;
+    // the order shows in the versions. Whether it accounts for every page that differs is not established.
+    [InlineData(Load, "UPDATE T SET M1 = M1 & 'z'", Explicit = true)]
+    [InlineData(Load, "UPDATE T SET M1 = M1 & 'z', M2 = 'n' WHERE ID MOD 3 = 0", "DELETE FROM T WHERE ID MOD 4 = 0", LoadMore, Explicit = true)]
+    // ACE writes a replaced chain's unwritten page when its column's turn comes, after an earlier column's new chain.
+    [InlineData("INSERT INTO T (ID, R, M1, M2) SELECT 1, 1, String(1500, 'k'), String(9000, 'm') FROM One",
+        "UPDATE T SET M1 = String(9000, 'q'), M2 = String(1500, 'r')", Explicit = true)]
+    // The table's definition and properties differ, and its MSysObjects row; the catalog read back agrees
+    // (AppendOnlyDropAccessTests). Not traced byte by byte.
+    [InlineData(Load, "ALTER TABLE T ALTER COLUMN M1 TEXT(50)", "UPDATE T SET M1 = 'b', M2 = 'y' WHERE ID < 50", Explicit = true)]
+    [InlineData(Load, "ALTER TABLE T ALTER COLUMN M1 MEMO", "ALTER TABLE T ALTER COLUMN M2 MEMO", "UPDATE T SET M1 = 'b' WHERE ID < 50", Explicit = true)]
+    [InlineData(Load, "ALTER TABLE T DROP COLUMN M1", "UPDATE T SET M2 = 'y' WHERE ID < 50", "ALTER TABLE T DROP COLUMN M2", Explicit = true)]
+    // One bit on a page that held the dropped tables' usage maps.
+    [InlineData(Load, "DROP TABLE T", Explicit = true)]
+    public void Writes_to_append_only_memos_leave_libred_and_ace_with_the_same_file(params string[] statements)
+    {
+        // Only the Microsoft 365 runtime has DATETIME2, which tells it from ACE 2010 and the 2016 redistributable.
+        if (statements.Any(s => s.StartsWith("UPDATE T SET M1 = String(9001", StringComparison.Ordinal)))
+            Assert.SkipUnless(AceTestDatabase.SupportsColumnType(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "DATETIME2"),
+                "ACE 2010 cannot update an append-only memo to text that takes more than one page (\"Reserved error (-1517)\").");
+        AssertSameFile(CreateThroughDao(Ace12, database =>
+        {
+            dynamic db = database;
+            db.Execute("CREATE TABLE One (D LONG)", 128);
+            db.Execute("INSERT INTO One VALUES (1)", 128);
+            db.Execute("CREATE TABLE Digit (D LONG)", 128);
+            for (int d = 0; d < 10; d++) db.Execute($"INSERT INTO Digit VALUES ({d})", 128);
+            db.Execute("CREATE TABLE T (ID LONG CONSTRAINT pkT PRIMARY KEY, M1 MEMO, M2 MEMO, N LONG, R LONG NOT NULL)", 128);
+            foreach (string memo in new[] { "M1", "M2" })
+            {
+                db.TableDefs["T"].Fields[memo].AllowZeroLength = true;
+                db.TableDefs["T"].Fields[memo].AppendOnly = true;
+            }
+        }), statements, dao: true);
+    }
+
+    /// <summary>A thousand rows loaded into append-only memos, from each of the eight places a file can end in an
+    /// eight-page group: the history gives back its unused group pages after each version, and the table keeps its own.
+    /// With <paramref name="width"/> 9 some of the text takes long-value pages among theirs.</summary>
+    [Theory]
+    [MemberData(nameof(WidthsAndFillers))]
+    public void A_load_of_append_only_memos_leaves_libred_and_ace_with_the_same_file(int width, int filler) =>
+        AssertSameFile(CreateThroughDao(Ace12, database =>
+        {
+            dynamic db = database;
+            db.Execute("CREATE TABLE Filler (A TEXT(255), B TEXT(255), C TEXT(255), D TEXT(255), E TEXT(255), F TEXT(255), G TEXT(255))", 128);
+            string wide = string.Join(", ", Enumerable.Repeat($"'{string.Concat(Enumerable.Repeat("\u0416\u4E2D", 127))}'", 7));
+            for (int i = 0; i < filler; i++) db.Execute($"INSERT INTO Filler VALUES ({wide})", 128);
+            db.Execute("CREATE TABLE Digit (D LONG)", 128);
+            for (int d = 0; d < 10; d++) db.Execute($"INSERT INTO Digit VALUES ({d})", 128);
+            db.Execute("CREATE TABLE T (ID LONG CONSTRAINT pkT PRIMARY KEY, M1 MEMO, M2 MEMO, N LONG, R LONG NOT NULL)", 128);
+            foreach (string memo in new[] { "M1", "M2" })
+            {
+                db.TableDefs["T"].Fields[memo].AllowZeroLength = true;
+                db.TableDefs["T"].Fields[memo].AppendOnly = true;
+            }
+        }), [Load.Replace("b.D * 9", $"b.D * {width}", StringComparison.Ordinal)], dao: true);
+
+    public static MatrixTheoryData<int, int> WidthsAndFillers => new([0, 9], [0, 1, 2, 3, 4, 5, 6, 7]);
+
+    private const string Load = "INSERT INTO T (ID, R, M1, M2) SELECT a.D * 100 + b.D * 10 + c.D, 1, 'text ' & a.D & b.D & c.D, String(b.D * 9, 'm') " +
+        "FROM Digit a, Digit b, Digit c ORDER BY 1";
+
+    private const string LoadMore = "INSERT INTO T (ID, R, M1) SELECT 2000 + b.D * 10 + c.D, 1, String(c.D * 200, 'k') FROM Digit b, Digit c " +
+        "WHERE 2000 + b.D * 10 + c.D NOT IN (SELECT ID FROM T) ORDER BY 1";
+
     /// <summary>Which free-map page a single-page long value goes to: one of up to 256 bytes takes the map's first page,
     /// a larger one only its last, and a fresh page when the last has no room though an earlier one has — over a map
     /// whose last page is not the one written last, and over the pages a DELETE freed.</summary>
@@ -2547,8 +2630,13 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
         int pageSize = format.PageSize;
         Dictionary<int, string> owners = Owners(acePath, libredPath);
         HashSet<int>[] masks = [.. Enumerable.Range(0, Math.Max(ace.Length, libred.Length) / pageSize).Select(_ => new HashSet<int>())];
-        Mask(acePath, ace, masks);
-        Mask(libredPath, libred, masks);
+        // A version history the statements dropped left its pages behind, dates and all.
+        int[] histories;
+        using (var database = JetDatabase.Open(originPath, readOnly: true))
+            histories = [.. database.Catalog.ComplexColumns.Where(c => c.IsVersionHistory).Select(c => c.FlatTable.DefinitionPage)];
+        Mask(acePath, ace, masks, histories);
+        Mask(libredPath, libred, masks, histories);
+        MaskCutVersionDates(ace, libred, masks, histories, format);
 
         int acePages = ace.Length / pageSize, libredPages = libred.Length / pageSize;
         int identical = 0, housekeeping = 0, differingPages = 0;
@@ -2657,10 +2745,10 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
     /// <summary>Masks the bytes known to differ for reasons other than the format: page 0's user commit-byte table,
     /// a count of each lock-file user's committed writes that LibRed, keeping no lock file, leaves alone
     /// (page-00-database.md §2.2); the clock values either engine stamps during the run — the wall-clock DateCreate
-    /// and DateUpdate on MSysObjects pages, every data page's write stamp, and a chained long value's tick-count
+    /// and DateUpdate on MSysObjects pages and Modified on a version history's, every data page's write stamp, and a chained long value's tick-count
     /// chain stamp — wherever they lie, a record's dead bytes and the free space below the rows included; and a
     /// stored query's LvExtra wherever it holds no parameter's facets.</summary>
-    private static void Mask(string path, byte[] file, HashSet<int>[] masks)
+    private static void Mask(string path, byte[] file, HashSet<int>[] masks, int[] histories)
     {
         using var database = JetDatabase.Open(path, readOnly: true);
         JetFormatBase format = database.Format;
@@ -2674,7 +2762,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
         uint firstTick = (uint)Environment.TickCount - (uint)(now - started).TotalMilliseconds;
         uint ticks = (uint)Environment.TickCount - firstTick;
 
-        int objects = database.Catalog.FindTable("MSysObjects")!.DefinitionPage;
+        HashSet<int> dated = [database.Catalog.FindTable("MSysObjects")!.DefinitionPage, .. histories];
         int stampAt = format.LongValueDescriptorChainStampOffset;
         for (int page = 1; page < file.Length / pageSize; page++)
         {
@@ -2696,9 +2784,9 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
                 for (int i = 0; i < sizeof(uint); i++) masks[page].Add(d + stampAt + i);
             }
 
-            if ((int)DataPage.ReadOwner(bytes, format) != objects) continue;
+            if (!dated.Contains((int)DataPage.ReadOwner(bytes, format))) continue;
 
-            // An MSysObjects row's DateCreate and DateUpdate, live or in an old record's image.
+            // An MSysObjects row's DateCreate and DateUpdate, or a version's Modified, live or in an old record's image.
             var dates = new List<byte[]>();
             for (int p = from; p + sizeof(double) <= pageSize; p++)
             {
@@ -2741,6 +2829,35 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
             if (page.Rows[id.Row] is not { IsDeleted: false, HasOverflow: false } slot) continue;
             int at = slot.Offset + format.RowColumnCountSize + lvExtra.FixedOffset;
             for (int i = 0; i < sizeof(int); i++) masks[id.Page].Add(at + i);
+        }
+    }
+
+    /// <summary>Masks the front of a version's date in an old record's image the next record cut short, whose whole date
+    /// may be left nowhere in the file, so <see cref="Mask"/> cannot know it: five bytes that, under the three high bytes
+    /// every date of the run shares, make one — on a history's page, and at the same place in both files.</summary>
+    private static void MaskCutVersionDates(byte[] ace, byte[] libred, HashSet<int>[] masks, int[] histories, JetFormatBase format)
+    {
+        const int kept = 5;
+        long earliest = BitConverter.DoubleToInt64Bits(System.Diagnostics.Process.GetCurrentProcess().StartTime.ToOADate()),
+            latest = BitConverter.DoubleToInt64Bits(DateTime.Now.ToOADate());
+        int pageSize = format.PageSize;
+        for (int page = 1; page < Math.Min(ace.Length, libred.Length) / pageSize; page++)
+        {
+            int at = page * pageSize;
+            if (!OfHistory(ace) || !OfHistory(libred)) continue;
+            for (int p = DataPage.DirectoryEnd(format, DataPage.ReadRowCount(ace.AsSpan(at, pageSize), format)); p + sizeof(long) <= pageSize; p++)
+                if (CutDate(ace.AsSpan(at + p)) && CutDate(libred.AsSpan(at + p)))
+                    for (int i = 0; i < kept; i++) masks[page].Add(p + i);
+
+            bool OfHistory(byte[] file) => PageHeader.ReadType(file.AsSpan(at)) is PageType.DataPage or PageType.ReleasedDataPage
+                && histories.Contains((int)DataPage.ReadOwner(file.AsSpan(at, pageSize), format));
+        }
+
+        bool CutDate(ReadOnlySpan<byte> bytes)
+        {
+            long low = BinaryPrimitives.ReadInt64LittleEndian(bytes) & ((1L << 8 * kept) - 1);
+            long date = latest >> 8 * kept << 8 * kept | low;
+            return date >= earliest && date <= latest;
         }
     }
 

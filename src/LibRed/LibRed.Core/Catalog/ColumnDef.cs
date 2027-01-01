@@ -94,7 +94,7 @@ public sealed class ColumnDef
     public bool IsWriteOnce { get; init; }
 
     /// <summary>A table's version-history column — the hidden complex column an append-only memo gives its table —
-    /// extended-flag bit 0x10/0x20. Read only: LibRed creates no version history, and edits keep the bit in place.</summary>
+    /// extended-flag bit 0x10/0x20. Read only: LibRed creates no such column, and edits keep the bit in place.</summary>
     public bool IsVersionHistory { get; init; }
 
     /// <summary>The column owns a long-value (LVAL) map in the TDEF, so its stored chunk is a long-value

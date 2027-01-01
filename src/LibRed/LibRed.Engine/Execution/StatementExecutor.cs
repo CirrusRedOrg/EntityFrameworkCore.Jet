@@ -844,7 +844,7 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
     /// read the given columns out again over such a row, into the values — as ACE does, whose SET reads the row when its turn
     /// comes (verified) — or is null where the row's values come from several joined rows, and a cascaded key goes straight
     /// into them.</summary>
-    private sealed class WaitingRow(object?[] stored, object?[] values, IReadOnlySet<int> assigned,
+    private sealed class WaitingRow(object?[] stored, object?[] values, List<int> assigned,
         Action<object?[], object?[], int[]>? assign)
     {
         public object?[] Current { get; private set; } = stored;
@@ -894,11 +894,11 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
     /// of any relationship whose key it changed. The one place a row is rewritten: a cascaded row is checked
     /// exactly as a directly updated one, and a cascade that changes a key others reference carries on down.
     /// <paramref name="cascaded"/> says a cascade is writing it, which ACE words a refused CHECK or Required column
-    /// differently for. <paramref name="assigned"/> are the columns an UPDATE's SET names; null for a cascade, which
-    /// writes the key columns it changes.
+    /// differently for. <paramref name="assigned"/> are the columns an UPDATE's SET names, in its order; null for a
+    /// cascade, which writes the key columns it changes.
     /// </summary>
     private void UpdateRow(Table table, RowId id, object?[] original, object?[] values,
-        Dictionary<(int Tdef, RowId Id), WaitingRow>? stillToWrite, bool cascaded, IReadOnlySet<int>? assigned = null)
+        Dictionary<(int Tdef, RowId Id), WaitingRow>? stillToWrite, bool cascaded, List<int>? assigned = null)
     {
         // A Null written to a Yes/No column is the False its row stores (verified vs ACE, a required column
         // included), and every rule below sees that — as an inserted row's do, from RowInserter.
@@ -955,7 +955,7 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
                         index.IsPrimaryKey);
         }
 
-        table.Update(id, values, changed, written, Validate);
+        table.Update(id, values, changed, assigned, Validate);
         stillToWrite?.Remove((table.Definition.DefinitionPage, id));
 
         // The updated row must still satisfy every CHECK constraint.
@@ -2501,7 +2501,7 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         CompleteRows(joinRows, tables, targets.Select(t => t.TableIndex));
 
         // Apply SETs to the shared value arrays; snapshot each touched row's original bytes on first touch.
-        var dirty = new Dictionary<(string, RowId), (Table Table, RowId Id, object?[] Original, object?[] Values, HashSet<int> Assigned)>();
+        var dirty = new Dictionary<(string, RowId), (Table Table, RowId Id, object?[] Original, object?[] Values, List<int> Assigned)>();
         // A null-extended side's value array is the joined row's own, so it keys the new row it becomes.
         var newRows = new Dictionary<object?[], (Table Table, List<int> Provided)>(ReferenceEqualityComparer.Instance);
         var eval = new ExpressionEvaluator(new EvalScope(columns, [], null), _scalarRunner, _parameters, _session);
@@ -2533,7 +2533,7 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
                     var key = (tables[ti].CacheKey, combo[ti].Id);
                     if (!dirty.TryGetValue(key, out var row))
                         dirty[key] = row = (TargetTable(tables, ti), combo[ti].Id, (object?[])shared.Clone(), shared, []);
-                    row.Assigned.Add(col.Index);
+                    if (!row.Assigned.Contains(col.Index)) row.Assigned.Add(col.Index);
                 }
             }
             Assign(targets, Flatten(combo, combo.Length), ti => combo[ti].Values);

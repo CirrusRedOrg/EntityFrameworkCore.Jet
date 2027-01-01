@@ -374,7 +374,9 @@ these that applies:
    window covers them.
 
 Unused shared-reservation pages return to the free map at close; an owner's unused group pages return at
-statement commit. A reference-form global map's selected bitmap is kept across requests and reset at reopen.
+statement commit. A version ACE adds to an append-only memo's history is a statement of its own in this: once it is
+written the flat table's and its indexes' unused group pages go back, and the writing statement's owners keep theirs
+(verified for an `INSERT`; after an `UPDATE` of many rows the placement still differs from ACE's). A reference-form global map's selected bitmap is kept across requests and reset at reopen.
 
 **A rollback keeps the shared reservation (measured).** When a transaction, a nested transaction or a failed
 statement is rolled back, its writes go but the session's reservation stays, cleared bits and all, and is not

@@ -388,11 +388,17 @@ internal sealed class PageAllocator
     }
 
     /// <summary>Returns unused owner-private group pages, and the pages held until commit, at statement commit;
-    /// shared reservations survive.</summary>
-    internal void ReturnGroups()
+    /// shared reservations survive. With <paramref name="owners"/>, only theirs: what a statement ACE runs inside another
+    /// gives back, the outer one's owners keeping their groups (measured).</summary>
+    internal void ReturnGroups(IReadOnlyCollection<(int Row, int Page)>? owners = null)
     {
-        foreach (var group in _groups.Values) ReturnGroup(group, toReservation: false);
-        _groups.Clear();
+        foreach ((int Row, int Page) owner in owners ?? [.. _groups.Keys])
+        {
+            if (_groups.Remove(owner, out var group)) ReturnGroup(group, toReservation: false);
+            _otherGroups.Remove(owner);
+            _dataGroups.Remove(owner);
+        }
+        if (owners is not null) return;
         _otherGroups.Clear();
         _dataGroups.Clear();
         foreach (int page in _heldUntilCommit) Free(page);

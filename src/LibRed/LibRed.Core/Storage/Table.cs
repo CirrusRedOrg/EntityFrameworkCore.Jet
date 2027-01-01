@@ -211,13 +211,52 @@ public sealed class Table
         Action<object?[]>? validate = null, Action<object?[]>? reference = null)
     {
         bool dateReferences = DateTimeRelationships.Any(r => !r.Link.IsIncomingRelationship);
+        // A memo the statement gives a value, a Null included, starts its history; one left to its default does not. A
+        // row written with no statement says which it gives only by the values it holds.
+        Action<object?[]>? versions = VersionHistory is not { } history ? null : row => RecordVersions(history, row,
+            Definition.Columns.Select(c => c.Index).Where(i => order is null ? row[i] is not (null or DBNull) : order.Contains(i)));
         Write(() => new RowInserter(Channel, Definition, _databaseCollation).Insert(values, updateIndexes: true, defaults, order,
-            validate, dateReferences ? CheckReferences : reference));
+            validate, dateReferences ? CheckReferences : reference, versions));
 
         void CheckReferences(object?[] row)
         {
             reference?.Invoke(row);
             CheckDateTimeRelationships(row, original: null, changed: null, statementValidates: false, cascades: null);
+        }
+    }
+
+    // Only a table with a complex column has values elsewhere, so only it asks MSysComplexColumns: on a file whose
+    // registry is damaged, ACE deletes from any other table as usual (measured).
+    private List<ComplexColumn> ComplexColumns => field ??= Definition.Columns.Any(c => c.Type == JetDataType.Complex)
+        ? _catalog.LoadComplexColumns(Definition.DefinitionPage) : [];
+
+    // The table's version history, or null where it has no append-only memo.
+    private ComplexColumn? VersionHistory => ComplexColumns.FirstOrDefault(c => c.IsVersionHistory);
+
+    /// <summary>The flat table holding <paramref name="complex"/>'s values and the id it holds those of
+    /// <paramref name="row"/> under, or null where the row has none.</summary>
+    private (Table Flat, int RecordId)? ValuesOf(ComplexColumn complex, object?[] row) =>
+        row[complex.OwnerTable.RequireColumn(complex.ColumnName).Index] is not { } id ? null
+            : (new Table(Channel, complex.FlatTable, _catalog, _databaseCollation),
+                Convert.ToInt32(id, System.Globalization.CultureInfo.InvariantCulture));
+
+    /// <summary>Adds a version of each append-only memo among the <paramref name="written"/> columns to the table's
+    /// version history, in that order, as ACE does (measured): a row of its own for each, dated now, the other memos'
+    /// columns Null, and a Null or empty memo written as a NUL — whether or not the value is a new one. ACE records them
+    /// before it checks the row, so a row it then refuses leaves the history's ids and counts as the versions took them.</summary>
+    private void RecordVersions(ComplexColumn history, object?[] row, IEnumerable<int> written)
+    {
+        if (ValuesOf(history, row) is not var (flat, recordId)) return;
+        foreach (int i in written)
+        {
+            if (history.VersionColumns.FirstOrDefault(v => _catalog.Names.Equals(v.Name, Definition.Columns[i].Name)) is not { } valueColumn) continue;
+            object?[] version = history.FlatRow(recordId, []);
+            version[valueColumn.Index] = row[i] is null or DBNull or "" ? "\0" : row[i];
+            version[history.VersionTime.Index] = DateTime.Now;
+            flat.Insert(version);
+            Channel.AcceptCounters();
+            Channel.Allocator.ReturnGroups([Channel.ReadPageShared(flat.Definition.DefinitionPage).ReadRecordPointer(Channel.Format.TdefOwnedPagesOffset),
+                .. flat.Definition.RealIndexes.Select(x => x.UsageMap)]);
         }
     }
 
@@ -242,11 +281,12 @@ public sealed class Table
     /// columns written — those, and any in <paramref name="writtenColumns"/>, which the statement sets to the value
     /// they already had — are held to their declared width, refresh a calculated column that reads them, and have a
     /// memo/OLE value re-materialised with its old LVAL pages reclaimed; a memo/OLE column not written keeps its stored
-    /// descriptor. Every row this table object updates is built in one buffer, as ACE builds a statement's
+    /// descriptor. An append-only memo written gains a version, the memos in the order <paramref name="writtenColumns"/>
+    /// gives them, which is the statement's. Every row this table object updates is built in one buffer, as ACE builds a statement's
     /// (RowCodec's <c>Encode</c>); a statement opens its own. <paramref name="validate"/> is the caller's checks of the
     /// row, run as <see cref="Insert"/> runs its own: once the written long values are on their pages, before the row is
     /// rewritten.</summary>
-    public void Update(RowId id, object?[] values, IReadOnlySet<int> changedColumns, IReadOnlySet<int>? writtenColumns = null,
+    public void Update(RowId id, object?[] values, IReadOnlySet<int> changedColumns, IReadOnlyCollection<int>? writtenColumns = null,
         Action<object?[]>? validate = null)
     {
         Write(() =>
@@ -257,7 +297,7 @@ public sealed class Table
         });
     }
 
-    private void UpdateRow(RowId id, object?[] values, IReadOnlySet<int> changedColumns, IReadOnlySet<int>? writtenColumns,
+    private void UpdateRow(RowId id, object?[] values, IReadOnlySet<int> changedColumns, IReadOnlyCollection<int>? writtenColumns,
         Action<object?[]>? validate, Queue<Action>? cascades, bool cascade)
     {
         bool[] stored = StoredColumns;
@@ -293,11 +333,14 @@ public sealed class Table
         foreach (IndexDef index in moved)
             CountKeyMoved(index, original);
 
+        // A changed column is always written, whatever the caller named.
+        List<int> written = [.. (writtenColumns ?? []).Union(changed.Order())];
         object?[] keys;
         try
         {
             keys = new RowInserter(Channel, Definition, _databaseCollation).Update(id, values, changed,
-                _updateBuffer ??= new byte[Channel.Format.PageSize], writtenColumns, validate, copyDateTimes: cascade);
+                _updateBuffer ??= new byte[Channel.Format.PageSize], written, validate, copyDateTimes: cascade,
+                VersionHistory is not { } history ? null : row => RecordVersions(history, row, written));
         }
         catch (ConstraintViolationException)
         {
@@ -431,15 +474,9 @@ public sealed class Table
         Write(() =>
         {
             object?[] values = GetRow(id, StoredRowDecoder) ?? throw new InvalidOperationException($"Row '{id}' does not exist.");
-            // Only a table with a complex column has values elsewhere to remove, so only it asks MSysComplexColumns:
-            // on a file whose registry is damaged, ACE deletes from any other table as usual (measured).
-            IEnumerable<ComplexColumn> complexColumns = Definition.Columns.Any(c => c.Type == JetDataType.Complex)
-                ? _catalog.LoadComplexColumns(Definition.DefinitionPage) : [];
-            foreach (ComplexColumn complex in complexColumns)
+            foreach (ComplexColumn complex in ComplexColumns)
             {
-                if (values[complex.OwnerTable.RequireColumn(complex.ColumnName).Index] is not { } raw) continue;
-                int recordId = Convert.ToInt32(raw, System.Globalization.CultureInfo.InvariantCulture);
-                var flat = new Table(Channel, complex.FlatTable, _catalog, _databaseCollation);
+                if (ValuesOf(complex, values) is not var (flat, recordId)) continue;
                 int linkColumn = complex.OwnerLink.Index;
                 foreach ((RowId flatId, _) in flat.RowsWithKey([linkColumn], [recordId], row =>
                     row[linkColumn] is { } link

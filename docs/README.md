@@ -10,7 +10,7 @@
 
 | EntityFrameworkCore.Jet Version | Entity Framework Core Version | .NET | Notes |
 | ------------- | ------------- | ------------- | ------------- |
-| 11.0.x | 11.0.x | 11.0+ | Current development line (pre-release) |
+| 11.0.x | 11.0.x | 11.0+ | Supported |
 | 10.0.x | 10.0.x | 10.0+ | Supported |
 | 9.0.x | 9.0.x | 9.0+ | Supported |
 | 8.0.x | 8.0.x | 8.0+ | Alpha 2 onwards is compatible with EF Core RTM |
@@ -32,7 +32,7 @@ shared with the LibRed provider, and is cross-platform.)
 
 The provider works with Microsoft Access `MDB` and `ACCDB` database files.
 
-## LibRed - native managed engine (in development)
+## LibRed - native managed engine
 
 [LibRed](https://github.com/CirrusRedOrg/EntityFrameworkCore.Jet/blob/master/src/LibRed/README.md) is a
 from-scratch, fully managed implementation of the Jet/ACE engine that also lives in this repository. It reads

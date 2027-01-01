@@ -277,7 +277,8 @@ internal sealed partial class ExpressionEvaluator(
                     }
                     // A date beside a number or Boolean is its serial, as = compares them (Comparable), and a Boolean
                     // beside text the number it is — unless both are columns, which is CompareAsKinds' type mismatch.
-                    (object l, object r) = DatesAsSerials(val, item);
+                    (object l, object r) = TextAsGuid(val, item);
+                    (l, r) = DatesAsSerials(l, r);
                     if (Holds(inq.Comparison,
                             val is string && item is bool || val is bool && item is string
                                 ? inq.Query is SelectStatement { IsSelectStar: false, Projection: [{ Value: ColumnReference body }] }
@@ -888,6 +889,7 @@ internal sealed partial class ExpressionEvaluator(
         {
             case (string or char, _) or (_, string or char):
                 (left, right) = BesideText(leftOperand, left, rightOperand, right, subqueryAsColumn);
+                (left, right) = TextAsGuid(left, right);
                 break;
             case (byte[], _) or (_, byte[]):
                 (left, right) = BesideBinary(leftOperand, left, rightOperand, right, subqueryAsColumn);
@@ -906,6 +908,16 @@ internal sealed partial class ExpressionEvaluator(
         }
         return CompareValues(left, right, Text);
     }
+
+    /// <summary>The two sides of a comparison, with text beside a GUID that reads as one, braced or bare and whatever
+    /// spaces end it, as that GUID. ACE takes bare text only through an index on the GUID column (measured); by the
+    /// owner's decision LibRed takes it with an index or without.</summary>
+    private static (object Left, object Right) TextAsGuid(object left, object right) => (left, right) switch
+    {
+        (Guid, string text) when JetTypeCodec.TryParseGuid(text.TrimEnd(' '), out Guid read) => (left, read),
+        (string text, Guid) when JetTypeCodec.TryParseGuid(text.TrimEnd(' '), out Guid read) => (read, right),
+        _ => (left, right),
+    };
 
     private Expression? Arm(FunctionCall iif) => IifArm(iif.Arguments);
 

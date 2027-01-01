@@ -887,7 +887,9 @@ public static class JetTypeCodec
         Guid guid => guid,
         int n => new Guid(n, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
         byte n => new Guid(n, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
-        string s => TryParseGuid(s, out Guid parsed) ? parsed : s.Length is 36 or 38 ? null : Guid.Empty,
+        // Stored, the {guid {…}} a GUID literal is written as is that GUID too; compared, ACE does not take it (measured).
+        string s => TryParseGuid(s.StartsWith("{guid", StringComparison.OrdinalIgnoreCase) && s.EndsWith('}') ? s[5..^1].Trim() : s, out Guid parsed)
+            ? parsed : s.Length is 36 or 38 ? null : Guid.Empty,
         byte[] or decimal or long when AsBinary(value, currency: false) is { } bytes =>
             bytes.Length == 16 ? new Guid(bytes) : bytes,
         _ => null,
@@ -1020,13 +1022,9 @@ public static class JetTypeCodec
         return result;
     }
 
-    /// <summary>Text read as a GUID: <c>8-4-4-4-12</c> hex digits, bare or in braces (verified vs ACE), and the
-    /// <c>{guid {…}}</c> a GUID literal is written as.</summary>
+    /// <summary>Text read as a GUID: <c>8-4-4-4-12</c> hex digits, bare or in braces (verified vs ACE).</summary>
     /// <remarks>Written back and compared, since .NET also reads other layouts, spaces around one, and a group spelled
     /// <c>0x86</c>, none of which ACE does.</remarks>
-    private static bool TryParseGuid(string text, out Guid guid)
-    {
-        if (text.StartsWith("{guid", StringComparison.OrdinalIgnoreCase) && text.EndsWith('}')) text = text[5..^1].Trim();
-        return Guid.TryParse(text, out guid) && guid.ToString(text[0] == '{' ? "B" : "D").Equals(text, StringComparison.OrdinalIgnoreCase);
-    }
+    internal static bool TryParseGuid(string text, out Guid guid) =>
+        Guid.TryParse(text, out guid) && guid.ToString(text[0] == '{' ? "B" : "D").Equals(text, StringComparison.OrdinalIgnoreCase);
 }

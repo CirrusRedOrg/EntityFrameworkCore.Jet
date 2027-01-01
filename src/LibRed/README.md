@@ -74,9 +74,9 @@ specification suites on Linux, Windows, macOS, ubuntu-arm and windows-arm, with 
 any of them. The suites that *do* install ACE exist to cross-check LibRed's output against the real engine,
 which is a different job.
 
-**Suite snapshot** — 2026-12-02, EF Core 11.0. `EFCore.LibRed.Extended.FunctionalTests` is the broadest of
-them, exercising the whole feature surface: of **38,900** tests, **38,136 passed, 372 failed, 392 skipped** —
-99.0% of everything it attempted. Both LibRed functional suites are `continue-on-error` in CI, so this is a
+**Suite snapshot** — 2027-01-01, LibRed 11.0.0 on EF Core 11.0.1. `EFCore.LibRed.Extended.FunctionalTests` is the
+broadest of them, exercising the whole feature surface: of **38,904** tests, **38,160 passed, 352 failed, 392 skipped** —
+99.1% of everything it attempted. Both LibRed functional suites are `continue-on-error` in CI, so this is a
 measurement rather than a gate; what gates a change is whether something that passed before stopped passing.
 Treat the number as of its date — an EF Core version bump moves it.
 
@@ -135,8 +135,11 @@ Treat the number as of its date — an EF Core version bump moves it.
 - **Calculated columns** (ACE 14) — the whole surface: the `0xC0` descriptor flag and the `Expression` /
   `ResultType` `LvProp` properties on write, evaluation on insert and on recompute when a dependency changes,
   Memo results spilled to LVAL pages, `ALTER`, the SQL `AS (…)` form, and EF Core scaffolding back into
-  `ComputedColumnSql`. The declared type is authoritative and the descriptor type is its promotion, which is
+  `ComputedColumnSql`. One may read other calculated columns, and may have a `DATETIME2` result. The declared type is authoritative and the descriptor type is its promotion, which is
   why the two disagree on disk — see [`docs/format/page-02e-calculated-columns.md`](docs/format/page-02e-calculated-columns.md).
+- **Append-only memos** — a write of one adds its version to the table's hidden history, as ACE does, and renaming,
+  retyping or dropping the memo carries through to that history. LibRed keeps the history of a memo Access made
+  append-only; it does not make one (`docs/format/system-catalog.md`).
 - **The ACE 16/17 types** — `Int64`/BIGINT (`0x13`) and `DateTimeExtended`/DATETIME2 (`0x14`), end to end:
   read, write, `CREATE TABLE`, index keys (ascending and descending), and native creation at the format each
   one needs. Every step is verified against ACE, ending with Access's own engine reading values out of files
@@ -256,6 +259,10 @@ Treat the number as of its date — an EF Core version bump moves it.
   mismatch", or finds no rows where an index answers the comparison (`WHERE ID = @p`). LibRed's parameter is the
   date itself, which is what ACE sees when the parameter is bound as `OleDbType.Date`, and under that binding the
   two agree.
+  **Text beside a GUID column deliberately matches with braces or without:** text that reads as a GUID compares with
+  the column as that GUID, whatever spaces end it, with an index or without, where ACE takes bare text only through an
+  index on the GUID column. A calculated column, and a CHECK that reads no other table, compare as ACE does
+  (`GuidLiteralAndTextTests`).
   **A column's nullability follows ACE's OLE DB schema, not DAO's:** DAO reports a Yes/No column and a COUNTER
   column with `Required = False`; ACE's OLE DB Columns rowset reports both not nullable, and so does LibRed's
   `IsNullable`.
@@ -355,7 +362,9 @@ Treat the number as of its date — an EF Core version bump moves it.
     UTF-16 bytes of its text, cut: 123456789 comes back as 8 bytes beside a `BINARY(4)` and as its first 16 bytes
     beside a `BINARY(16)` or `VARBINARY(16)`, while a Decimal's text is not cut. LibRed returns the whole text.
 - **ADO.NET** — connection / command / reader / parameter / transaction / factory over the engine, with the
-  generated-AutoNumber `@@IDENTITY` round-trip carried up through Engine → Ado → EF Core.
+  generated-AutoNumber `@@IDENTITY` round-trip carried up through Engine → Ado → EF Core. The connection string's
+  `Mode` opens the file as ACE's OLE DB provider does: `Read`, `ReadWrite`, `Share Deny None`, `Share Deny Write` or
+  `Share Exclusive`. Without one, a file that cannot be opened for writing is opened read-only.
   Transactions commit/roll back for real via a deferred-write page overlay in `PageChannel` (writes are
   buffered per transaction and materialise on commit; rollback discards the overlay, so nothing partial ever
   reaches disk) — this is what gives EF Core's shared-database functional tests their per-test isolation.

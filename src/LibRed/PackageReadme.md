@@ -35,7 +35,8 @@ public class BloggingContext : DbContext
 
 The connection string is the path to the database file — nothing else to configure, and no driver to match.
 If the file does not exist, `EnsureCreated()` / `Migrate()` will create it. For a password-protected database,
-use the keyed form: `Data Source=data/Blogging.accdb;Password=…`.
+use the keyed form: `Data Source=data/Blogging.accdb;Password=…`. `Mode` opens the file as it does for ACE's OLE DB
+provider: `Mode=Read` opens it read-only, and `Mode=Share Exclusive` keeps everyone else out.
 
 The EF Core provider needs .NET 11 and EF Core 11. The packages beneath it (`LibRed.Ado` and below) also target
 .NET 10.
@@ -76,8 +77,8 @@ AES-256 and RC4, and the legacy Jet page encoding, plus setting, changing and re
 
 ## Status and limitations
 
-This is a **pre-release**. It is run against Entity Framework Core's own specification suite, but it has not
-been through production use.
+11.0 is LibRed's **first stable release**. It is run against Entity Framework Core's own specification suite, but
+it has not been through production use.
 
 - **Single writer.** LibRed tolerates extra open handles, but implements no multi-user concurrency control:
   no lock file, and none of the page/record locking Access coordinates through its side-car `.laccdb`/`.ldb`.

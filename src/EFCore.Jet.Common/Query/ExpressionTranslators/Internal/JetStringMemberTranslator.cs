@@ -18,10 +18,10 @@ namespace EntityFrameworkCore.Jet.Query.ExpressionTranslators.Internal
         /// </summary>
         public SqlExpression? Translate(SqlExpression? instance, MemberInfo member, Type returnType, IDiagnosticsLogger<DbLoggerCategory.Query> logger)
             => member.Name == nameof(string.Length) &&
-               instance?.Type == typeof(string)
+               member.DeclaringType == typeof(string)
                 ? _sqlExpressionFactory.Convert(
                     _sqlExpressionFactory.Function(
-                        "LEN", [instance], true, [true], returnType),
+                        "LEN", [instance!], true, [true], returnType),
                     typeof(int))
                 : null;
     }

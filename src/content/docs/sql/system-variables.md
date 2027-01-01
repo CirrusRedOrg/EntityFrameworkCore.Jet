@@ -4,7 +4,6 @@ description: Read the last AutoNumber generated, or the number of rows the last 
 sidebar:
   order: 34
   label: System variables
-  badge: { text: Access, variant: default }
 ---
 
 Returns the last AutoNumber value generated on the connection, or the number of rows the last data statement

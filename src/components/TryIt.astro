@@ -1,0 +1,22 @@
+---
+// Puts a "Try it" link under each SQL example in the SQL reference, which opens the playground with the statement in
+// it. Only what follows a page's Examples heading gets one: the blocks above it are grammar. The links share one tab,
+// so examples that follow on from each other find the tables the earlier ones made.
+const play = `${import.meta.env.BASE_URL.replace(/\/?$/, '/')}play/`;
+---
+
+<script is:inline define:vars={{ play }}>
+  const examples = document.getElementById('examples');
+  for (const block of examples ? document.querySelectorAll('.expressive-code pre[data-language="sql"]') : []) {
+    if (!(examples.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+    const sql = [...block.querySelectorAll('.ec-line')].map((line) => line.textContent.trimEnd()).join('\n');
+    // An example that names a file on your disk has nothing to open in the browser.
+    if (sql.includes('C:\\')) continue;
+    const link = document.createElement('a');
+    link.className = 'try-it';
+    link.href = `${play}#sql=${encodeURIComponent(sql)}`;
+    link.target = 'libred-playground';
+    link.textContent = 'Try it →';
+    block.closest('.expressive-code').append(link);
+  }
+</script>

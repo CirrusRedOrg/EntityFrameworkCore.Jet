@@ -3,7 +3,6 @@ title: CREATE VIEW
 description: Create a stored select query.
 sidebar:
   order: 13
-  badge: { text: Access, variant: default }
 ---
 
 Creates a view: a select query stored in the database under a name.

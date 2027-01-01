@@ -3,7 +3,6 @@ title: CREATE PROCEDURE
 description: Create a stored query, with or without parameters.
 sidebar:
   order: 14
-  badge: { text: Access, variant: default }
 ---
 
 Creates a procedure: a stored query, select or action, that can declare parameters and is run by name.

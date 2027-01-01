@@ -45,6 +45,21 @@
   color: inherit;
 }
 
+/* The links to the rest of the site. */
+.lp .landing-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem 1.8rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+.lp .landing-nav a {
+  text-decoration: none;
+}
+.lp .landing-nav a:is(:hover, [aria-current='page']) {
+  color: var(--accent);
+}
+
 /* Small mono label with a square bullet. */
 .lp .eyebrow {
   display: flex;
@@ -146,7 +161,7 @@
   display: flex;
   justify-content: space-between;
   gap: 1rem;
-  font: 0.62rem var(--sl-font-mono);
+  font: 0.72rem var(--sl-font-mono);
   letter-spacing: 0.08em;
   color: var(--panel-muted);
 }
@@ -179,7 +194,7 @@
 .lp .node small,
 .lp .db small {
   display: block;
-  font: 0.6rem var(--sl-font-mono);
+  font: 0.72rem var(--sl-font-mono);
   color: var(--panel-muted);
   margin-top: 0.3rem;
   letter-spacing: 0.06em;
@@ -211,7 +226,7 @@
 }
 .lp .engine small {
   display: block;
-  font: 0.6rem var(--sl-font-mono);
+  font: 0.72rem var(--sl-font-mono);
   margin: 0.4rem 0;
   color: #667168;
 }
@@ -305,7 +320,7 @@
   min-height: 4.2rem;
 }
 .lp .tag {
-  font: 0.62rem var(--sl-font-mono);
+  font: 0.72rem var(--sl-font-mono);
   padding: 0.3rem 0.5rem;
   border: 1px solid var(--line);
   letter-spacing: 0.04em;
@@ -362,7 +377,7 @@
   overflow: auto;
 }
 .lp .code .label {
-  font: 0.62rem var(--sl-font-mono);
+  font: 0.72rem var(--sl-font-mono);
   letter-spacing: 0.08em;
   color: var(--panel-muted);
   border-bottom: 1px solid var(--panel-line);

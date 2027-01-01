@@ -15,7 +15,7 @@ Add linq2db **and** the LibRed ADO.NET driver:
 
 ```powershell
 dotnet add package linq2db
-dotnet add package LibRed.Ado --prerelease
+dotnet add package LibRed.Ado
 ```
 
 `LibRed.Ado` isn't a dependency of the linq2db package. linq2db loads each database's ADO.NET driver at run

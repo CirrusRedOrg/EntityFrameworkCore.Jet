@@ -3,7 +3,6 @@ title: SELECT … INTO
 description: Create a table from the rows of a query (a make-table query).
 sidebar:
   order: 21
-  badge: { text: Access, variant: default }
 ---
 
 Creates a new table and fills it with the rows of a query. Access calls this a make-table query.

@@ -9,6 +9,12 @@ sidebar:
 shares the Jet dialect's query translation, migrations SQL and conventions with
 [EntityFrameworkCore.Jet](../../jet/), but needs no driver and runs on any platform.
 
+## Install
+
+```powershell
+dotnet add package EntityFrameworkCore.LibRed
+```
+
 ## Configure a DbContext
 
 ```csharp

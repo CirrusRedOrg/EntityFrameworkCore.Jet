@@ -3,7 +3,6 @@ title: DELETE
 description: Remove rows from a table.
 sidebar:
   order: 24
-  badge: { text: Access, variant: default }
 ---
 
 Removes the rows of a table that meet a condition.

@@ -103,6 +103,26 @@ h1#_top {
   white-space: pre;
 }
 
+/* The link under a SQL example that opens it in the playground (src/components/TryIt.astro). */
+.expressive-code .try-it {
+  display: inline-block;
+  margin-top: 0.4rem;
+  color: var(--sl-color-text-accent);
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+.expressive-code .try-it:hover {
+  text-decoration: underline;
+}
+
+/* On a phone a wide table scrolls sideways rather than squeezing its columns to a word or two a line. */
+@media (max-width: 50rem) {
+  .sl-markdown-content :is(th, td) {
+    min-width: 9.5rem;
+  }
+}
+
 /* ---------- LibRed's own colour: green, on every LibRed page, SQL reference page and the playground page. ---------- */
 :root:has(.sidebar-content a[aria-current='page']:is([href*='/libred/'], [href*='/sql/'], [href*='/playground/'])),
 :root:has(.lp.libred) {

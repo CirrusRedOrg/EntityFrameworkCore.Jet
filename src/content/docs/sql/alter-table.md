@@ -3,7 +3,6 @@ title: ALTER TABLE
 description: Add, change, drop or rename a column, constraint or index of an existing table.
 sidebar:
   order: 11
-  badge: { text: Access, variant: default }
 ---
 
 Changes an existing table: adds, changes or drops a column, adds or drops a constraint, or renames the table, a

@@ -3,7 +3,6 @@ title: DROP
 description: Delete a table, index, view or procedure.
 sidebar:
   order: 15
-  badge: { text: Access, variant: default }
 ---
 
 Deletes a table, an index, a view or a stored procedure.

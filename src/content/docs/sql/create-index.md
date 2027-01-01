@@ -3,7 +3,6 @@ title: CREATE INDEX
 description: Create an index on an existing table.
 sidebar:
   order: 12
-  badge: { text: Access, variant: default }
 ---
 
 Creates an index on one or more columns of an existing table.

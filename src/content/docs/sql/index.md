@@ -75,3 +75,7 @@ rules, where the wildcards are `*` and `?`. See [`CREATE TABLE`](create-table/).
 | [`IF [NOT] EXISTS … THEN`](if-exists/) | Run a statement only if a query returns rows. |
 | [`BEGIN`, `COMMIT`, `ROLLBACK`](transactions/) | Transactions. |
 | [`SELECT @@IDENTITY`](system-variables/) | Read a system variable. |
+
+### Functions
+
+[Functions](functions/) lists the ones you can call: Access's own, and those LibRed adds.

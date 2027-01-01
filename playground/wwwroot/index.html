@@ -7,6 +7,7 @@
     <title>LibRed SQL Playground</title>
     <!-- Relative, so the same build works at the site's /play/ path and from a local server's root. -->
     <base href="./" />
+    <link rel="icon" href="../favicon.svg" />
     <link rel="preload" id="webassembly" />
     <link rel="stylesheet" href="css/app.css" />
     <script type="importmap"></script>
@@ -29,6 +30,16 @@
         <a href="." class="reload">Reload</a>
         <span class="dismiss">🗙</span>
     </div>
+    <script>
+        // Hands a database from the page's memory to the browser's own download.
+        window.saveFile = async (name, contents) => {
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(new Blob([await contents.arrayBuffer()]));
+            link.download = name;
+            link.click();
+            URL.revokeObjectURL(link.href);
+        };
+    </script>
     <script src="_framework/blazor.webassembly#[.{fingerprint}].js"></script>
 </body>
 

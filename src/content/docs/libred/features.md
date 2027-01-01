@@ -43,5 +43,4 @@ engine.
 | `LibRed.Sql` | The SQL front end: parser, AST, binder. |
 | `LibRed.Core` | The `.mdb`/`.accdb` file-format reader and writer. |
 
-The packages are in preview, so add them with `--prerelease`. `LibRed.Core`, `LibRed.Sql`, `LibRed.Engine` and
-`LibRed.Ado` target .NET 10 and .NET 11. The EF Core provider targets .NET 11, as EF Core 11 does.
+`LibRed.Core`, `LibRed.Sql`, `LibRed.Engine` and `LibRed.Ado` target .NET 10 and .NET 11. The EF Core provider targets .NET 11, as EF Core 11 does.

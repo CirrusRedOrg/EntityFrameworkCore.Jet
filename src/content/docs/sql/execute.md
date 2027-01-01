@@ -3,7 +3,6 @@ title: EXECUTE
 description: Run a stored procedure or query by name.
 sidebar:
   order: 31
-  badge: { text: Access, variant: default }
 ---
 
 Runs a stored procedure or other stored query by name, with a value for each of its parameters.

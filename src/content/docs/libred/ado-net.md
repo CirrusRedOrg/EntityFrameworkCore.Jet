@@ -9,6 +9,12 @@ sidebar:
 `DbTransaction` and `DbProviderFactory`. Use it on its own, with no EF Core involved, or under any library
 built on ADO.NET's base classes.
 
+## Install
+
+```powershell
+dotnet add package LibRed.Ado
+```
+
 The types are in the `LibRed.Data` namespace.
 
 ## Query
@@ -54,6 +60,7 @@ DbProviderFactory factory = LibRedFactory.Instance;
 | --- | --- | --- |
 | `Data Source` | `DataSource`, `DBQ` | The database file. Relative paths are expanded to a full path, and a name with no extension gets `.accdb`. |
 | `Password` | `Jet OLEDB:Database Password`, `PWD` | The database password, for an encrypted file. |
+| `Mode` | | How the file is opened, as in ACE's OLE DB provider: `Read`, `ReadWrite`, `Share Deny None`, `Share Deny Write` (keeps other writers out) or `Share Exclusive` (keeps everyone out). Without it, a file that can't be opened for writing is opened read-only. |
 
 The aliases mean connection strings written for ACE's OLE DB provider or ODBC driver work unchanged. A
 connection string with no `=` in it is taken as the path itself.

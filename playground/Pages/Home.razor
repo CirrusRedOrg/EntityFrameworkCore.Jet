@@ -1,35 +1,108 @@
 @page "/"
+@using System.Data
 @using System.Data.Common
 @using System.Diagnostics
+@using System.Globalization
+@using System.Text.RegularExpressions
 @using LibRed.Data
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.AspNetCore.Components.Routing
+@using Microsoft.JSInterop
 @inject HttpClient Http
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+@implements IDisposable
 
 <PageTitle>LibRed SQL Playground</PageTitle>
 
 <main>
     <header>
         <h1>LibRed SQL Playground</h1>
-        <a href="../">Documentation</a>
+        <a href="../libred/">About LibRed</a>
         <a href="../sql/">SQL reference</a>
     </header>
     <p class="lede">
-        LibRed's engine running in your browser, on a copy of the Northwind sample database. Nothing is sent to a
-        server. Changes last until you reset or reload.
+        LibRed's engine running in your browser, on a copy of the Northwind sample database or of your own. Nothing is
+        sent to a server. Changes last until you reset or reload.
     </p>
 
-    <div class="samples">
-        @foreach (var sample in Samples)
+    <div class="database">
+        <strong>@(database?.Name ?? "Northwind")</strong>
+        <label class="file">
+            Open your own database
+            @* A new input after each choice, so that choosing the same file again is a change too. *@
+            <InputFile @key="filesChosen" OnChange="OpenFile" accept=".accdb,.mdb" disabled="@(!ready)" />
+        </label>
+        @if (IsOwn)
         {
-            <button @onclick="() => sql = sample.Sql">@sample.Label</button>
+            <button @onclick="Download" disabled="@(!ready)">Download a copy</button>
+            <button @onclick="OpenNorthwind" disabled="@(!ready)">Back to Northwind</button>
         }
+        <span>Your file stays on your computer: the page works on a copy in memory.</span>
     </div>
 
+    @if (locked is not null)
+    {
+        <form class="ask" @onsubmit="Unlock">
+            <label>@locked.Name needs a password <input type="password" @bind="password" autocomplete="off" /></label>
+            <button type="submit">Open</button>
+            <button type="button" class="secondary" @onclick="() => locked = null">Cancel</button>
+        </form>
+    }
+
+    @if (example is not null)
+    {
+        <div class="ask">
+            <span>That example needs the Northwind database. Going back to it loses any changes to @database!.Name that you haven't downloaded.</span>
+            <button @onclick="OpenNorthwindForExample">Go back to Northwind</button>
+            <button class="secondary" @onclick="() => example = null">Stay here</button>
+        </div>
+    }
+
+    @if (!IsOwn)
+    {
+        <div class="samples">
+            @foreach (var sample in Samples)
+            {
+                <button @onclick="() => Load(sample.Sql)">@sample.Label</button>
+            }
+        </div>
+    }
+
+    @if (objects.Count > 0 || linkedTables > 0)
+    {
+        <details class="objects" open="@IsOwn">
+            <summary>Tables and queries (@objects.Count)</summary>
+            <div class="samples">
+                @foreach (var item in objects)
+                {
+                    <button @onclick="() => Load(item.Sql)">@item.Label</button>
+                }
+            </div>
+            @if (linkedTables > 0)
+            {
+                <p>@linkedTables linked table@(linkedTables == 1 ? " isn't" : "s aren't") listed. LibRed doesn't follow links: open the file they point to instead.</p>
+            }
+        </details>
+    }
+
     <textarea @bind="sql" @bind:event="oninput" @onkeydown="OnKeyDown" spellcheck="false" aria-label="SQL"></textarea>
+
+    @if (parameters.Count > 0)
+    {
+        <div class="parameters">
+            @foreach (var parameter in parameters)
+            {
+                <label>@parameter.Name <input @bind="parameter.Value" @bind:event="oninput" @onkeydown="OnKeyDown" /></label>
+            }
+            <p>Numbers, True or False, and dates as 2026-01-31 are read as such. Anything else is text; put quotes around a number to make it text.</p>
+        </div>
+    }
 
     <div class="toolbar">
         <button @onclick="Run" disabled="@(!ready)">Run</button>
         <button class="secondary" @onclick="Reset" disabled="@(!ready)">Reset database</button>
-        <span class="status">@status</span>
+        <span class="status" role="status">@status</span>
     </div>
 
     @if (error is not null)
@@ -61,10 +134,19 @@
 </main>
 
 @code {
-    const string DatabasePath = "/data/Northwind.accdb";
     const int RowLimit = 1000;
+    const int FileLimitMegabytes = 100;
 
     record Sample(string Label, string Sql);
+
+    // A database as it was opened, which is what Reset goes back to.
+    record Database(string Name, byte[] Contents, string? Password = null);
+
+    class Parameter(string name)
+    {
+        public string Name { get; } = name;
+        public string Value { get; set; } = "";
+    }
 
     // Each sample should run as written. Add one by appending here.
     static readonly Sample[] Samples =
@@ -75,24 +157,38 @@
         new("OFFSET / FETCH", "SELECT ProductID, ProductName, UnitPrice\nFROM Products\nORDER BY UnitPrice DESC\nOFFSET 10 ROWS FETCH NEXT 5 ROWS ONLY"),
         new("VBA functions", "SELECT TOP 5 ProductName, Format(UnitPrice, 'Currency') AS Price,\n  UCase(Left(ProductName, 3)) AS Code, IIf(Discontinued, 'Yes', 'No') AS Disc\nFROM Products\nORDER BY UnitPrice DESC"),
         new("Crosstab", "TRANSFORM COUNT(*)\nSELECT c.Country\nFROM Customers AS c INNER JOIN Orders AS o ON o.CustomerID = c.CustomerID\nGROUP BY c.Country\nPIVOT Year(o.OrderDate)"),
-        new("Create and insert", "CREATE TABLE Notes (Id AUTOINCREMENT PRIMARY KEY, Body TEXT(100) NOT NULL)"),
+        new("Create and insert", "IF NOT EXISTS (SELECT * FROM `INFORMATION_SCHEMA.TABLES` WHERE TABLE_NAME = 'Visits')\n  THEN CREATE TABLE Visits (Id AUTOINCREMENT PRIMARY KEY, Visited DATETIME DEFAULT Now());\nINSERT INTO Visits DEFAULT VALUES;\nSELECT * FROM Visits"),
     ];
 
     string sql = Samples[0].Sql;
+    readonly List<Parameter> parameters = new();
     bool ready;
     string status = "Loading the sample database…";
     string? error;
     List<string>? columns;
     List<object?[]> rows = new();
-    byte[]? pristine;
+    Database? northwind;
+    Database? database;
+    bool IsOwn => database is not null && database != northwind;
+    // One connection for as long as a database is open: a transaction, @@IDENTITY and @@ROWCOUNT belong to it.
+    LibRedConnection? connection;
+    int filesOpened;
+    int filesChosen;
+    readonly List<Sample> objects = new();
+    int linkedTables;
+    // A chosen file that needs a password, and a Try it example that arrived while another database was open.
+    Database? locked;
+    string password = "";
+    string? example;
 
     protected override async Task OnInitializedAsync()
     {
+        Navigation.LocationChanged += OnLocationChanged;
+        LoadFromAddress();
         try
         {
-            pristine = await Http.GetByteArrayAsync("Northwind.accdb");
-            Directory.CreateDirectory(Path.GetDirectoryName(DatabasePath)!);
-            await File.WriteAllBytesAsync(DatabasePath, pristine);
+            northwind = new Database("Northwind", await Http.GetByteArrayAsync("Northwind.accdb"));
+            await Open(northwind);
             ready = true;
             status = "Ready. Ctrl+Enter runs the query.";
         }
@@ -101,6 +197,176 @@
             status = "The sample database didn't load.";
             error = ex.Message;
         }
+    }
+
+    public void Dispose()
+    {
+        Navigation.LocationChanged -= OnLocationChanged;
+        connection?.Dispose();
+    }
+
+    // Opens a fresh copy, and only then lets go of the one that was open, so a file that can't be opened changes nothing.
+    async Task Open(Database next)
+    {
+        string path = $"/data/{++filesOpened}.accdb";
+        Directory.CreateDirectory("/data");
+        await File.WriteAllBytesAsync(path, next.Contents);
+        var builder = new LibRedConnectionStringBuilder { DataSource = path, Password = next.Password };
+        var opened = new LibRedConnection(builder.ConnectionString);
+        try
+        {
+            opened.Open();
+        }
+        catch
+        {
+            opened.Dispose();
+            File.Delete(path);
+            throw;
+        }
+
+        if (connection is not null)
+        {
+            string before = connection.DataSource;
+            connection.Dispose();
+            File.Delete(before);
+        }
+        connection = opened;
+        database = next;
+        ListObjects();
+    }
+
+    void ListObjects()
+    {
+        objects.Clear();
+        linkedTables = 0;
+        DataRowCollection tables = connection!.GetSchema("Tables").Rows;
+        foreach (string type in new[] { "TABLE", "VIEW" })
+            foreach (DataRow row in tables)
+                // Access (MSys…) and the EF Core providers (#Dual) keep tables of their own in a file, and some are typed as anyone's.
+                if (row["TABLE_TYPE"] is string t && t == type && row["TABLE_NAME"] is string name
+                    && !name.StartsWith("MSys", StringComparison.OrdinalIgnoreCase) && !name.StartsWith('#'))
+                    objects.Add(new Sample(name, $"SELECT TOP 100 *\nFROM [{name}]"));
+        foreach (DataRow row in connection.GetSchema("Procedures").Rows)
+            objects.Add(new Sample((string)row["PROCEDURE_NAME"], $"EXECUTE [{row["PROCEDURE_NAME"]}]"));
+
+        // 4 is a table linked over ODBC, 6 any other linked table.
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM MSysObjects WHERE Type IN (4, 6)";
+        linkedTables = Convert.ToInt32(command.ExecuteScalar());
+    }
+
+    async Task OpenFile(InputFileChangeEventArgs e)
+    {
+        filesChosen++;
+        const long Limit = FileLimitMegabytes * 1024L * 1024;
+        if (e.File.Size > Limit)
+        {
+            ClearResult();
+            status = $"{e.File.Name} is too big to open here. The limit is {FileLimitMegabytes} MB.";
+            return;
+        }
+        var contents = new byte[e.File.Size];
+        status = $"Reading {e.File.Name}…";
+        await using (var stream = e.File.OpenReadStream(Limit))
+            await stream.ReadExactlyAsync(contents);
+        await TryOpen(new Database(e.File.Name, contents));
+    }
+
+    Task Unlock() => TryOpen(locked! with { Password = password });
+
+    Task OpenNorthwind() => TryOpen(northwind!);
+
+    async Task OpenNorthwindForExample()
+    {
+        string text = example!;
+        await TryOpen(northwind!);
+        Load(text);
+    }
+
+    async Task TryOpen(Database next)
+    {
+        ready = false;
+        locked = null;
+        password = "";
+        example = null;
+        ClearResult();
+        status = $"Opening {next.Name}…";
+        await Task.Delay(1); // let that paint: checking a password can take a few seconds
+        try
+        {
+            await Open(next);
+            Load(IsOwn ? objects.FirstOrDefault()?.Sql ?? "" : Samples[0].Sql);
+            status = $"{next.Name} is open.";
+        }
+        catch (PlatformNotSupportedException)
+        {
+            // .NET has no AES in a browser. RC4, which Access 2007 used, is LibRed's own and works.
+            error = $"{next.Name} is encrypted with AES, which .NET can't read inside a browser. LibRed opens it in an "
+                + "ordinary application. To try it here, make a copy and remove its password in Access first.";
+            status = $"{next.Name} didn't open.";
+        }
+        catch (Exception ex)
+        {
+            // LibRed's own message says when a password is missing or wrong.
+            if (ex.Message.Contains("password", StringComparison.OrdinalIgnoreCase)) locked = next;
+            if (locked is null || next.Password is not null) error = ex.Message;
+            status = locked is null ? $"{next.Name} didn't open." : $"{next.Name} is protected.";
+        }
+        ready = true;
+    }
+
+    async Task Download()
+    {
+        // The connection still has the file open.
+        await using var file = new FileStream(connection!.DataSource, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var contents = new DotNetStreamReference(file);
+        try
+        {
+            await JS.InvokeVoidAsync("saveFile", database!.Name, contents);
+        }
+        catch (JSException ex)
+        {
+            ClearResult();
+            error = ex.Message;
+            status = "The copy wasn't downloaded.";
+        }
+    }
+
+    // A "Try it" link in the SQL reference carries its statement in the address, after #sql=. The links share one tab,
+    // where only that part of the address changes, so the database keeps what the earlier examples did.
+    void OnLocationChanged(object? sender, LocationChangedEventArgs e)
+    {
+        LoadFromAddress();
+        StateHasChanged();
+    }
+
+    void LoadFromAddress()
+    {
+        const string Prefix = "#sql=";
+        string fragment = new Uri(Navigation.Uri).Fragment;
+        if (!fragment.StartsWith(Prefix, StringComparison.Ordinal)) return;
+        string text = Uri.UnescapeDataString(fragment[Prefix.Length..]);
+        if (IsOwn)
+        {
+            example = text;
+            return;
+        }
+        Load(text);
+        if (ready) status = "Ready. Ctrl+Enter runs the query.";
+    }
+
+    void Load(string text)
+    {
+        sql = text;
+        parameters.Clear();
+        ClearResult();
+    }
+
+    void ClearResult()
+    {
+        error = null;
+        columns = null;
+        rows = new();
     }
 
     async Task OnKeyDown(KeyboardEventArgs e)
@@ -112,9 +378,7 @@
     async Task Run()
     {
         if (!ready) return;
-        error = null;
-        columns = null;
-        rows = new();
+        ClearResult();
         status = "Running…";
         // Let the "Running…" status paint before the (synchronous, single-threaded) query starts.
         await Task.Yield();
@@ -122,10 +386,15 @@
         var watch = Stopwatch.StartNew();
         try
         {
-            using var connection = new LibRedConnection($"Data Source={DatabasePath}");
-            connection.Open();
-            using var command = connection.CreateCommand();
+            using var command = connection!.CreateCommand();
             command.CommandText = sql;
+            foreach (var parameter in parameters)
+            {
+                var p = command.CreateParameter();
+                p.ParameterName = parameter.Name;
+                p.Value = ReadValue(parameter.Value);
+                command.Parameters.Add(p);
+            }
             using DbDataReader reader = command.ExecuteReader();
             bool truncated = false;
             if (reader.FieldCount > 0)
@@ -146,6 +415,15 @@
         }
         catch (Exception ex)
         {
+            ClearResult();
+            // The engine names the first parameter it has no value for, so ask for that one.
+            var missing = Regex.Match(ex.Message, @"^No value was supplied for parameter '(.+)'\.$");
+            if (missing.Success && parameters.All(p => p.Name != missing.Groups[1].Value))
+            {
+                parameters.Add(new Parameter(missing.Groups[1].Value));
+                status = $"Give {missing.Groups[1].Value} a value, then run it again.";
+                return;
+            }
             error = ex.Message;
             status = $"Failed after {watch.ElapsedMilliseconds} ms";
         }
@@ -153,12 +431,19 @@
 
     async Task Reset()
     {
-        if (pristine is null) return;
-        await File.WriteAllBytesAsync(DatabasePath, pristine);
-        error = null;
-        columns = null;
-        rows = new();
+        await Open(database!);
+        ClearResult();
         status = "The database is back to its original state.";
+    }
+
+    static object ReadValue(string text)
+    {
+        if (text.Length >= 2 && text[0] is '\'' or '"' && text[^1] == text[0]) return text[1..^1];
+        if (int.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int whole)) return whole;
+        if (decimal.TryParse(text, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out decimal number)) return number;
+        if (bool.TryParse(text, out bool truth)) return truth;
+        if (DateTime.TryParseExact(text, ["yyyy-MM-dd", "yyyy-MM-dd HH:mm:ss"], CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)) return date;
+        return text;
     }
 
     static bool IsNumber(object v) => v is byte or short or int or long or float or double or decimal;

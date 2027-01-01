@@ -4,7 +4,6 @@ description: Start, commit and roll back a transaction from SQL.
 sidebar:
   order: 33
   label: Transactions
-  badge: { text: Access, variant: default }
 ---
 
 Starts a transaction, makes its changes permanent, or undoes them.

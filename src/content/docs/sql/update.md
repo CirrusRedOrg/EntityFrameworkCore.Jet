@@ -3,7 +3,6 @@ title: UPDATE
 description: Change the values in existing rows of one or more tables.
 sidebar:
   order: 23
-  badge: { text: Access, variant: default }
 ---
 
 Changes column values in the rows of a table, or of tables joined together, that meet a condition.

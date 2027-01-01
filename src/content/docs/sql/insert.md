@@ -3,7 +3,6 @@ title: INSERT
 description: Add rows to a table, from a list of values or from a query (an append query).
 sidebar:
   order: 22
-  badge: { text: Access, variant: default }
 ---
 
 Adds one or more rows to a table, from values you list or from the rows a query returns.

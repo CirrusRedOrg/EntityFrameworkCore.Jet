@@ -12,7 +12,7 @@ The provider's major version matches the major version of EF Core it works with.
 
 | EntityFrameworkCore.Jet | EF Core | .NET | Notes |
 | --- | --- | --- | --- |
-| 11.0.x | 11.0.x | 11.0+ | Current development line |
+| 11.0.x | 11.0.x | 11.0+ | Supported |
 | 10.0.x | 10.0.x | 10.0+ | Supported |
 | 9.0.x | 9.0.x | 9.0+ | Supported |
 | 8.0.x | 8.0.x | 8.0+ | Alpha 2 onwards is compatible with EF Core RTM |

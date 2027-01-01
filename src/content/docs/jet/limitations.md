@@ -17,7 +17,9 @@ handled for you. Some show up as a query that can't be translated.
 | No millisecond precision in `Date/Time` | Fractional seconds are lost. |
 | `CROSS JOIN` and mixed `JOIN`/comma syntax must be ordered a particular way | The SQL generator orders them. |
 | Booleans are stored as `-1`/`0` | Mapped to `bool`. Note that `True` is `-1`. |
-| No `rowversion`, no `DateTimeOffset`, no nullable Yes/No column | Not supported. |
+| No type that keeps a time zone offset | A `DateTimeOffset` is stored as its UTC time in a `Date/Time` column. The offset is lost. |
+| No `rowversion`, no nullable Yes/No column | Not supported. |
+
 Tests in the provider's own suite that need a feature Jet doesn't support are skipped, with the reason given.
 
 If you need any of the missing features, [LibRed](../../libred/) supports several of them in its extended SQL

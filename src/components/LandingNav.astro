@@ -1,0 +1,17 @@
+---
+// The links across the top of the two landing pages, which have no sidebar and, on a phone, no menu button.
+const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
+const here = Astro.url.pathname.replace(/\/?$/, '/');
+const links = [
+  { label: 'Jet', href: `${base}jet/` },
+  { label: 'LibRed', href: `${base}libred/` },
+  { label: 'SQL reference', href: `${base}sql/` },
+  { label: 'Playground', href: `${base}playground/` },
+];
+---
+
+<nav class="landing-nav" aria-label="Site">
+  {links.map(({ label, href }) => (
+    <a href={href} aria-current={here === href ? 'page' : undefined}>{label}</a>
+  ))}
+</nav>

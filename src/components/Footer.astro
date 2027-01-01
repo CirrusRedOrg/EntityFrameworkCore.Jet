@@ -2,9 +2,12 @@
 // Starlight's own footer (edit link, last updated, previous/next), then the site footer.
 import Default from '@astrojs/starlight/components/Footer.astro';
 import site from '../data/site.json';
+import TryIt from './TryIt.astro';
 
 const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
 ---
+
+{Astro.url.pathname.startsWith(`${base}sql/`) && <TryIt />}
 
 <Default />
 
@@ -75,7 +78,7 @@ const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
     gap: 1rem;
     padding-top: 1.2rem;
     border-top: 1px solid var(--sl-color-hairline);
-    font: 0.65rem var(--sl-font-mono);
+    font: 0.72rem var(--sl-font-mono);
     color: var(--sl-color-gray-3);
   }
   @media (max-width: 50rem) {

@@ -3,7 +3,6 @@ title: SELECT
 description: Query rows from tables, queries and subqueries.
 sidebar:
   order: 20
-  badge: { text: Access, variant: default }
 ---
 
 Returns rows from one or more tables or stored queries.
@@ -346,9 +345,8 @@ Without an `ELSE`, a `CASE` that matches nothing is Null. In Access SQL, write n
 #### `COALESCE`, `NULLIF`
 
 **LibRed extension.** `COALESCE(a, b, …)` returns the first argument that is not Null. `NULLIF(a, b)` returns
-Null when `a` equals `b`, and `a` otherwise. `GREATEST` and `LEAST` are also available. The functions LibRed
-supports, Access's and its own, are listed in
-[`docs/functions.md`](https://github.com/CirrusRedOrg/EntityFrameworkCore.Jet/blob/master/src/LibRed/docs/functions.md).
+Null when `a` equals `b`, and `a` otherwise. `GREATEST` and `LEAST` are also available. See
+[Functions](../functions/) for every function LibRed supports, Access's and its own.
 
 ### WITH OWNERACCESS OPTION
 

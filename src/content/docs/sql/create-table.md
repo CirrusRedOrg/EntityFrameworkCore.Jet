@@ -3,7 +3,6 @@ title: CREATE TABLE
 description: Create a table, with its columns, data types and constraints.
 sidebar:
   order: 10
-  badge: { text: Access, variant: default }
 ---
 
 Creates a new table, with its columns and the constraints that apply to them.

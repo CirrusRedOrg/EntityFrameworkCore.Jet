@@ -3,7 +3,6 @@ title: PARAMETERS
 description: Declare the parameters of a query.
 sidebar:
   order: 30
-  badge: { text: Access, variant: default }
 ---
 
 Declares parameters at the start of a statement, so that names in the statement are read as parameters rather

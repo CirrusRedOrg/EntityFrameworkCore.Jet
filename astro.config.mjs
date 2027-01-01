@@ -13,6 +13,13 @@ export default defineConfig({
       description:
         'Entity Framework Core providers and a fully managed engine for Microsoft Access (.mdb/.accdb) databases.',
       favicon: '/favicon.svg',
+      // The picture shown when a page is shared. It has to be a full address.
+      head: [
+        {
+          tag: 'meta',
+          attrs: { property: 'og:image', content: 'https://cirrusredorg.github.io/EntityFrameworkCore.Jet/social.png' },
+        },
+      ],
       social: [
         { icon: 'github', label: 'GitHub', href: 'https://github.com/CirrusRedOrg/EntityFrameworkCore.Jet' },
       ],
@@ -43,6 +50,8 @@ export default defineConfig({
       // order within one is by `sidebar.order` in its frontmatter, then by filename.
       sidebar: [
         { label: 'Which one do I need?', slug: 'choose' },
+        { label: "What's new in 11.0", slug: 'whats-new' },
+        { label: 'EF Core, both providers', items: ['type-mappings', 'migrations'] },
         {
           label: 'EntityFrameworkCore.Jet',
           items: [{ autogenerate: { directory: 'jet' } }],

@@ -3,7 +3,6 @@ title: TRANSFORM … PIVOT
 description: Summarise rows as a grid, one column per value of a field (a crosstab query).
 sidebar:
   order: 25
-  badge: { text: Access, variant: default }
 ---
 
 Summarises rows as a grid: one row per group, and one column per value of a pivot expression. Access calls this

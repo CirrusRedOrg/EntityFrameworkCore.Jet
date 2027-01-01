@@ -214,6 +214,9 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
     {
         object? engine = CreateDbEngine();
         Assert.SkipWhen(engine is null, "DAO is unavailable in this process; it authors the fixture.");
+        // Only the Microsoft 365 runtime has DATETIME2, which tells it from ACE 2010 and the 2016 redistributable.
+        Assert.SkipUnless(AceTestDatabase.SupportsColumnType(TestDatabases.NorthwindAccdb, "DATETIME2"),
+            "This ACE's DAO refuses a Decimal field (\"Invalid field data type\"); the Microsoft 365 runtime's makes the fixture.");
 
         string path = TemporaryDatabase.CreatePath("calculated-decimal-");
         try
@@ -794,7 +797,8 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
         "[t].[Id]", "[t].Id", "[t]!Id", "[Ｔ].[Id]", "[T ].[Id]", "[ T].[Id]", "[Other].[Id]", "Other.Id", "[T].[Nope]")]
     [InlineData("T", "Id", "[T] . [Id]", "[T]. [Id]", "T .Id", "T. Id", "[T].[T].[Id]", "T.T.Id", "[T.Id]", "T.Null", "[T].[Null]",
         "[T].[C]", "T.C", "T.Id*T.Id", "[T].Id+.5", "IsNull([T].[Id])", "T.Left(3)")]
-    [InlineData("T", "Id", "[id]", "[Ｉｄ]", "Ｉｄ", "[T].[Ｉｄ]", "[ıd]", "[Id ]", "[T].[Id ]", "[C]", "[c]", "[Ｃ]")]
+    [InlineData("T", "Id", "[id]", "[Ｉｄ]", "Ｉｄ", "[T].[Ｉｄ]", "[ıd]", "[C]", "[c]", "[Ｃ]")]
+    [InlineData("T", "Id", "[Id ]", "[T].[Id ]")]
     [InlineData("My Table", "Id", "[My Table].[Id]", "[my table].[Id]", "[My Table].Id")]
     [InlineData("Straße", "Straße", "[Strasse]", "Strasse", "[Straße].[STRASSE]", "[Strasse].[Straße]", "Strasse.Straße")]
     [InlineData("T", "カナ", "[かな]", "かな", "[ｶﾅ]", "T.ｶﾅ")]
@@ -809,6 +813,12 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
     [InlineData("Null", "Id", "[Null].[Id]", "Null.Id")]
     public void Takes_the_names_ace_takes_for_a_column(string table, string column, params string[] expressions)
     {
+        // Only the Microsoft 365 runtime counts a space at the end of the column's name, as LibRed does; only it has
+        // DATETIME2, which tells it from ACE 2010 and the 2016 redistributable.
+        if (expressions.Any(e => e.EndsWith(" ]", StringComparison.Ordinal)))
+            Assert.SkipUnless(AceTestDatabase.SupportsColumnType(TestDatabases.NorthwindAccdb, "DATETIME2"),
+                "This ACE finds a column whatever its name's trailing spaces; the Microsoft 365 runtime counts them.");
+
         string source = TemporaryDatabase.CreatePath("calc-names-");
         try
         {

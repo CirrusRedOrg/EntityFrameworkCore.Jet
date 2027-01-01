@@ -82,8 +82,10 @@
   > type (verified for the cases above; the exact predicate is *unverified*); `CREATE TABLE` accepts two such
   > columns too (verified for names differing only by characters of no weight or by trailing spaces). The table then holds two columns
   > every reference resolves to the first of: `UPDATE … SET [preț] = 2` writes `[pre]`, and `[preț]` itself is
-  > reachable only by position, as `SELECT *` shows. LibRed refuses such a column on create, and refuses a
-  > reference that matches two columns of one table, rather than read or write the wrong one.
+  > reachable only by position, as `SELECT *` shows. That is the Microsoft 365 runtime; ACE 2010 and the ACE 2016
+  > redistributable refuse the second column — *"Field 'preț' already exists in table 'T'."* — in `ADD COLUMN` for each
+  > of those cases, and in `CREATE TABLE` (verified for `pre`/`preț`). LibRed refuses such a column on create too, and
+  > refuses a reference that matches two columns of one table, rather than read or write the wrong one.
 
   **Writing a table object** (verified against Access-written rows). A complete user-table row sets:
   `Id` = TDEF page; `ParentId` = `0x0F000001` (the database's "Tables" container, constant);
@@ -200,7 +202,9 @@
   > owners respelt in an ACE-built General v0 file). A row write finds the column's `DefaultValue`, `Required` and
   > `AllowZeroLength` by the **database's collation, with trailing spaces counted**: an owner differing in case,
   > width, kana type, or `ß` for `ss` is applied; one differing by a long s for an `s`, a soft hyphen, or a space
-  > more or fewer at the end is not (a column's name can end in spaces). Where two blocks name one column ACE
+  > more or fewer at the end is not (a column's name can end in spaces). Counting those spaces is the Microsoft 365
+  > runtime's rule, and LibRed's; ACE 2010 and the ACE 2016 redistributable apply an owner a space more or fewer at the
+  > end (verified for `Required` with a space more, `DefaultValue` with one fewer). Where two blocks name one column ACE
   > merges them — one's `Required` applies beside the other's `DefaultValue`, and of two `DefaultValue`s the later
   > wins — but some pairs it refuses at every insert (*"Invalid argument."*): a second block in full width
   > holding a `DefaultValue`, and a second block in another case beside a first holding `Required` and
@@ -1172,6 +1176,9 @@ writes the same structure for every element type:
      characters it is `<first character of the table>_<column>`, cut to 64;
    - `_<column>`, the id after: a variable Int32, extended flag `0x08`, cut to 64. It is stored before
      `<table>_<column>` where the two names key equal, as under a table name the collation gives no weight (verified).
+     That is the Microsoft 365 runtime, and LibRed; ACE 2010 then names this column and its index
+     `_<column>_<GUID>` instead, and stores it after `<table>_<column>` (verified; that the ACE 2016 redistributable
+     does the same is *unverified*). ACE 2010 reads the 365 form, and adds a value to a multi-value one (verified).
 
    Neither bookkeeping column carries a LANGID, and every column has `0x09` zero. Its three indexes, in
    data-block order: `MSysComplexPKIndex` over the value id (primary, `0x0089`), `_<column>` (`0x0088`), and

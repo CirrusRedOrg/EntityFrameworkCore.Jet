@@ -181,6 +181,11 @@ public partial class ComplexColumnCreationAccessTests(ITestOutputHelper output)
     {
         object? engine = AceTestDatabase.CreateDaoEngine();
         Assert.SkipWhen(engine is null, "DAO is not available in this process.");
+        // A table name of no weight, so the value id and the owner link key equal. Only the Microsoft 365 runtime has
+        // DATETIME2, which tells it from ACE 2010 and the 2016 redistributable.
+        if (owner == "ខ្មែរ")
+            Assert.SkipUnless(AceTestDatabase.SupportsColumnType(TestDatabases.NorthwindAccdb, "DATETIME2"),
+                "This ACE adds a GUID to an owner link whose name keys equal to the value id's; the Microsoft 365 runtime keeps both names.");
         string seed = TemporaryDatabase.CreatePath("complex-parity-seed-");
         string daoPath = "", libredPath = "";
         try

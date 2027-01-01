@@ -99,7 +99,9 @@ public class BinaryGuidStorageAccessTests : TempDatabaseTest
     [InlineData("abc")]
     public void Text_written_into_a_GUID_column_is_read_as_ACE_reads_it(string text)
     {
-        Assert.SkipUnless(AceStoresZeroGuidForText.Value, "This ACE stores uninitialised memory for text that is not a GUID.");
+        Assert.SkipUnless(
+            AceTestDatabase.StoresZeroGuidForText(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb")),
+            AceTestDatabase.ZeroGuidReason);
         AssertStoredAsAce(
         [
             "CREATE TABLE S (ID LONG, X TEXT(50), M MEMO)", $"INSERT INTO S VALUES (4, '{text}', '{text}')",
@@ -530,18 +532,13 @@ public class BinaryGuidStorageAccessTests : TempDatabaseTest
 
     private const string ZeroGuid = "Guid:00000000-0000-0000-0000-000000000000";
 
-    // Whether this ACE stores the zero GUID for text that is not a GUID, as the Microsoft 365 runtime does, or sixteen
-    // bytes of uninitialised memory, as ACE 2010 and the 2016 redistributable do; asked once, by the same run the cases make.
-    private static readonly Lazy<bool> AceStoresZeroGuidForText = new(() =>
-        Describe(["CREATE TABLE T (ID LONG, V GUID)", "INSERT INTO T (ID, V) VALUES (1, 'ab')"], AceRun).EndsWith(ZeroGuid, StringComparison.Ordinal));
-
     /// <summary>The statements through ACE and through LibRed, which must agree. On an ACE that stores uninitialised
     /// memory for text that is not a GUID, a value LibRed stores as the zero GUID need only be a GUID through ACE —
     /// where the statements write such text, and nowhere else.</summary>
     private static void AssertStoredAsAce(string[] statements)
     {
         string ace = Describe(statements, AceRun), libred = Describe(statements, LibRedRun);
-        if (!AceStoresZeroGuidForText.Value && statements.Any(s => Regex.IsMatch(s, @"'(?!\{)[^']*'")))
+        if (!AceTestDatabase.StoresZeroGuidForText(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb")) && statements.Any(s => Regex.IsMatch(s, @"'(?!\{)[^']*'")))
         {
             string[] aceParts = Regex.Split(ace, "( \\| | |,)"), libredParts = Regex.Split(libred, "( \\| | |,)");
             if (aceParts.Length == libredParts.Length)

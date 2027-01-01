@@ -146,7 +146,8 @@ All measured, each over the same rows as a query (which answers the same, but wh
   for a parameter, which is the parameter, and text a comparison operator sets directly against a column, which is still
   written text (`[Qty] = +'3'` is a type mismatch, `[Qty] In (+'3')` is not).
 - **Names.** A column's name matches in the database's collation, bracketed or bare (`Ｉｄ` is Id, `[Strasse]` Straße),
-  but a space more at its end makes it another's. A table's name may stand before it with a `.` or `!` between and no
+  but a space more at its end makes it another's — to the Microsoft 365 runtime, and LibRed; ACE 2010 and the ACE 2016
+  redistributable take `[Id ]` as Id (verified). A table's name may stand before it with a `.` or `!` between and no
   spaces. Bracketed, that name is the table's exactly, case included, or the expression *"refers to another table"*
   (`[t].[Id]` in T). Bare, it is any name, the table's or not (`Zz.Id` reads Id), that does not start with `_` and is
   none of `Alike` `All` `And` `Any` `Between` `Eqv` `Exists` `False` `IIf` `Imp` `In` `Is` `Like` `Mod` `No` `Not`

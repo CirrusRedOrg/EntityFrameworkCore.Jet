@@ -12,9 +12,10 @@ namespace LibRed.Engine.Tests;
 [Collection(AceCollection.Name)]
 public class ObjectNameAccessTests : TempDatabaseTest
 {
-    // Code points, '+' between the characters of a longer name, so a lookalike pair stays readable. aceAddsTwin: ACE's
-    // ADD COLUMN takes the second name beside the first though the collation keys them equal (see the spec,
-    // system-catalog.md); LibRed refuses it.
+    // Code points, '+' between the characters of a longer name, so a lookalike pair stays readable. aceAddsTwin: the
+    // Microsoft 365 runtime's ADD COLUMN takes the second name beside the first though the collation keys them equal
+    // (see the spec, system-catalog.md); LibRed refuses it, as ACE 2010 and the 2016 redistributable do. Only the 365
+    // runtime has DATETIME2, which tells it from those two.
     public static TheoryData<string, string, bool, bool> Pairs => new()
     {
         { "0061", "0041", true, false },              // a / A
@@ -42,7 +43,9 @@ public class ObjectNameAccessTests : TempDatabaseTest
     {
         string expected = same ? "1" : "0";
         (string[] ace, string[] libRed) = RunBoth(Decode(a), Decode(b));
-        Assert.Equal([expected, expected, expected, same && !aceAddsTwin ? "1" : "0"], ace);
+        bool addsTwin = aceAddsTwin
+            && AceTestDatabase.SupportsColumnType(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "DATETIME2");
+        Assert.Equal([expected, expected, expected, same && !addsTwin ? "1" : "0"], ace);
         // LibRed refuses every column the collation keys equal to one the table has, ACE's twins included: ACE then
         // resolves both names to the first column, reading and writing it for the second.
         Assert.Equal([expected, expected, expected, expected], libRed);
@@ -54,6 +57,8 @@ public class ObjectNameAccessTests : TempDatabaseTest
     public void A_reference_that_names_two_columns_ACE_made_is_refused()
     {
         string northwind = Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb");
+        Assert.SkipUnless(AceTestDatabase.SupportsColumnType(northwind, "DATETIME2"),
+            "This ACE refuses to create a table holding two such columns; only the Microsoft 365 runtime makes one.");
         string path = TemporaryDatabase.CopyPath(northwind, "names-twin-");
         string first = "pre", second = Decode("0070+0072+0065+021B");
         try

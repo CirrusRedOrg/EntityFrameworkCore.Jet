@@ -155,6 +155,20 @@ internal static class AceTestDatabase
         "The installed ACE refuses every row against a CHECK naming its column in backticks; " +
         "only the Microsoft 365 runtime evaluates one.";
 
+    /// <summary>
+    /// Whether the ACE installed on this machine stores the zero GUID for text that is not a GUID, as the Microsoft
+    /// 365 runtime does, or sixteen bytes of uninitialised memory, as ACE 2010 and the 2016 redistributable do
+    /// (docs/format/data-types.md). Asked by a unique column that already holds the zero GUID: it takes the text only
+    /// where the text is stored as something else.
+    /// </summary>
+    public static bool StoresZeroGuidForText(string sourceDatabase) =>
+        !Accepts(sourceDatabase, "CREATE TABLE AceProbe (V GUID PRIMARY KEY)",
+            "INSERT INTO AceProbe VALUES ({guid {00000000-0000-0000-0000-000000000000}})",
+            "INSERT INTO AceProbe VALUES ('ab')");
+
+    /// <summary>The skip reason for an ACE that stores uninitialised memory for such text.</summary>
+    public const string ZeroGuidReason = "This ACE stores uninitialised memory for text that is not a GUID.";
+
     /// <summary>Whether ACE runs <paramref name="statements"/> on a throwaway copy of <paramref name="sourceDatabase"/>
     /// without refusing any, asked once and cached.</summary>
     private static bool Accepts(string sourceDatabase, params string[] statements)

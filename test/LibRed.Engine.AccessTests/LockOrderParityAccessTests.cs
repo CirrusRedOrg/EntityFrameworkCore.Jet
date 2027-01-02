@@ -211,6 +211,8 @@ public class LockOrderParityAccessTests(ITestOutputHelper output)
     public void LibRed_makes_ACEs_lock_and_write_calls_in_ACEs_order(string name, string[] steps)
     {
         Assert.SkipUnless(Environment.Is64BitProcess, "The recorder's filters are x64 code.");
+        if (steps.Any(step => step.Contains("BIGINT", StringComparison.Ordinal)))
+            Assert.SkipUnless(AceTestDatabase.SupportsColumnType(Northwind, "BIGINT"), AceTestDatabase.UnsupportedColumnTypeReason("BIGINT"));
         string origin = TemporaryDatabase.CopyPath(Northwind, "lockorder-origin-");
         string ace = "", libred = "";
         try

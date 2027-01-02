@@ -21,7 +21,7 @@ public class TableCreatorTests
         string pad = new string('y', 180);
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("FM", schema, primaryKey: ["Id"]);
                 var table = db.OpenTable("FM");
@@ -51,7 +51,7 @@ public class TableCreatorTests
         ColumnSpec[] schema = [new("Id", JetDataType.Int32, 4, IsFixedLength: true)];
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Stats", schema, primaryKey: ["Id"]);
                 var table = db.OpenTable("Stats");
@@ -89,7 +89,7 @@ public class TableCreatorTests
         string pad = new string('x', 180);
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Big", schema, primaryKey: ["Id"]);
                 var table = db.OpenTable("Big");
@@ -123,7 +123,7 @@ public class TableCreatorTests
         ];
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Auto", schema, primaryKey: ["Id"]);
                 var table = db.OpenTable("Auto");
@@ -157,7 +157,7 @@ public class TableCreatorTests
         ];
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Auto", schema, primaryKey: ["Id"]);
                 var table = db.OpenTable("Auto");
@@ -196,7 +196,7 @@ public class TableCreatorTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateTable("Widgets", Schema);
 
             using (var db = JetDatabase.Open(path))
@@ -220,7 +220,7 @@ public class TableCreatorTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Widgets", Schema);
                 var table = db.OpenTable("Widgets");
@@ -258,7 +258,7 @@ public class TableCreatorTests
 
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Edges", schema, primaryKey: ["Id"]);
                 var table = db.OpenTable("Edges");
@@ -294,7 +294,7 @@ public class TableCreatorTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Widgets", Schema, primaryKey: ["Id"]);
                 var table = db.OpenTable("Widgets");
@@ -330,7 +330,7 @@ public class TableCreatorTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateTable("Widgets", Schema);
 
             using (var db = JetDatabase.Open(path))
@@ -354,7 +354,7 @@ public class TableCreatorTests
         try
         {
             JetDatabase.Create(path, version: 0x02);        // ACE 12
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateTable("T",
                     [new ColumnSpec("K", JetDataType.Int32, 4, IsFixedLength: true),
                      new ColumnSpec("Big", JetDataType.Int64, 8, IsFixedLength: false)]);
@@ -375,7 +375,7 @@ public class TableCreatorTests
         try
         {
             JetDatabase.Create(path);
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             db.CreateTable("T", [Long("K"), Long("A"), Long("B")]);
 
             db.CreateIndex("T", "IX", [("A", false)], isUnique: false, isPrimary: false,
@@ -402,7 +402,7 @@ public class TableCreatorTests
         try
         {
             JetDatabase.Create(path);
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             db.CreateTable("T", [.. names.Select((_, i) => Long($"C{i}"))]);
             for (int i = 0; i < names.Length; i++)
                 db.CreateIndex("T", names[i], [($"C{i}", false)], isUnique: false, isPrimary: false,
@@ -425,7 +425,7 @@ public class TableCreatorTests
         try
         {
             JetDatabase.Create(path);
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
 
             Assert.Throws<NotSupportedException>(() => db.CreateTable("T", [Counter("A"), Counter("B")]));
 

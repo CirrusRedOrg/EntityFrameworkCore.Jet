@@ -20,7 +20,7 @@ public class AceCreatedDatabaseTests
         {
             // Create the database, a user table, and a row entirely through LibRed — no Access, no DAO/ADOX.
             JetDatabase.Create(path);
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("People", new[]
                 {

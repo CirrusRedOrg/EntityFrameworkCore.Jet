@@ -846,9 +846,11 @@ fragment EXPONENT : [Ee] [+-]? [0-9]+ ;
 // A doubled quote inside a string is an escaped quote ('Bon app''' → Bon app'); the AST un-doubles it.
 STRING_LITERAL  : '"' ( ~["] | '""' )* '"' | '\'' ( ~['] | '\'\'' )* '\'' ;
 DATE_LITERAL    : '#' ~[#]* '#' ;
-// Access GUID literal: {8-4-4-4-12 hex}, or ACE's {guid {…}} form. Braces appear nowhere else in the grammar.
-GUID_LITERAL    : '{' GUID_BODY '}' | '{' [gG][uU][iI][dD] [ \t]* '{' GUID_BODY '}' [ \t]* '}' ;
-fragment GUID_BODY : HEXDIGIT+ '-' HEXDIGIT+ '-' HEXDIGIT+ '-' HEXDIGIT+ '-' HEXDIGIT+ ;
+// Access GUID literal: {8-4-4-4-12 hex}, or ACE's {guid {…}} form, which takes exactly the one space (verified vs ACE:
+// any other spacing is "Malformed GUID"). Braces appear nowhere else in the grammar.
+GUID_LITERAL    : GUID_BODY | '{' [gG][uU][iI][dD] ' ' GUID_BODY '}' ;
+fragment GUID_BODY : '{' HEX4 HEX4 '-' HEX4 '-' HEX4 '-' HEX4 '-' HEX4 HEX4 HEX4 '}' ;
+fragment HEX4   : HEXDIGIT HEXDIGIT HEXDIGIT HEXDIGIT ;
 fragment HEXDIGIT : [0-9A-Fa-f] ;
 BRACKET_ID      : '[' ~[\]]+ ']' ;
 BACKTICK_ID     : '`' ~[`]+ '`' ;

@@ -22,7 +22,7 @@ public class BooleanPredicateTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE Tvals (Id LONG, N LONG, D DOUBLE)");
             foreach (var (id, n, d) in new (int, string, string)[]
@@ -47,7 +47,7 @@ public class BooleanPredicateTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE B (Id LONG, Flag BIT NOT NULL DEFAULT 0)");
             e.ExecuteNonQuery("INSERT INTO B (Id, Flag) VALUES (1, 1)");

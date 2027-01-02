@@ -56,7 +56,7 @@ public class RowRelocationCorruptionTests
         {
             Corrupt(path, source, "target-not-hidden");
 
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             Table table = db.OpenTable("T");
             Assert.Throws<InvalidDataException>(() =>
                 new RowInserter(table.Channel, table.Definition, databaseCollation: null).RewriteRowRaw(source, [1, 0, 0]));
@@ -75,7 +75,7 @@ public class RowRelocationCorruptionTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "reloc-own-page-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             db.CreateTable("T",
             [
                 new("Id", JetDataType.Int32, 4, IsFixedLength: true),
@@ -122,7 +122,7 @@ public class RowRelocationCorruptionTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "reloc-corrupt-");
         string mid = new('m', 80), big = new('X', 255);
 
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         db.CreateTable("T",
         [
             new("Id", JetDataType.Int32, 4, IsFixedLength: true, IsAutoNumber: true),

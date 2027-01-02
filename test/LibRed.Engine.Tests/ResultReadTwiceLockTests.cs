@@ -22,7 +22,7 @@ public class ResultReadTwiceLockTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-readtwice-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         engine.ExecuteNonQuery("CREATE TABLE Twice (Id LONG CONSTRAINT PK_Twice PRIMARY KEY, A TEXT(20))");
         for (int i = 1; i <= 3; i++) engine.ExecuteNonQuery($"INSERT INTO Twice (Id, A) VALUES ({i}, 'row {i}')");
@@ -58,7 +58,7 @@ public class ResultReadTwiceLockTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-readtwice-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         engine.ExecuteNonQuery("CREATE TABLE Twice (Id LONG CONSTRAINT PK_Twice PRIMARY KEY, A TEXT(20))");
         for (int i = 1; i <= 3; i++) engine.ExecuteNonQuery($"INSERT INTO Twice (Id, A) VALUES ({i}, 'row {i}')");

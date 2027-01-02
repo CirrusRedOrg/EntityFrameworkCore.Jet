@@ -30,7 +30,7 @@ public class ComplexColumnTests
         string flatName;
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 ComplexColumn column = TheAttachmentColumn(db);
                 flatName = column.FlatTable.Name;
@@ -187,7 +187,7 @@ public class ComplexColumnTests
             string flatTable;
             int complexId, counter, objectFlags;
             List<(int Id, int Values)> before;
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 ComplexColumn data = db.Catalog.FindComplexColumn("MSysResources", "Data")!;
                 flatTable = data.FlatTable.Name;
@@ -245,7 +245,7 @@ public class ComplexColumnTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "complex-index-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateIndex("MSysResources", "IxData", [("Data", false)]);
                 db.CreateIndex("MSysResources", "UxData", [("Data", false)], isUnique: true, disallowNull: true);
@@ -272,7 +272,7 @@ public class ComplexColumnTests
         try
         {
             List<(int Id, int Values)> before;
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 before = RecordValueCounts(db, db.Catalog.FindComplexColumn("MSysResources", "Data")!);
                 Assert.NotEmpty(before);
@@ -307,13 +307,13 @@ public class ComplexColumnTests
         try
         {
             JetDatabase.Create(path);
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("C", [Long("ID"), ColumnSpec.MultiValue("X", JetDataType.Text), ColumnSpec.Attachment("Y")]);
                 db.OpenTable("C").Insert([1, null, null]);
             }
 
-            using var reopened = JetDatabase.Open(path, readOnly: false);
+            using var reopened = JetDatabase.Open(path, JetOpenMode.Default);
             TableDefinition owner = reopened.Catalog.FindTable("C")!;
             Assert.Equal(ObjectAttributes.OwnsComplexColumns, owner.ObjectFlags);
             ComplexColumn x = reopened.Catalog.FindComplexColumn("C", "X")!, y = reopened.Catalog.FindComplexColumn("C", "Y")!;
@@ -353,7 +353,7 @@ public class ComplexColumnTests
         try
         {
             JetDatabase.Create(path);
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             db.CreateTable("P", [Long("ID")]);
             for (int i = 1; i <= 3; i++) db.OpenTable("P").Insert([i]);
 
@@ -389,7 +389,7 @@ public class ComplexColumnTests
         try
         {
             JetDatabase.Create(path, version: 0x01);
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             Assert.Throws<NotSupportedException>(() => db.CreateTable("C", [Long("ID"), ColumnSpec.Attachment("Y")]));
         }
         finally { TemporaryDatabase.Delete(path); }
@@ -431,7 +431,7 @@ public class ComplexColumnTests
             file[page * format.PageSize + at + format.ColumnTypeOffset] = (byte)JetDataType.Byte;
             File.WriteAllBytes(path, file);
 
-            using var damaged = JetDatabase.Open(path, readOnly: false);
+            using var damaged = JetDatabase.Open(path, JetOpenMode.Default);
             var shippers = damaged.OpenTable("Shippers");
             shippers.Insert([null, "Fuzz", null]);
             var (id, _) = shippers.Rows().WithIds().Single(r => (string?)r.Values[1] == "Fuzz");

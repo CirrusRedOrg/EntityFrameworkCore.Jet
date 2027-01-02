@@ -113,7 +113,9 @@ code page.
 ### 2.5 A lock file that cannot be opened
 
 The database is open by then, read/write and shared Read\|Write. What follows goes by how Windows refuses the
-lock file.
+lock file, and is what a connection with **no `Mode`** does (`JetOpenMode.Default`). A writable shared open made
+as asked — `Mode=ReadWrite`, `Mode=Share Deny None`, DAO's `OpenDatabase` with neither option
+(`JetOpenMode.ReadWrite`) — takes none of these ways out and is refused instead, as given at the end.
 
 **Access denied** — the file has the read-only attribute, its permissions deny the user, the directory's deny
 creating it, or a directory has its name. The open succeeds and the database is **read-only for every user**:
@@ -142,6 +144,15 @@ for reading only, as no user. Refused that too, the open fails as one the databa
 violation: the open is an exclusive one. This does not arise between the connections of one process.
 
 A **read-only** open (`Mode=Read`) refused its lock file in any of these ways fails with 3050.
+
+A **writable shared open made as asked** is refused where the connection with no `Mode` takes one of the ways
+above (verified, ACE 16, OLE DB and DAO alike):
+
+| Refused by | Error |
+|---|---|
+| the lock file, access denied | **3051** *"The Microsoft Access database engine cannot open or write to the file '\<lock file\>'. It is already opened exclusively by another user, or you need permission to view and write its data."* |
+| the lock file, a sharing violation | **3050** *"Could not lock file."* |
+| the database file, which will not share for writing | as §4.3, after one look in the lock file: 3045, or 3704 naming the lock file's first record |
 
 ## 3. Lock offsets and shapes
 

@@ -41,7 +41,7 @@ public class IndexKeyRowAgreementAccessTests : TempDatabaseTest
     public void Ace_finds_updates_and_deletes_a_True_LibRed_wrote_to_an_indexed_SHORT()
     {
         string path = AceTable("CREATE TABLE T (ID COUNTER PRIMARY KEY, S SHORT)");
-        using (JetDatabase db = JetDatabase.Open(path, readOnly: false))
+        using (JetDatabase db = JetDatabase.Open(path, JetOpenMode.Default))
             new QueryEngine(db).ExecuteNonQuery("INSERT INTO T (S) VALUES (True)");
 
         using OleDbConnection connection = AceTestDatabase.Open(path);
@@ -64,7 +64,7 @@ public class IndexKeyRowAgreementAccessTests : TempDatabaseTest
             Assert.ThrowsAny<OleDbException>(() => Execute(connection, "INSERT INTO T (S) VALUES (0x01020000)"));
         }
 
-        using JetDatabase db = JetDatabase.Open(path, readOnly: false);
+        using JetDatabase db = JetDatabase.Open(path, JetOpenMode.Default);
         Assert.Throws<ConstraintViolationException>(
             () => new QueryEngine(db).ExecuteNonQuery("INSERT INTO T (S) VALUES (0x01020000)"));
     }

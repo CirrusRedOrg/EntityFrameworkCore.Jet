@@ -124,7 +124,7 @@ public class IndexSplitPackingAccessTests(ITestOutputHelper output) : TempDataba
 
     private static void LibRedRun(string path, string workload)
     {
-        using var database = JetDatabase.Open(path, readOnly: false);
+        using var database = JetDatabase.Open(path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         engine.ExecuteNonQuery("CREATE TABLE `W` (`A` LONG, `B` TEXT(40), CONSTRAINT `pk` PRIMARY KEY (`A`))");
         foreach (int key in Keys(workload))
@@ -143,10 +143,10 @@ public class IndexSplitPackingAccessTests(ITestOutputHelper output) : TempDataba
             if (ace) AceRun(path, workload); else LibRedRun(path, workload);
 
             int definitionPage;
-            using (var database = JetDatabase.Open(path, readOnly: true))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Read))
                 definitionPage = database.Catalog.FindTable("W")!.DefinitionPage;
 
-            using var channel = PageChannel.Open(path, readOnly: true);
+            using var channel = PageChannel.Open(path, JetOpenMode.Read);
             var free = new List<int>();
             var prefix = new List<int>();
             int used = 0;

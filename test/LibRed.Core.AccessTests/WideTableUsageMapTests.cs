@@ -78,7 +78,7 @@ public class WideTableUsageMapTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "freewin-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             db.CreateTable("W", FullPageRowColumns(), primaryKey: ["Id"]);
             var table = db.OpenTable("W");
 
@@ -105,7 +105,7 @@ public class WideTableUsageMapTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "grow4-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             db.CreateTable("W", FullPageRowColumns(), primaryKey: ["Id"]);
             var table = db.OpenTable("W");
 
@@ -130,7 +130,7 @@ public class WideTableUsageMapTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "wide255-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Wide255", FullPageRowColumns(), primaryKey: ["Id"]);
                 var table = db.OpenTable("Wide255");

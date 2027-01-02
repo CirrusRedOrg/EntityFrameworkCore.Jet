@@ -21,7 +21,7 @@ public class PageOwnershipTests : TempDatabaseTest
     public void A_wide_table_fill_keeps_every_page_to_one_owner()
     {
         string path = Fresh("own-wide-");
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         var columns = new List<ColumnSpec> { new("Id", JetDataType.Int32, 4, IsFixedLength: true) };
         for (int i = 1; i < 255; i++) columns.Add(new ColumnSpec($"c{i}", JetDataType.Currency, 8, IsFixedLength: true));
         db.CreateTable("W", columns, primaryKey: ["Id"]);
@@ -43,7 +43,7 @@ public class PageOwnershipTests : TempDatabaseTest
     public void Long_value_churn_keeps_every_page_to_one_owner()
     {
         string path = Fresh("own-memo-");
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         db.CreateTable("M",
             [new("Id", JetDataType.Int32, 4, IsFixedLength: true), new("Body", JetDataType.Memo, 0, IsFixedLength: false)],
             primaryKey: ["Id"]);
@@ -70,7 +70,7 @@ public class PageOwnershipTests : TempDatabaseTest
     public void An_index_built_over_existing_rows_keeps_every_page_to_one_owner()
     {
         string path = Fresh("own-index-");
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         db.CreateTable("I",
             [new("Id", JetDataType.Int32, 4, IsFixedLength: true), new("Name", JetDataType.Text, 200, IsFixedLength: false)]);
         Table table = db.OpenTable("I");
@@ -82,18 +82,58 @@ public class PageOwnershipTests : TempDatabaseTest
         TestDatabases.AssertPageOwnership(db);
     }
 
+    // Rows moved off full pages by growing and brought home by shrinking, releasing the pages they leave, among inserts
+    // into a table whose own groups hold free pages a dropped table left — taken lowest first, session after session.
+    [Fact]
+    public void Rows_moving_home_and_inserts_into_own_groups_keep_every_page_to_one_owner()
+    {
+        string path = Fresh("own-home-");
+        var columns = new List<ColumnSpec> { new("Id", JetDataType.Int32, 4, IsFixedLength: true) };
+        for (int i = 1; i <= 3; i++) columns.Add(new ColumnSpec($"T{i}", JetDataType.Text, 510, IsFixedLength: false));
+        using (var setup = JetDatabase.Open(path, JetOpenMode.Default))
+        {
+            setup.CreateTable("A", columns);
+            setup.CreateTable("B", columns);
+            for (int i = 0; i < 40; i++)
+            {
+                setup.OpenTable("A").Insert([i, new string('a', 255), null, null]);
+                setup.OpenTable("B").Insert([i, new string('b', 255), new string('b', 255), new string('b', 255)]);
+            }
+        }
+        using (var drop = JetDatabase.Open(path, JetOpenMode.Default)) drop.DropTable("B");
+        for (int session = 0; session < 2; session++)
+        {
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
+            Table table = db.OpenTable("A");
+            foreach ((RowId id, object?[] values) in table.Rows().WithIds().Where((_, i) => i % 3 == session).ToList())
+            {
+                values[2] = new string('g', 255);
+                table.Update(id, values, new HashSet<int> { 2 });
+                TestDatabases.AssertPageOwnership(db);
+                table.Insert([100 * (session + 1) + (int)values[0]!, new string('n', 255), null, null]);
+                TestDatabases.AssertPageOwnership(db);
+            }
+            foreach ((RowId id, object?[] values) in table.Rows().WithIds().Where(r => r.Values[2] is not null).ToList())
+            {
+                values[2] = null;
+                table.Update(id, values, new HashSet<int> { 2 });
+                TestDatabases.AssertPageOwnership(db);
+            }
+        }
+    }
+
     // A connection's reservation sits past the end of the file while the other one grows it.
     [Fact]
     public void Two_connections_writing_in_turn_keep_every_page_to_one_owner()
     {
         string path = Fresh("own-two-");
-        using (var setup = JetDatabase.Open(path, readOnly: false))
+        using (var setup = JetDatabase.Open(path, JetOpenMode.Default))
         {
             setup.CreateTable("A", [new("Id", JetDataType.Int32, 4, IsFixedLength: true), new("Body", JetDataType.Memo, 0, IsFixedLength: false)]);
             setup.CreateTable("B", [new("Id", JetDataType.Int32, 4, IsFixedLength: true), new("Body", JetDataType.Memo, 0, IsFixedLength: false)]);
         }
-        using var first = JetDatabase.Open(path, readOnly: false);
-        using var second = JetDatabase.Open(path, readOnly: false);
+        using var first = JetDatabase.Open(path, JetOpenMode.Default);
+        using var second = JetDatabase.Open(path, JetOpenMode.Default);
         for (int i = 0; i < 40; i++)
         {
             first.OpenTable("A").Insert([i, new string('a', 6_000)]);
@@ -108,7 +148,7 @@ public class PageOwnershipTests : TempDatabaseTest
     public void An_owned_page_marked_free_is_reported()
     {
         string path = Fresh("own-planted-");
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         Table table = db.OpenTable("Customers");
         int owned = new UsageMap(table.Channel, table.Definition).DataPages().First();
         (int row, int holderPage, byte[] holder, _) = TestDatabases.GlobalMap(table.Channel, db.Format.FreePagesMapPointerOffset);

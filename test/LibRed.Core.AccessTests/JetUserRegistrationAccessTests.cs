@@ -17,7 +17,7 @@ public class JetUserRegistrationAccessTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "libred-register-ace-");
         try
         {
-            using (JetDatabase database = JetDatabase.Open(path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Assert.Equal(1, database.Channel.UserNumber);
                 OleDbException refused = Assert.Throws<OleDbException>(() => OpenExclusive(path).Dispose());
@@ -38,7 +38,7 @@ public class JetUserRegistrationAccessTests
         string lockPath = JetLockFile.PathFor(path)!;
         try
         {
-            using (JetDatabase database = JetDatabase.Open(path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Assert.Equal(1, database.Channel.UserNumber);
                 using (OleDbConnection ace = AceTestDatabase.Open(path))
@@ -79,7 +79,7 @@ public class JetUserRegistrationAccessTests
             using (OleDbConnection ace = AceTestDatabase.Open(path))
             {
                 byte[] aceRecord = ReadLockFile(lockPath);
-                using (JetDatabase database = JetDatabase.Open(path, readOnly: false))
+                using (JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default))
                 {
                     Assert.Equal(2, database.Channel.UserNumber);
                     byte[] records = ReadLockFile(lockPath);
@@ -118,12 +118,12 @@ public class JetUserRegistrationAccessTests
             OleDbException aceRefusal = Assert.IsType<OleDbException>(aceRefused.InnerException);
             Assert.Equal("3734", aceRefusal.Errors[0].SQLState);   // OLE DB carries the Jet error number here
 
-            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(path, readOnly: false).Dispose());
+            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(path, JetOpenMode.Default).Dispose());
             Assert.Equal(aceRefusal.Errors[0].Message, refused.Message);
             Assert.Contains($"by user 'Admin' on machine '{Environment.MachineName}'", refused.Message, StringComparison.Ordinal);
 
             ace.Properties.Item("Jet OLEDB:Connection Control").Value = 2;
-            using (JetDatabase database = JetDatabase.Open(path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default))
                 Assert.Equal(2, database.Channel.UserNumber);
         }
         finally
@@ -144,7 +144,7 @@ public class JetUserRegistrationAccessTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "libred-register-ace-");
         try
         {
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             using OleDbConnection connected = AceTestDatabase.Open(path);
             database.BarsNewConnections = true;
 
@@ -180,7 +180,7 @@ public class JetUserRegistrationAccessTests
         try
         {
             OpenAdo(ace, path);
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             Assert.Equal(2, database.Channel.UserNumber);
             long libRedBar = JetLockLayout.UserGroupByte(JetLockLayout.ConnectionControlGroup, 2);
 
@@ -236,11 +236,11 @@ public class JetUserRegistrationAccessTests
             OleDbException aceRefusal = Assert.IsType<OleDbException>(aceRefused.InnerException);
             Assert.Equal("3734", aceRefusal.Errors[0].SQLState);   // OLE DB carries the Jet error number here
 
-            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(path, readOnly: false).Dispose());
+            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(path, JetOpenMode.Default).Dispose());
             Assert.Equal(aceRefusal.Errors[0].Message, refused.Message);
 
             second.Properties.Item("Jet OLEDB:Connection Control").Value = 2;
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             Assert.Equal(1, database.Channel.UserNumber);
 
             second.Properties.Item("Jet OLEDB:Connection Control").Value = 1;
@@ -276,7 +276,7 @@ public class JetUserRegistrationAccessTests
             using (OleDbConnection ace = AceTestDatabase.Open(path, readOnly: true))
             {
                 AssertHeld(lockPath, user: 1, groupOne: false);
-                using (JetDatabase database = JetDatabase.Open(path, readOnly: false))
+                using (JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default))
                 {
                     Assert.Equal(2, database.Channel.UserNumber);
                     AssertHeld(lockPath, user: 2, groupOne: false);
@@ -297,7 +297,7 @@ public class JetUserRegistrationAccessTests
         string lockPath = JetLockFile.PathFor(path)!;
         try
         {
-            using (JetDatabase database = JetDatabase.Open(path, readOnly: true))
+            using (JetDatabase database = JetDatabase.Open(path, JetOpenMode.Read))
             {
                 Assert.Equal(1, database.Channel.UserNumber);
                 AssertHeld(lockPath, user: 1, groupOne: false);
@@ -320,7 +320,7 @@ public class JetUserRegistrationAccessTests
             using (OleDbConnection ace = AceTestDatabase.Open(path))
             {
                 IOException refused = Assert.Throws<IOException>(
-                    () => JetDatabase.Open(path, readOnly: false, exclusive: true).Dispose());
+                    () => JetDatabase.Open(path, JetOpenMode.ShareExclusive).Dispose());
                 Assert.Equal(
                     $"You attempted to open a database that is already opened by user 'Admin' on machine '{Environment.MachineName}'. Try again when the database is available.",
                     refused.Message);
@@ -341,7 +341,7 @@ public class JetUserRegistrationAccessTests
             {
                 foreach (bool readOnly in (bool[])[false, true])
                 {
-                    IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(path, readOnly).Dispose());
+                    IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(path, readOnly ? JetOpenMode.Read : JetOpenMode.Default).Dispose());
                     Assert.Equal($"Could not use '{path}'; file already in use.", refused.Message);
                     Assert.False(File.Exists(JetLockFile.PathFor(path)));
                 }

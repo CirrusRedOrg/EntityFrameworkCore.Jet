@@ -40,7 +40,7 @@ public class PermissionRowsAccessTests(ITestOutputHelper output) : TempDatabaseT
                     command.CommandText = sql;
                     command.ExecuteNonQuery();
                 }
-            using (var db = JetDatabase.Open(libred, readOnly: false))
+            using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(db);
                 foreach (string sql in Statements) engine.ExecuteNonQuery(sql);
@@ -60,7 +60,7 @@ public class PermissionRowsAccessTests(ITestOutputHelper output) : TempDatabaseT
     /// mask and inheritability.</summary>
     private static string Grants(string path)
     {
-        using var db = JetDatabase.Open(path, readOnly: true);
+        using var db = JetDatabase.Open(path, JetOpenMode.Read);
         Table objects = db.OpenTable("MSysObjects");
         int idCol = objects.Definition.RequireColumn("Id").Index, nameCol = objects.Definition.RequireColumn("Name").Index;
         var names = objects.Rows()

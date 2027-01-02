@@ -93,7 +93,17 @@ public partial class ComplexColumnCreationAccessTests(ITestOutputHelper output)
         { "T" + new string('t', 40) + "Z", "Col" + new string('k', 30) + "Z" },
         { "Short", "C" + new string('c', 62) + "Z" },
         { "Spaced Table", "My Col #1" },
+        // A table name the collation gives no weight, so the value id and the owner link key equal. A column of the very
+        // same name is left out: ACE cannot query its [name].Value, in the file DAO makes either (measured).
+        { "ខ្មែរ", "X" },
+        { "ខ្មែរ", "Xខ្មែរ" },
     };
+
+    [Fact]
+    public void An_attachment_on_a_table_whose_name_has_no_weight() =>
+        Compare(false, 0, "ខ្មែរ", [("X", DaoAttachment)],
+            dao: db => CreateTable(db, "ខ្មែរ", ("X", DaoAttachment)),
+            libred: db => db.CreateTable("ខ្មែរ", [Kinds[DaoAttachment]("X")]));
 
     [Theory]
     [MemberData(nameof(Names))]
@@ -124,7 +134,7 @@ public partial class ComplexColumnCreationAccessTests(ITestOutputHelper output)
             });
 
             int registryPage, counterOffset, pageSize;
-            using (var db = JetDatabase.Open(path, readOnly: true))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Read))
             {
                 registryPage = db.Catalog.FindTable("MSysComplexColumns")!.DefinitionPage;
                 counterOffset = db.Format.TdefLastAutoNumberOffset;
@@ -152,7 +162,7 @@ public partial class ComplexColumnCreationAccessTests(ITestOutputHelper output)
                 Invoke(rs, "Close");
             });
 
-            using (var db = JetDatabase.Open(path, readOnly: true))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Read))
             {
                 ColumnDef x = db.Catalog.FindTable("P")!.FindColumn("X")!;
                 Assert.Equal(expectedId, x.ComplexId);
@@ -171,6 +181,11 @@ public partial class ComplexColumnCreationAccessTests(ITestOutputHelper output)
     {
         object? engine = AceTestDatabase.CreateDaoEngine();
         Assert.SkipWhen(engine is null, "DAO is not available in this process.");
+        // A table name of no weight, so the value id and the owner link key equal. Only the Microsoft 365 runtime has
+        // DATETIME2, which tells it from ACE 2010 and the 2016 redistributable.
+        if (owner == "ខ្មែរ")
+            Assert.SkipUnless(AceTestDatabase.SupportsColumnType(TestDatabases.NorthwindAccdb, "DATETIME2"),
+                "This ACE adds a GUID to an owner link whose name keys equal to the value id's; the Microsoft 365 runtime keeps both names.");
         string seed = TemporaryDatabase.CreatePath("complex-parity-seed-");
         string daoPath = "", libredPath = "";
         try
@@ -191,7 +206,7 @@ public partial class ComplexColumnCreationAccessTests(ITestOutputHelper output)
             libredPath = TemporaryDatabase.CopyPath(seed, "complex-parity-lib-");
 
             Dao(engine!, daoPath, dao);
-            using (var lib = JetDatabase.Open(libredPath, readOnly: false)) libred(lib);
+            using (var lib = JetDatabase.Open(libredPath, JetOpenMode.Default)) libred(lib);
 
             string[] names = [.. columns.Select(c => c.Name)];
             (byte[] daoBytes, HashSet<int> daoCatalog, string daoRows, int pageSize) = Snapshot(daoPath, owner, names);
@@ -223,7 +238,7 @@ public partial class ComplexColumnCreationAccessTests(ITestOutputHelper output)
     // LibRed adds a value to the column it created, and ACE reads it back through the column's sub-field.
     private void ReadBackThroughAce(string path, string owner, string name, int daoType)
     {
-        using (var db = JetDatabase.Open(path, readOnly: false))
+        using (var db = JetDatabase.Open(path, JetOpenMode.Default))
         {
             Storage.Table table = db.OpenTable(owner);
             if (!table.Rows().Any()) table.Insert(new object?[table.Definition.Columns.Count]);
@@ -260,7 +275,7 @@ public partial class ComplexColumnCreationAccessTests(ITestOutputHelper output)
         string path, string owner, string[] columns)
     {
         byte[] bytes = File.ReadAllBytes(path);
-        using var db = JetDatabase.Open(path, readOnly: true);
+        using var db = JetDatabase.Open(path, JetOpenMode.Read);
         JetFormatBase format = db.Format;
         int pageSize = format.PageSize;
         int msysObjects = db.Catalog.FindTable("MSysObjects")!.DefinitionPage;

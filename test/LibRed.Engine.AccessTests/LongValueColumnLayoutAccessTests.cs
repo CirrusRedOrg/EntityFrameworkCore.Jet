@@ -37,7 +37,7 @@ public class LongValueColumnLayoutAccessTests(ITestOutputHelper output) : TempDa
         {
             using (var connection = AceTestDatabase.Open(acePath))
                 Execute(connection, $"ALTER TABLE LayoutProbe ALTER COLUMN Payload {type}");
-            using (var db = JetDatabase.Open(libredPath, readOnly: false))
+            using (var db = JetDatabase.Open(libredPath, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery($"ALTER TABLE LayoutProbe ALTER COLUMN Payload {type}");
             Dump(acePath, $"ACE step {step}");
             Dump(libredPath, $"LibRed step {step}");
@@ -85,7 +85,7 @@ public class LongValueColumnLayoutAccessTests(ITestOutputHelper output) : TempDa
 
     private void Dump(string path, string stage)
     {
-        using var channel = PageChannel.Open(path, readOnly: true);
+        using var channel = PageChannel.Open(path, JetOpenMode.Read);
         var table = new JetCatalog(channel).FindTable("LayoutProbe")!;
         var header = new TableDefinition();
         header.Read(channel, table.DefinitionPage);

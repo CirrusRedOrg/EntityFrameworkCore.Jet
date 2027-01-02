@@ -38,7 +38,7 @@ public class DropColumnParityAccessTests(ITestOutputHelper output) : TempDatabas
             Exec(connection, $"ALTER TABLE T DROP COLUMN {column}");
 
         string libred = TemporaryDatabase.CopyPath(start, "dropcolpar-lib-");
-        using (var db = JetDatabase.Open(libred, readOnly: false))
+        using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
             Assert.True(db.DropColumn("T", column));
 
         string difference = DropTableParityAccessTests.Difference(ace, libred);

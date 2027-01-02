@@ -70,7 +70,7 @@ public class RelationshipByteParityAccessTests(ITestOutputHelper output) : TempD
 
     private static void LibRedRun(string path, string[] statements)
     {
-        using var database = JetDatabase.Open(path, readOnly: false);
+        using var database = JetDatabase.Open(path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         foreach (string s in statements) engine.ExecuteNonQuery(s);
     }
@@ -81,7 +81,7 @@ public class RelationshipByteParityAccessTests(ITestOutputHelper output) : TempD
         if (path is null) return null;
         try
         {
-            using var database = JetDatabase.Open(path, readOnly: true);
+            using var database = JetDatabase.Open(path, JetOpenMode.Read);
             TableDefinition rel = database.Catalog.FindTable("MSysRelationships")!;
             int Col(string name) => rel.Columns.Single(c => c.Name == name).Index;
             int szObject = Col("szObject"), szReferenced = Col("szReferencedObject");
@@ -110,14 +110,14 @@ public class RelationshipByteParityAccessTests(ITestOutputHelper output) : TempD
         {
             int definitionPage;
             string names;
-            using (var database = JetDatabase.Open(path, readOnly: true))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Read))
             {
                 TableDefinition def = database.Catalog.FindTable(table)!;
                 definitionPage = def.DefinitionPage;
                 names = string.Join(", ", def.Indexes.Select(i => i.Name));
             }
 
-            using var channel = PageChannel.Open(path, readOnly: true);
+            using var channel = PageChannel.Open(path, JetOpenMode.Read);
             return (TableDefinition.ReadChain(channel, definitionPage).Buffer.Span.ToArray(), names);
         }
         finally { TemporaryDatabase.Delete(path); }

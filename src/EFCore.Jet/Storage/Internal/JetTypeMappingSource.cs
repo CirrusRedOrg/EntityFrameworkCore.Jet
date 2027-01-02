@@ -342,7 +342,7 @@ namespace EntityFrameworkCore.Jet.Storage.Internal
 
                     var size = mappingInfo.Size ?? (mappingInfo.IsKeyOrIndex ? maxIndexedCharColumnSize : null);
                     bool extendtolongchar = false;
-                    if (size > maxCharColumnSize)
+                    if (size is < 0 or > maxCharColumnSize) // EF's -1 asks for no limit
                     {
                         size = isFixedLength ? maxCharColumnSize : null;
                         extendtolongchar = true;
@@ -379,7 +379,7 @@ namespace EntityFrameworkCore.Jet.Storage.Internal
                         const int maxBinaryColumnSize = 510;
 
                         var size = mappingInfo.Size ?? (mappingInfo.IsKeyOrIndex ? maxBinaryColumnSize : null);
-                        if (size > maxBinaryColumnSize)
+                        if (size is < 0 or > maxBinaryColumnSize)
                         {
                             size = isFixedLength ? maxBinaryColumnSize : null;
                         }

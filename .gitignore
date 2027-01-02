@@ -172,6 +172,8 @@ $RECYCLE.BIN/
 /.run-local
 .idea
 Development.props
+# Claude Code worktrees
+/.claude/worktrees/
 # Access lock files (transient)
 *.laccdb
 *.ldb

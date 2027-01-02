@@ -36,7 +36,7 @@ public class AllocationLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-alloclock-ace-");
         try
         {
-            using (JetDatabase database = JetDatabase.Open(path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(database);
                 engine.ExecuteNonQuery("CREATE TABLE T (Id AUTOINCREMENT PRIMARY KEY, Who TEXT(10), A MEMO)");
@@ -78,7 +78,7 @@ public class AllocationLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-alloclock-ace-");
         try
         {
-            using (JetDatabase database = JetDatabase.Open(path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(database);
                 engine.ExecuteNonQuery("CREATE TABLE T (Id AUTOINCREMENT PRIMARY KEY, Who TEXT(10), A MEMO)");
@@ -127,7 +127,7 @@ public class AllocationLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-alloclock-ace-");
         try
         {
-            using (JetDatabase database = JetDatabase.Open(path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(database);
                 CreateTwoTables(engine);
@@ -160,7 +160,7 @@ public class AllocationLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-alloclock-ace-");
         try
         {
-            using (JetDatabase database = JetDatabase.Open(path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(database);
                 CreateTwoTables(engine);
@@ -193,7 +193,7 @@ public class AllocationLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-alloclock-ace-");
         try
         {
-            using (JetDatabase database = JetDatabase.Open(path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(database);
                 CreateTwoTables(engine);
@@ -266,7 +266,7 @@ public class AllocationLockAccessTests
             ado.Close();
             AceTestDatabase.ReleaseAbandonedComObjects();
 
-            using (JetDatabase database = JetDatabase.Open(path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(database);
                 using OleDbConnection ace = AceTestDatabase.Open(path);
@@ -406,7 +406,7 @@ public class AllocationLockAccessTests
         {
             var log = new ConcurrentQueue<string>();
             string Log() => string.Join(Environment.NewLine, log);
-            using (JetDatabase database = JetDatabase.Open(path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(database);
                 engine.ExecuteNonQuery("CREATE TABLE T (Id AUTOINCREMENT PRIMARY KEY, Who TEXT(10), A MEMO)");
@@ -477,7 +477,7 @@ public class AllocationLockAccessTests
         {
             var log = new ConcurrentQueue<string>();
             string Log() => string.Join(Environment.NewLine, log);
-            using (JetDatabase database = JetDatabase.Open(path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(database);
                 engine.ExecuteNonQuery("CREATE TABLE T (Id AUTOINCREMENT PRIMARY KEY, Who TEXT(10), A MEMO)");
@@ -628,7 +628,7 @@ public class AllocationLockAccessTests
                 Assert.Equal(u, Convert.ToInt32(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture));
             }
         }
-        using JetDatabase reopened = JetDatabase.Open(path, readOnly: false);
+        using JetDatabase reopened = JetDatabase.Open(path, JetOpenMode.Default);
         Assert.Equal(rows, Ids(new QueryEngine(reopened)).Length);
         if (uRows is { } us) Assert.Equal(us, Whos(new QueryEngine(reopened), "U").Length);
         TestDatabases.AssertPageOwnership(reopened);

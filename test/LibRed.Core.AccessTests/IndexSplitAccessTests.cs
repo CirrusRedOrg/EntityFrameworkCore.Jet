@@ -26,7 +26,7 @@ public class IndexSplitAccessTests(ITestOutputHelper output)
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "libred-splitaccess-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Big",
                     [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
@@ -103,7 +103,7 @@ public class IndexSplitAccessTests(ITestOutputHelper output)
             // 0x09 (page-09), so the natural guess is that an index page is too; it is not, in either engine.
             int Number(string line) => int.Parse(line.Split(' ')[1]);
             int gone = before.Select(Number).Except(after.Select(Number)).Single();
-            using (var channel = LibRed.IO.PageChannel.Open(path, readOnly: true))
+            using (var channel = LibRed.IO.PageChannel.Open(path, JetOpenMode.Read))
                 Assert.Equal((byte)0x04, channel.ReadPage(gone).ReadByte(0));
 
             // No leaf reachable from the root holds nothing, and the chain that remains is consistent: the
@@ -112,6 +112,83 @@ public class IndexSplitAccessTests(ITestOutputHelper output)
             AssertChainIsIntact(path, "Shape");
         }
         finally { TemporaryDatabase.Delete(path); }
+    }
+
+    // A node that loses its last separator, and then its last child. Wide keys make the nodes fill: 400 keys of 205
+    // characters give a three-level tree whose root holds one separator, over a level-1 node at prefix 3 and one
+    // at prefix 0 (the same pages in both engines). Taking the low 255 keys out empties every leaf the prefix-3
+    // node holds a separator for, leaving it with no entry but its child-tail — and ACE keeps its prefix there,
+    // reachable from the root. The next 17 empty that tail leaf, its only child, and the node goes with it: written
+    // with child-tail 0, unlinked from the root and from its right neighbour, and released. Every index page the
+    // table owns, released ones included, is then byte-identical in the two files. LibRed used to refuse the
+    // emptied node as corrupt the next time a descent read it, and to keep the tail leaf where ACE removes it.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_node_that_loses_every_separator_matches_ace(bool move)
+    {
+        const int rows = 400, emptied = 273;
+        static string Key(int i) => i.ToString("D5") + new string('x', 200);
+
+        using var ace = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "btree-empty-node-ace-");
+        using (OleDbConnection connection = OpenOleDb(ace.Path))
+        {
+            Exec(connection, "CREATE TABLE Stem (Id LONG, K TEXT(210))");
+            Exec(connection, "CREATE INDEX IX ON Stem (K)");
+        }
+        using var libred = TemporaryDatabase.CopyOf(ace.Path, "btree-empty-node-lr-");
+
+        using (OleDbConnection connection = OpenOleDb(ace.Path))
+            for (int i = 0; i < rows; i++) Exec(connection, $"INSERT INTO Stem (Id, K) VALUES ({i}, '{Key(i)}')");
+        using (var database = JetDatabase.Open(libred.Path, JetOpenMode.Default))
+        {
+            Table table = database.OpenTable("Stem");
+            for (int i = 0; i < rows; i++) table.Insert([i, Key(i)]);
+        }
+        AssertIndexPagesMatch(ace.Path, libred.Path, "Stem");
+
+        using (OleDbConnection connection = OpenOleDb(ace.Path))
+            for (int i = 0; i < emptied; i++)
+                Exec(connection, move ? $"UPDATE Stem SET K = '{Key(rows + i)}' WHERE Id = {i}" : $"DELETE FROM Stem WHERE Id = {i}");
+        using (var database = JetDatabase.Open(libred.Path, JetOpenMode.Default))
+        {
+            Table table = database.OpenTable("Stem");
+            foreach ((RowId id, object?[] values) in table.Rows().WithIds().ToList().OrderBy(r => (int)r.Values[0]!))
+            {
+                int key = (int)values[0]!;
+                if (key >= emptied) continue;
+                if (!move) { table.Delete(id); continue; }
+                values[1] = Key(rows + key);
+                table.Update(id, values, new HashSet<int> { 1 });
+            }
+            TestDatabases.AssertPageOwnership(database);
+        }
+        AssertIndexPagesMatch(ace.Path, libred.Path, "Stem");
+        AssertChainIsIntact(libred.Path, "Stem", "IX");
+    }
+
+    /// <summary>Every index page the table owns — reachable or released — is the same bytes in both files.</summary>
+    private static void AssertIndexPagesMatch(string acePath, string libredPath, string table)
+    {
+        Dictionary<int, byte[]> expected = IndexPages(acePath, table), actual = IndexPages(libredPath, table);
+        Assert.Equal(expected.Keys.Order(), actual.Keys.Order());
+        foreach ((int page, byte[] bytes) in expected)
+            Assert.True(bytes.AsSpan().SequenceEqual(actual[page]), $"index page {page} differs from ACE's");
+    }
+
+    private static Dictionary<int, byte[]> IndexPages(string path, string table)
+    {
+        using var channel = LibRed.IO.PageChannel.Open(path, JetOpenMode.Read);
+        int owner = new LibRed.Catalog.JetCatalog(channel).FindTable(table)!.DefinitionPage;
+        var pages = new Dictionary<int, byte[]>();
+        for (int page = 1; page < channel.PageCount; page++)
+        {
+            LibRed.IO.PageBuffer buffer = channel.ReadPage(page);
+            if (PageHeader.ReadType(buffer.Span) is PageType.LeafIndexPage or PageType.IntermediateIndexPage
+                && LibRed.Storage.IndexTree.ReadOwner(buffer.Span, channel.Format) == owner)
+                pages[page] = buffer.Span.ToArray();
+        }
+        return pages;
     }
 
     private static void AceBuild(string path)
@@ -130,7 +207,7 @@ public class IndexSplitAccessTests(ITestOutputHelper output)
 
     private static void LibRedBuild(string path)
     {
-        using var database = JetDatabase.Open(path, readOnly: false);
+        using var database = JetDatabase.Open(path, JetOpenMode.Default);
         database.CreateTable("Shape",
             [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
              new ColumnSpec("T", JetDataType.Text, 120, IsFixedLength: false)],
@@ -141,7 +218,7 @@ public class IndexSplitAccessTests(ITestOutputHelper output)
 
     private static void LibRedEmptyLowLeaf(string path)
     {
-        using var database = JetDatabase.Open(path, readOnly: false);
+        using var database = JetDatabase.Open(path, JetOpenMode.Default);
         var table = database.OpenTable("Shape");
         foreach ((RowId id, object?[] values) in table.Rows().WithIds().ToList())
         {
@@ -153,11 +230,11 @@ public class IndexSplitAccessTests(ITestOutputHelper output)
     /// <summary>Walks the leaf chain from the leftmost leaf and checks it covers exactly the leaves the tree
     /// reaches from its root — no page linked in that the root cannot see, and none reachable that the chain
     /// misses.</summary>
-    private static void AssertChainIsIntact(string path, string table)
+    private static void AssertChainIsIntact(string path, string table, string? index = null)
     {
-        using var channel = LibRed.IO.PageChannel.Open(path, readOnly: true);
+        using var channel = LibRed.IO.PageChannel.Open(path, JetOpenMode.Read);
         TableDefinition definition = new LibRed.Catalog.JetCatalog(channel).FindTable(table)!;
-        IndexDef def = definition.Indexes.First(i => i.IsPrimaryKey);
+        IndexDef def = definition.Indexes.First(i => index is null ? i.IsPrimaryKey : i.Name == index);
 
         var fromRoot = new HashSet<int>();
         var pending = new Stack<int>();
@@ -192,7 +269,7 @@ public class IndexSplitAccessTests(ITestOutputHelper output)
     /// pointers, walked from the root so node pages are reported as well as leaves.</summary>
     private static List<string> Describe(string path, string table)
     {
-        using var channel = LibRed.IO.PageChannel.Open(path, readOnly: true);
+        using var channel = LibRed.IO.PageChannel.Open(path, JetOpenMode.Read);
         TableDefinition definition = new LibRed.Catalog.JetCatalog(channel).FindTable(table)!;
         IndexDef def = definition.Indexes.First(i => i.IsPrimaryKey);
 
@@ -235,7 +312,7 @@ public class IndexSplitAccessTests(ITestOutputHelper output)
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "libred-splitstale-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Big",
                     [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
@@ -244,8 +321,8 @@ public class IndexSplitAccessTests(ITestOutputHelper output)
                 db.OpenTable("Big").Insert([1, "r1"]);
             }
 
-            using (var splitter = JetDatabase.Open(path, readOnly: false))
-            using (var stale = JetDatabase.Open(path, readOnly: false))
+            using (var splitter = JetDatabase.Open(path, JetOpenMode.Default))
+            using (var stale = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 stale.OpenTable("Big");                          // its catalog loads while the root is one leaf
                 var t = splitter.OpenTable("Big");

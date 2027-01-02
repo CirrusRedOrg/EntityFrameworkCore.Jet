@@ -36,6 +36,13 @@ public class RowByteParityAccessTests(ITestOutputHelper output) : TempDatabaseTe
             "INSERT INTO W (A, M) VALUES (1, 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx')" },
         { "CREATE TABLE W (A LONG, M LONGTEXT)",
             "INSERT INTO W (A, M) VALUES (1, '中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中')" },
+        // Half a surrogate pair, in each kind of text and as binary, and a default cut inside a pair.
+        { "CREATE TABLE W (A LONG, T TEXT(20))", "INSERT INTO W (A, T) VALUES (1, 'a' & ChrW(-10179) & 'b')" },
+        { "CREATE TABLE W (A LONG, T TEXT(20) WITH COMPRESSION)", "INSERT INTO W (A, T) VALUES (1, 'aaaa' & ChrW(-10179) & 'b')" },
+        { "CREATE TABLE W (A LONG, T CHAR(5))", "INSERT INTO W (A, T) VALUES (1, 'a' & ChrW(-8704))" },
+        { "CREATE TABLE W (A LONG, M LONGTEXT)", "INSERT INTO W (A, M) VALUES (1, 'aaaaaa' & ChrW(-8704))" },
+        { "CREATE TABLE W (A LONG, B VARBINARY(20), O LONGBINARY)", "INSERT INTO W (A, B, O) VALUES (1, 'a' & ChrW(-10179), ChrW(-8704))" },
+        { "CREATE TABLE W (A LONG, T TEXT(3) DEFAULT 'ab😀')", "INSERT INTO W (A) VALUES (1)" },
         // A BigBinary value stays inline at any size, where VARBINARY stops at 510.
         { "CREATE TABLE W (A LONG, B BIGBINARY)", "INSERT INTO W (A, B) VALUES (1, 0x0102030405)" },
         { "CREATE TABLE W (A LONG, B BIGBINARY)", $"INSERT INTO W (A, B) VALUES (1, 0x{string.Concat(Enumerable.Repeat("0A1B2C", 1000))})" },
@@ -129,6 +136,42 @@ public class RowByteParityAccessTests(ITestOutputHelper output) : TempDatabaseTe
         Assert.Equal(Convert.ToHexString(ace!), Convert.ToHexString(libred));
     }
 
+    // A Date/Time is the whole OLE Automation double, finer than the millisecond a DateTime keeps. ACE writes
+    // the setup, since only it can store such a serial; then the statement runs through each engine, and the
+    // date's bytes are ACE's, the index over it included (an ACE seek finds the row LibRed rewrote).
+    public static TheoryData<string, string> FineDateStatements => new()
+    {
+        { "CDate(45000.1234567891234)", "UPDATE W SET N = 2" },
+        { "CDate(-1.00000123456789)", "UPDATE W SET N = 2" },
+        { "CDate(45000.1234567891234)", "UPDATE W SET D = D, N = 2" },
+        { "CDate(45000.1234567891234)", "INSERT INTO W (A, D, N) SELECT A + 1, D, 2 FROM W" },
+    };
+
+    [Theory]
+    [MemberData(nameof(FineDateStatements))]
+    public void A_date_finer_than_a_millisecond_keeps_its_bytes_as_ace_does(string date, string statement)
+    {
+        string[] setup =
+        [
+            "CREATE TABLE W (A LONG, D DATETIME, N LONG)",
+            "CREATE INDEX IX_DN ON W (D, N)",
+            $"INSERT INTO W (A, D, N) VALUES (1, {date}, 1)",
+        ];
+        int row = statement.StartsWith("INSERT", StringComparison.Ordinal) ? 1 : 0;
+        byte[] ace = Row([statement], (path, s) => { AceRun(path, setup); AceRun(path, s); }, row)!;
+        byte[] libred = Row([statement], (path, s) =>
+        {
+            AceRun(path, setup);
+            LibRedRun(path, s);
+            using OleDbConnection connection = AceTestDatabase.Open(path);
+            using OleDbCommand seek = connection.CreateCommand();
+            seek.CommandText = $"SELECT COUNT(*) FROM W WHERE D = {date} AND N = 2";
+            Assert.Equal(1, Convert.ToInt32(seek.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture));
+        }, row)!;
+        output.WriteLine($"{statement}: ace={Convert.ToHexString(ace)} libred={Convert.ToHexString(libred)}");
+        Assert.Equal(Convert.ToHexString(ace), Convert.ToHexString(libred));
+    }
+
     private static void AceRun(string path, string[] statements)
     {
         using OleDbConnection connection = AceTestDatabase.Open(path);
@@ -142,7 +185,7 @@ public class RowByteParityAccessTests(ITestOutputHelper output) : TempDatabaseTe
 
     private static void LibRedRun(string path, string[] statements)
     {
-        using var database = JetDatabase.Open(path, readOnly: false);
+        using var database = JetDatabase.Open(path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         foreach (string s in statements) engine.ExecuteNonQuery(s);
     }
@@ -159,10 +202,10 @@ public class RowByteParityAccessTests(ITestOutputHelper output) : TempDatabaseTe
             catch (OleDbException) { return null; }
 
             int definitionPage;
-            using (var database = JetDatabase.Open(path, readOnly: true))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Read))
                 definitionPage = database.Catalog.FindTable("W")!.DefinitionPage;
 
-            using var channel = PageChannel.Open(path, readOnly: true);
+            using var channel = PageChannel.Open(path, JetOpenMode.Read);
             JetFormatBase format = channel.Format;
             for (int page = 1; page < channel.PageCount; page++)
             {

@@ -96,7 +96,7 @@ public class PageGroupProbeTest(ITestOutputHelper output)
                 }
             }
             (int Row, int Page) global, indexMap, dataMap;
-            using (var database = JetDatabase.Open(origin, readOnly: false))
+            using (var database = JetDatabase.Open(origin, JetOpenMode.Default))
             {
                 Table table = database.OpenTable("Indexed");
                 indexMap = table.Definition.Indexes.Single().UsageMap;
@@ -127,7 +127,7 @@ public class PageGroupProbeTest(ITestOutputHelper output)
             {
                 string path = sample < 0 ? origin : prefix + sample.ToString(CultureInfo.InvariantCulture) + ".accdb";
                 if (!File.Exists(path)) continue;
-                using var snapshot = JetDatabase.Open(path, readOnly: true);
+                using var snapshot = JetDatabase.Open(path, JetOpenMode.Read);
                 Table observed = snapshot.OpenTable("Indexed");
                 UsageMap maps = observed.UsageMap;
                 HashSet<int> free = GlobalFree(observed, 640);
@@ -194,7 +194,7 @@ public class PageGroupProbeTest(ITestOutputHelper output)
                 command.CommandText = bulk;
                 command.ExecuteNonQuery();
             }
-            using (var database = JetDatabase.Open(libred, readOnly: false))
+            using (var database = JetDatabase.Open(libred, JetOpenMode.Default))
                 new QueryEngine(database).ExecuteNonQuery(bulk);
 
             var report = new StringBuilder();
@@ -374,7 +374,7 @@ public class PageGroupProbeTest(ITestOutputHelper output)
                     int pages = (int)(new FileInfo(open).Length / pageSize);
                     HashSet<int> free;
                     string owners;
-                    using (var database = JetDatabase.Open(open, readOnly: true))
+                    using (var database = JetDatabase.Open(open, JetOpenMode.Read))
                     {
                         free = GlobalFree(database.OpenTable("MSysObjects"), 512);
                         owners = $"Side tdef {database.OpenTable("Side").Definition.DefinitionPage}, " +
@@ -416,7 +416,7 @@ public class PageGroupProbeTest(ITestOutputHelper output)
         string open = TemporaryDatabase.CreatePath("allocation-growth-open-");
         try
         {
-            using (var channel = PageChannel.Open(path, readOnly: false))
+            using (var channel = PageChannel.Open(path, JetOpenMode.Default))
             {
                 while (channel.PageCount < frontier) channel.Allocator.Allocate();
                 Assert.Equal(frontier, channel.PageCount);
@@ -434,7 +434,7 @@ public class PageGroupProbeTest(ITestOutputHelper output)
             var report = new StringBuilder();
             foreach ((string label, string file) in new[] { ("open", open), ("closed", path) })
             {
-                using var database = JetDatabase.Open(file, readOnly: true);
+                using var database = JetDatabase.Open(file, JetOpenMode.Read);
                 Table table = database.OpenTable("Categories");
                 HashSet<int> free = GlobalFree(table, int.MaxValue, report);
                 int root = table.Definition.Indexes.Single(i => i.Name == "AllocationGrowthProbe").RootPage;
@@ -671,7 +671,7 @@ public class PageGroupProbeTest(ITestOutputHelper output)
                         command.ExecuteNonQuery();
                     }
                     treeRows++;
-                    using var database = JetDatabase.Open(origin, readOnly: true);
+                    using var database = JetDatabase.Open(origin, JetOpenMode.Read);
                     Table indexed = database.OpenTable("Indexed");
                     var index = indexed.Definition.Indexes.Single();
                     int pages = indexed.UsageMap.PagesInMap(index.UsageMap.Row, index.UsageMap.Page).Count();
@@ -697,7 +697,7 @@ public class PageGroupProbeTest(ITestOutputHelper output)
                 }
             }
             int lastDataPage;
-            using (var database = JetDatabase.Open(origin, readOnly: true))
+            using (var database = JetDatabase.Open(origin, JetOpenMode.Read))
             {
                 lastDataPage = database.OpenTable("Bulk").UsageMap.DataPages().Max();
                 if (operation.StartsWith("lv", StringComparison.Ordinal))
@@ -749,7 +749,7 @@ public class PageGroupProbeTest(ITestOutputHelper output)
                 _ => throw new ArgumentException("Unknown layout", nameof(layout)),
             };
             // Materialize the controlled tail, then offer selected pages plus the ordinary growth region.
-            using (var database = JetDatabase.Open(origin, readOnly: false))
+            using (var database = JetDatabase.Open(origin, JetOpenMode.Default))
             {
                 Table table = database.OpenTable("Bulk");
                 Assert.True(table.Channel.PageCount <= (layout == "ref-native-order" ? 32800 : layout.StartsWith("order-", StringComparison.Ordinal) ? 224 : preloaded > 1 || treeRows > 0 || longPreloaded > 0 ? 128 : 64));
@@ -843,7 +843,7 @@ public class PageGroupProbeTest(ITestOutputHelper output)
                     }
                 }
             }
-            using (var database = JetDatabase.Open(origin, readOnly: true))
+            using (var database = JetDatabase.Open(origin, JetOpenMode.Read))
                 offered = GlobalFree(database.OpenTable("Bulk"), int.MaxValue);
             report.AppendLine($"layout={layout}; operation={operation}; before free [{Ranges(offered)}]");
             report.AppendLine($"last data page={lastDataPage}; current group={currentGroup}-{currentGroup + 7}");
@@ -1021,9 +1021,9 @@ public class PageGroupProbeTest(ITestOutputHelper output)
                     }
                     HashSet<int> openFree;
                     HashSet<int> closedFree;
-                    using (var database = JetDatabase.Open(open, readOnly: true))
+                    using (var database = JetDatabase.Open(open, JetOpenMode.Read))
                         openFree = GlobalFree(database.OpenTable("Bulk"), int.MaxValue);
-                    using (var database = JetDatabase.Open(ace, readOnly: true))
+                    using (var database = JetDatabase.Open(ace, JetOpenMode.Read))
                     {
                         Table table = database.OpenTable("Bulk");
                         closedFree = GlobalFree(table, int.MaxValue, referenceMap ? report : null);
@@ -1057,7 +1057,7 @@ public class PageGroupProbeTest(ITestOutputHelper output)
                         string libred = TemporaryDatabase.CopyPath(origin, "allocator-lib-");
                         try
                         {
-                            using (var database = JetDatabase.Open(libred, readOnly: false))
+                            using (var database = JetDatabase.Open(libred, JetOpenMode.Default))
                             {
                                 var queries = new QueryEngine(database);
                                 if (operation == "heap-then-long") queries.ExecuteNonQuery(thenLong);
@@ -1067,7 +1067,7 @@ public class PageGroupProbeTest(ITestOutputHelper output)
                                     if (operation == "heap-side-heap" && id == 1) queries.ExecuteNonQuery($"INSERT INTO Side VALUES (1, {values})");
                                 }
                             }
-                            using var reopened = JetDatabase.Open(libred, readOnly: true);
+                            using var reopened = JetDatabase.Open(libred, JetOpenMode.Read);
                             Table table = reopened.OpenTable("Bulk");
                             report.Append("LibRed:");
                             GlobalFree(table, int.MaxValue, report);
@@ -1177,7 +1177,7 @@ public class PageGroupProbeTest(ITestOutputHelper output)
                     byte[] file = File.ReadAllBytes(open);
                     int pages = file.Length / pageSize;
                     HashSet<int> free;
-                    using (var database = JetDatabase.Open(open, readOnly: true))
+                    using (var database = JetDatabase.Open(open, JetOpenMode.Read))
                         free = GlobalFree(database.OpenTable("Bulk"), 512);
                     int first = used.Keys.Min();
                     string reserved = Ranges(Enumerable.Range(first, 512 - first)
@@ -1318,7 +1318,7 @@ public class PageGroupProbeTest(ITestOutputHelper output)
                     byte[] file = File.ReadAllBytes(open);
                     int pages = file.Length / pageSize;
                     HashSet<int> free;
-                    using (var database = JetDatabase.Open(open, readOnly: true))
+                    using (var database = JetDatabase.Open(open, JetOpenMode.Read))
                         free = GlobalFree(database.OpenTable("MSysObjects"), 512);
                     string reserved = Ranges(Enumerable.Range(1, 511)
                         .Where(p => !free.Contains(p) && (p >= pages || !kinds.ContainsKey(p))));
@@ -1372,7 +1372,7 @@ public class PageGroupProbeTest(ITestOutputHelper output)
     private static string Maps(string path)
     {
         byte[] file = File.ReadAllBytes(path);
-        using var database = JetDatabase.Open(path, readOnly: true);
+        using var database = JetDatabase.Open(path, JetOpenMode.Read);
         JetFormatBase format = database.Format;
         int pages = file.Length / format.PageSize;
         Table any = database.OpenTable("Bulk");
@@ -1480,7 +1480,7 @@ public class PageGroupProbeTest(ITestOutputHelper output)
     internal static string Runs(string path)
     {
         byte[] file = File.ReadAllBytes(path);
-        using var database = JetDatabase.Open(path, readOnly: true);
+        using var database = JetDatabase.Open(path, JetOpenMode.Read);
         Table bulk = database.OpenTable("Bulk");
         int tdef = bulk.Definition.DefinitionPage;
         JetFormatBase format = database.Format;
@@ -1524,7 +1524,7 @@ public class PageGroupProbeTest(ITestOutputHelper output)
     private static Dictionary<int, string> Used(string path)
     {
         byte[] file = File.ReadAllBytes(path);
-        using var database = JetDatabase.Open(path, readOnly: true);
+        using var database = JetDatabase.Open(path, JetOpenMode.Read);
         int tdef = database.OpenTable("Bulk").Definition.DefinitionPage;
         JetFormatBase format = database.Format;
         int pageSize = format.PageSize;
@@ -1559,7 +1559,7 @@ public class PageGroupProbeTest(ITestOutputHelper output)
     private static void Describe(StringBuilder report, string name, string path)
     {
         byte[] file = File.ReadAllBytes(path);
-        using var database = JetDatabase.Open(path, readOnly: true);
+        using var database = JetDatabase.Open(path, JetOpenMode.Read);
         Table bulk = database.OpenTable("Bulk");
         int bulkTdef = bulk.Definition.DefinitionPage;
         var owned = new HashSet<int>(bulk.UsageMap.DataPages());

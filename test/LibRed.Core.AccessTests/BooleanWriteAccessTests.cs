@@ -24,7 +24,7 @@ public class BooleanWriteAccessTests
             using (var c = conn.CreateCommand())
             { c.CommandText = "CREATE TABLE Bits (Id LONG, Flag BIT NOT NULL)"; c.ExecuteNonQuery(); }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var t = db.OpenTable("Bits");
                 t.Insert([1, 1]);      // integer 1 → true
@@ -69,7 +69,7 @@ public class BooleanWriteAccessTests
                 using (var c = conn.CreateCommand()) { c.CommandText = "CREATE INDEX IX_Flag ON Bits (Flag)"; c.ExecuteNonQuery(); }
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var t = db.OpenTable("Bits");
                 t.Insert([1, 1]);

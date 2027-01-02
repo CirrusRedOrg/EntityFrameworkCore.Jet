@@ -25,7 +25,7 @@ public class CatalogDdlCacheTests
         try
         {
             JetDatabase.Create(path);
-            using var writer = JetDatabase.Open(path, readOnly: false);
+            using var writer = JetDatabase.Open(path, JetOpenMode.Default);
             writer.CreateTable("P", [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true)], primaryKey: ["Id"]);
             writer.CreateTable("C", [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true)]);
             using var reader = JetDatabase.Open(path);
@@ -58,7 +58,7 @@ public class CatalogDdlCacheTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "ddl-cache-data-");
         try
         {
-            using var writer = JetDatabase.Open(path, readOnly: false);
+            using var writer = JetDatabase.Open(path, JetOpenMode.Default);
             var columns = new List<ColumnSpec>
             {
                 new("Id", JetDataType.Int32, 4, IsFixedLength: true, IsAutoNumber: true),
@@ -145,7 +145,7 @@ public class CatalogDdlCacheTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "ddl-cache-rel-");
         try
         {
-            using var writer = JetDatabase.Open(path, readOnly: false);
+            using var writer = JetDatabase.Open(path, JetOpenMode.Default);
             writer.CreateTable("P", [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true)], primaryKey: ["Id"]);
             writer.CreateTable("C", [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true)], primaryKey: ["Id"]);
             using var reader = JetDatabase.Open(path);
@@ -231,7 +231,7 @@ public class CatalogDdlCacheTests
             using var reader = JetDatabase.Open(path);
             TableDefinition before = Polled(reader).Catalog.RequireTable("Orders");
             Assert.True(before.RequireColumn("OrderID").IsUpdatable);
-            using var channel = PageChannel.Open(path, readOnly: false);
+            using var channel = PageChannel.Open(path, JetOpenMode.Default);
             byte[] page = channel.ReadPage(before.DefinitionPage).Span.ToArray();
             int descriptors = TableDefinition.Regions.Of(page, channel.Format).ColumnDescriptors;
             page[descriptors + channel.Format.ColumnFlagsOffset] &= unchecked((byte)~(byte)ColumnFlags.Updatable);
@@ -250,13 +250,13 @@ public class CatalogDdlCacheTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "ddl-cache-chain-");
         try
         {
-            using var writer = JetDatabase.Open(path, readOnly: false);
+            using var writer = JetDatabase.Open(path, JetOpenMode.Default);
             writer.CreateTable("Wide", Enumerable.Range(0, 200)
                 .Select(i => new ColumnSpec($"C{i}", JetDataType.Text, 2, IsFixedLength: false)).ToArray());
             using var reader = JetDatabase.Open(path);
             TableDefinition before = Polled(reader).Catalog.RequireTable("Wide");
             Assert.True(before.RequireColumn("C199").IsUpdatable);
-            using var channel = PageChannel.Open(path, readOnly: false);
+            using var channel = PageChannel.Open(path, JetOpenMode.Default);
             var chain = TableDefinition.ReadChain(channel, before.DefinitionPage);
             int position = TableDefinition.Regions.Of(chain.Buffer.Span, channel.Format).ColumnDescriptors
                 + 199 * channel.Format.ColumnDescriptorSize + channel.Format.ColumnFlagsOffset;
@@ -283,7 +283,7 @@ public class CatalogDdlCacheTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "ddl-cache-move-");
         try
         {
-            using var writer = JetDatabase.Open(path, readOnly: false);
+            using var writer = JetDatabase.Open(path, JetOpenMode.Default);
             using var reader = JetDatabase.Open(path);
             TableDefinition before = Polled(reader).Catalog.RequireTable("Orders");
             var objects = writer.OpenTable("MSysObjects");
@@ -327,7 +327,7 @@ public class CatalogDdlCacheTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "ddl-cache-full-");
         try
         {
-            using var writer = JetDatabase.Open(path, readOnly: false);
+            using var writer = JetDatabase.Open(path, JetOpenMode.Default);
             for (int i = 0; i < 63; i++)
                 writer.CreateTable($"Cache{i}", [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true)]);
             using var reader = JetDatabase.Open(path);

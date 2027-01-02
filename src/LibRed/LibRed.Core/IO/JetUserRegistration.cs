@@ -37,6 +37,12 @@ internal sealed class JetUserRegistration : IDisposable
     /// §1).</summary>
     public const string CouldNotLockFileMessage = "Could not lock file.";
 
+    /// <summary>ACE's error 3051, for a writable shared open made as asked (<see cref="JetOpenMode.ReadWrite"/>) whose
+    /// lock file Windows denies it: it names the lock file (measured).</summary>
+    public static string CannotOpenOrWriteMessage(string file) =>
+        $"The Microsoft Access database engine cannot open or write to the file '{file}'. It is already opened "
+        + "exclusively by another user, or you need permission to view and write its data.";
+
     /// <summary>ACE's error 3043, for an open whose computer name does not fit the 32 bytes ACE asks Windows for it
     /// in (measured, locking.md §2.3).</summary>
     public const string NetworkAccessInterruptedMessage =

@@ -25,7 +25,7 @@ public class AllocationLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         (int tdef, int data) = CreateTwoRows(engine, database);
 
@@ -53,7 +53,7 @@ public class AllocationLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         (int tdef, _) = CreateTwoRows(engine, database);
 
@@ -71,7 +71,7 @@ public class AllocationLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         (int tdef, _) = CreateTwoRows(engine, database);
 
@@ -102,7 +102,7 @@ public class AllocationLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         (int tdef, _) = CreateTwoRows(engine, database);
         int data = database.Catalog.FindTable("T")!.Indexes.Single(i => i.IsPrimaryKey).RootPage;
@@ -133,7 +133,7 @@ public class AllocationLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         (int tdef, _) = CreateTwoRows(engine, database);
         engine.ExecuteNonQuery("CREATE INDEX ixA ON T (A)");
@@ -185,7 +185,7 @@ public class AllocationLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         engine.ExecuteNonQuery("CREATE TABLE P (Id LONG, A TEXT(20))");
         engine.ExecuteNonQuery("INSERT INTO P (Id, A) VALUES (1, 'one')");
@@ -220,7 +220,7 @@ public class AllocationLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         engine.ExecuteNonQuery("CREATE TABLE R (Id COUNTER DEFAULT GenUniqueID(), V LONG)");
         int tdef = database.Catalog.FindTable("R")!.DefinitionPage;
@@ -265,7 +265,7 @@ public class AllocationLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         (int tdef, int data) = CreateTwoRows(engine, database);
         JetFormatBase format = FormatOf(copy.Path);
@@ -302,7 +302,7 @@ public class AllocationLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         (int tdef, _) = CreateTwoRows(engine, database);
         JetFormatBase format = FormatOf(copy.Path);
@@ -334,7 +334,7 @@ public class AllocationLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         (int tdef, _) = CreateTwoRows(engine, database);
         using JetLockFile other = OtherUserOf(copy.Path);
@@ -365,7 +365,7 @@ public class AllocationLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         (int tdef, _) = CreateTwoRows(engine, database);
         using JetLockFile other = OtherUserOf(copy.Path);
@@ -396,7 +396,7 @@ public class AllocationLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         (int tdef, _) = CreateTwoRows(engine, database);
         JetFormatBase format = FormatOf(copy.Path);
@@ -421,7 +421,7 @@ public class AllocationLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         (int tdef, _) = CreateTwoRows(engine, database);
         JetFormatBase format = FormatOf(copy.Path);
@@ -451,7 +451,7 @@ public class AllocationLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         (int tdef, _) = CreateTwoRows(engine, database);
         using JetLockFile other = OtherUserOf(copy.Path);
@@ -484,7 +484,7 @@ public class AllocationLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         (int tdef, int data) = CreateTwoRows(engine, database);
         JetFormatBase format = FormatOf(copy.Path);
@@ -512,7 +512,7 @@ public class AllocationLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         CreateTwoRows(engine, database);
         using JetLockFile other = OtherUserOf(copy.Path);
@@ -534,7 +534,7 @@ public class AllocationLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         engine.ExecuteNonQuery("CREATE TABLE T (Id AUTOINCREMENT PRIMARY KEY, A MEMO)");
         JetFormatBase format = FormatOf(copy.Path);
@@ -582,7 +582,7 @@ public class AllocationLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         (int tdef, int data) = CreateTwoRowsWithMemo(engine, database);
         JetFormatBase format = FormatOf(copy.Path);
@@ -621,7 +621,7 @@ public class AllocationLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         CreateTwoRowsWithMemo(engine, database);
         JetFormatBase format = FormatOf(copy.Path);
@@ -674,10 +674,10 @@ public class AllocationLockStatementTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var control = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-control-");
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
-        using (JetDatabase database = JetDatabase.Open(control.Path, readOnly: false))
+        using (JetDatabase database = JetDatabase.Open(control.Path, JetOpenMode.Default))
             CreateTwoRowsWithMemo(new QueryEngine(database), database);
         int slot;
-        using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false))
+        using (JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default))
         {
             var engine = new QueryEngine(database);
             CreateTwoRowsWithMemo(engine, database);
@@ -693,7 +693,7 @@ public class AllocationLockStatementTests
         Assert.Equal(ReadRaw(control.Path, holder, format), ReadRaw(copy.Path, holder, format));
         Assert.Equal(new FileInfo(control.Path).Length, new FileInfo(copy.Path).Length);
         Assert.True(Slot(copy.Path, LibRedUser) > slot);
-        using JetDatabase reopened = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase reopened = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         LibRed.Core.Tests.TestDatabases.AssertPageOwnership(reopened);
         Assert.Equal(1, new QueryEngine(reopened).ExecuteNonQuery("INSERT INTO T (A, M) VALUES ('four', @m)", LongMemo));
     }
@@ -709,7 +709,7 @@ public class AllocationLockStatementTests
         using var control = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-control-");
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
         foreach (string path in new[] { control.Path, copy.Path })
-            using (JetDatabase database = JetDatabase.Open(path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default))
                 CreateTwoRowsWithMemo(new QueryEngine(database), database);
         JetFormatBase format = FormatOf(copy.Path);
         HashSet<int> controlFree = MapPages(control.Path, format.FreePagesMapPointerOffset);
@@ -718,7 +718,7 @@ public class AllocationLockStatementTests
         {
             Assert.True(other.TryLock(JetLockLayout.SessionByte(1), 1));
             Assert.True(other.TryLock(JetLockLayout.UserByte(1), 1));
-            using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(database);
                 engine.ExecuteNonQuery("BEGIN TRANSACTION");
@@ -734,10 +734,10 @@ public class AllocationLockStatementTests
             Assert.Equal(controlFree.Order(), free.Union(released).Order());
         }
 
-        using (JetDatabase.Open(copy.Path, readOnly: false)) { }   // the last user's close
+        using (JetDatabase.Open(copy.Path, JetOpenMode.Default)) { }   // the last user's close
         Assert.Equal(controlFree.Order(), MapPages(copy.Path, format.FreePagesMapPointerOffset).Order());
         Assert.Empty(MapPages(copy.Path, format.ReleasedPagesMapPointerOffset));
-        using JetDatabase reopened = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase reopened = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         LibRed.Core.Tests.TestDatabases.AssertPageOwnership(reopened);
     }
 
@@ -751,7 +751,7 @@ public class AllocationLockStatementTests
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
         foreach ((string path, bool fail) in new[] { (control.Path, false), (copy.Path, true) })
         {
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             CreateTwoRowsWithMemo(engine, database);
             engine.ExecuteNonQuery("BEGIN TRANSACTION");
@@ -765,7 +765,7 @@ public class AllocationLockStatementTests
         JetFormatBase format = FormatOf(copy.Path);
         int holder = MapHolder(copy.Path, format);
         Assert.Equal(ReadRaw(control.Path, holder, format), ReadRaw(copy.Path, holder, format));
-        using JetDatabase reopened = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase reopened = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         LibRed.Core.Tests.TestDatabases.AssertPageOwnership(reopened);
     }
 
@@ -780,7 +780,7 @@ public class AllocationLockStatementTests
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
         foreach ((string path, bool nested) in new[] { (control.Path, false), (copy.Path, true) })
         {
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             CreateTwoRowsWithMemo(engine, database);
             engine.ExecuteNonQuery("BEGIN TRANSACTION");
@@ -799,7 +799,7 @@ public class AllocationLockStatementTests
         int holder = MapHolder(copy.Path, format);
         Assert.Equal(ReadRaw(control.Path, holder, format), ReadRaw(copy.Path, holder, format));
         Assert.Equal(new FileInfo(control.Path).Length, new FileInfo(copy.Path).Length);
-        using JetDatabase reopened = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase reopened = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         LibRed.Core.Tests.TestDatabases.AssertPageOwnership(reopened);
     }
 
@@ -816,7 +816,7 @@ public class AllocationLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         CreateTwoRowsWithMemo(engine, database);
         JetFormatBase format = FormatOf(copy.Path);
@@ -871,7 +871,7 @@ public class AllocationLockStatementTests
         using JetLockFile other = JetLockFile.Open(JetLockFile.PathFor(copy.Path)!, createIfMissing: true);
         Assert.True(other.TryLock(JetLockLayout.SessionByte(1), 1));
         Assert.True(other.TryLock(JetLockLayout.UserByte(1), 1));
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         CreateTwoRowsWithMemo(engine, database);
         JetFormatBase format = FormatOf(copy.Path);
@@ -910,7 +910,7 @@ public class AllocationLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         CreateTwoRowsWithMemo(engine, database);
         engine.ExecuteNonQuery("INSERT INTO T (A, M) VALUES ('three', @m)", LongMemo);
@@ -948,7 +948,7 @@ public class AllocationLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         CreateTwoRowsWithMemo(engine, database);
         engine.ExecuteNonQuery("INSERT INTO T (A, M) VALUES ('three', @m)", LongMemo);
@@ -982,7 +982,7 @@ public class AllocationLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         (int tdef, _) = CreateTwoRowsWithMemo(engine, database);
         engine.ExecuteNonQuery("INSERT INTO T (A, M) VALUES ('three', @m)", LongMemo);
@@ -1023,7 +1023,7 @@ public class AllocationLockStatementTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
         int tdef;
-        using (JetDatabase earlier = JetDatabase.Open(copy.Path, readOnly: false))
+        using (JetDatabase earlier = JetDatabase.Open(copy.Path, JetOpenMode.Default))
         {
             var setup = new QueryEngine(earlier);
             setup.ExecuteNonQuery("CREATE TABLE U (Id AUTOINCREMENT PRIMARY KEY, Kv LONG, Pd TEXT(255))");
@@ -1033,7 +1033,7 @@ public class AllocationLockStatementTests
             tdef = earlier.Catalog.FindTable("U")!.DefinitionPage;
         }
 
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         JetFormatBase format = FormatOf(copy.Path);
         int holder = MapHolder(copy.Path, format);
@@ -1066,7 +1066,7 @@ public class AllocationLockStatementTests
         ReleaseExclusive(other, holder);
         AssertNothingLocked(other, copy.Path);
         database.Dispose();
-        using JetDatabase reopened = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase reopened = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         LibRed.Core.Tests.TestDatabases.AssertPageOwnership(reopened);
     }
 
@@ -1087,7 +1087,7 @@ public class AllocationLockStatementTests
         using var control = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-control-");
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
         foreach (string path in new[] { control.Path, copy.Path })
-            using (JetDatabase earlier = JetDatabase.Open(path, readOnly: false))
+            using (JetDatabase earlier = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var setup = new QueryEngine(earlier);
                 setup.ExecuteNonQuery("CREATE TABLE S (Id LONG, Txt TEXT(50))");
@@ -1096,14 +1096,14 @@ public class AllocationLockStatementTests
         const string create = "CREATE TABLE W (Id AUTOINCREMENT PRIMARY KEY, Wide TEXT(250))";
         const string first = "INSERT INTO W (Wide) SELECT TOP 100 String(250, 'x') FROM S ORDER BY Id";
         JetFormatBase format = FormatOf(copy.Path);
-        using (JetDatabase session = JetDatabase.Open(control.Path, readOnly: false))
+        using (JetDatabase session = JetDatabase.Open(control.Path, JetOpenMode.Default))
         {
             var engine = new QueryEngine(session);
             engine.ExecuteNonQuery(create);
             Assert.Equal(100, engine.ExecuteNonQuery(first));
         }
 
-        JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var statements = new QueryEngine(database);
         statements.ExecuteNonQuery(create);
         Assert.Equal(100, statements.ExecuteNonQuery(first));
@@ -1141,7 +1141,7 @@ public class AllocationLockStatementTests
         Assert.Equal((heldAtClose ? free : MapPages(control.Path, format.FreePagesMapPointerOffset)).Order(),
             MapPages(copy.Path, format.FreePagesMapPointerOffset).Order());
         Assert.Empty(MapPages(copy.Path, format.ReleasedPagesMapPointerOffset));
-        using JetDatabase reopened = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase reopened = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         LibRed.Core.Tests.TestDatabases.AssertPageOwnership(reopened);
     }
 
@@ -1154,7 +1154,7 @@ public class AllocationLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
-        using (JetDatabase earlier = JetDatabase.Open(copy.Path, readOnly: false))
+        using (JetDatabase earlier = JetDatabase.Open(copy.Path, JetOpenMode.Default))
         {
             var setup = new QueryEngine(earlier);
             setup.ExecuteNonQuery("CREATE TABLE LockT (Id LONG PRIMARY KEY, Notes MEMO)");
@@ -1163,7 +1163,7 @@ public class AllocationLockStatementTests
                     new Dictionary<string, object?> { ["@n"] = new string((char)('a' + i), 3000) });
         }
 
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         JetFormatBase format = FormatOf(copy.Path);
         int holder = MapHolder(copy.Path, format);
@@ -1204,7 +1204,7 @@ public class AllocationLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-alloclock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         CreateTwoRowsWithMemo(engine, database);
         JetFormatBase format = FormatOf(copy.Path);
@@ -1273,7 +1273,7 @@ public class AllocationLockStatementTests
     // The pages set in the global map whose page-0 pointer is at pointerOffset, read on a channel of its own.
     private static HashSet<int> MapPages(string path, int pointerOffset)
     {
-        using PageChannel channel = PageChannel.Open(path, readOnly: true);
+        using PageChannel channel = PageChannel.Open(path, JetOpenMode.Read);
         (_, _, byte[] holder, Pages.DataPage.RowSlot slot) = LibRed.Core.Tests.TestDatabases.GlobalMap(channel, pointerOffset);
         return [.. Storage.UsageMap.PagesInRecord(channel, holder.AsSpan(slot.Offset, slot.Length), null, "A global map")];
     }

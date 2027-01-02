@@ -24,7 +24,7 @@ public class ReleaseAtCloseTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "release-close-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 PageChannel channel = db.OpenTable("MSysObjects").Channel;
                 var allocator = channel.Allocator;
@@ -56,7 +56,7 @@ public class ReleaseAtCloseTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "release-rollback-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 PageChannel channel = db.OpenTable("MSysObjects").Channel;
                 var allocator = channel.Allocator;
@@ -100,7 +100,7 @@ public class ReleaseAtCloseTests
         try
         {
             int before, lowest, highest;
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 PageChannel channel = db.OpenTable("MSysObjects").Channel;
                 var allocator = channel.Allocator;
@@ -139,7 +139,7 @@ public class ReleaseAtCloseTests
         try
         {
             int before, highest;
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 PageChannel channel = db.OpenTable("MSysObjects").Channel;
                 var allocator = channel.Allocator;
@@ -173,7 +173,7 @@ public class ReleaseAtCloseTests
         try
         {
             int before, highest;
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 PageChannel channel = db.OpenTable("MSysObjects").Channel;
                 var allocator = channel.Allocator;
@@ -207,7 +207,7 @@ public class ReleaseAtCloseTests
         {
             int holderPage;
             byte[] holder, record;
-            using (var channel = PageChannel.Open(path, readOnly: true))
+            using (var channel = PageChannel.Open(path, JetOpenMode.Read))
             {
                 DataPage.RowSlot slot;
                 (_, holderPage, holder, slot) = TestDatabases.GlobalMap(channel, Format.ReleasedPagesMapPointerOffset);
@@ -217,14 +217,14 @@ public class ReleaseAtCloseTests
             }
             TestDatabases.WritePage(path, holderPage, holder);
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var allocator = db.OpenTable("MSysObjects").Channel.Allocator;
                 allocator.Release(300);
                 allocator.Release(301);
             }
 
-            using (var channel = PageChannel.Open(path, readOnly: true))
+            using (var channel = PageChannel.Open(path, JetOpenMode.Read))
             {
                 Assert.True(FreeMapBit(channel, 300));
                 Assert.True(FreeMapBit(channel, 301));
@@ -246,7 +246,7 @@ public class ReleaseAtCloseTests
         {
             int holderPage;
             byte[] holder;
-            using (var channel = PageChannel.Open(path, readOnly: true))
+            using (var channel = PageChannel.Open(path, JetOpenMode.Read))
             {
                 DataPage.RowSlot free, released;
                 (_, holderPage, holder, free) = TestDatabases.GlobalMap(channel, Format.FreePagesMapPointerOffset);
@@ -260,7 +260,7 @@ public class ReleaseAtCloseTests
             }
             TestDatabases.WritePage(path, holderPage, holder);
 
-            var db = JetDatabase.Open(path, readOnly: false);
+            var db = JetDatabase.Open(path, JetOpenMode.Default);
             PageAllocator allocator = db.OpenTable("MSysObjects").Channel.Allocator;
             Assert.Throws<NotSupportedException>(() => allocator.Allocate());   // the free map LibRed cannot grow
             allocator.Release(300);
@@ -282,7 +282,7 @@ public class ReleaseAtCloseTests
         {
             int holderPage;
             byte[] holder;
-            using (var channel = PageChannel.Open(path, readOnly: true))
+            using (var channel = PageChannel.Open(path, JetOpenMode.Read))
             {
                 (_, holderPage, holder, DataPage.RowSlot slot) = TestDatabases.GlobalMap(channel, Format.ReleasedPagesMapPointerOffset);
                 Span<byte> record = InlineMap(holder, slot);
@@ -296,7 +296,7 @@ public class ReleaseAtCloseTests
             using (JetDatabase.Open(path)) { }
             Assert.Equal(holder, TestDatabases.ReadPage(path, holderPage));   // a read-only close changes nothing
 
-            using (JetDatabase.Open(path, readOnly: false)) { }
+            using (JetDatabase.Open(path, JetOpenMode.Default)) { }
 
             using (var db = JetDatabase.Open(path))
             {
@@ -323,7 +323,7 @@ public class ReleaseAtCloseTests
             int[] chain = CreateChainedRow(path);
             using (JetLockFile other = OtherUser(path))
             {
-                using (var db = JetDatabase.Open(path, readOnly: false))
+                using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 {
                     Assert.Equal(2, db.Channel.UserNumber);
                     Table table = db.OpenTable("Doc");
@@ -343,7 +343,7 @@ public class ReleaseAtCloseTests
                 }
             }
 
-            using (JetDatabase.Open(path, readOnly: false)) { }
+            using (JetDatabase.Open(path, JetOpenMode.Default)) { }
             using (var db = JetDatabase.Open(path))
             {
                 Assert.All(chain, page => Assert.True(FreeMapBit(db.Channel, page)));
@@ -365,7 +365,7 @@ public class ReleaseAtCloseTests
         try
         {
             int[] chain = CreateChainedRow(path);
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             Table table = db.OpenTable("Doc");
             byte[] page1 = TestDatabases.ReadPage(path, 1);
             table.Delete(table.Rows().WithIds().Single().Id);
@@ -389,7 +389,7 @@ public class ReleaseAtCloseTests
         try
         {
             int[] chain = CreateChainedRow(path);
-            var db = JetDatabase.Open(path, readOnly: false);
+            var db = JetDatabase.Open(path, JetOpenMode.Default);
             using JetLockFile holder = HoldPageOne(path);
             Table table = db.OpenTable("Doc");
             byte[] page1 = TestDatabases.ReadPage(path, 1);
@@ -430,7 +430,7 @@ public class ReleaseAtCloseTests
             JetLockFile? other = company ? OtherUser(path) : null;
             try
             {
-                var db = JetDatabase.Open(path, readOnly: false);
+                var db = JetDatabase.Open(path, JetOpenMode.Default);
                 using JetLockFile holder = HoldPageOne(path);
                 Table table = db.OpenTable("Doc");
                 table.Delete(table.Rows().WithIds().Single().Id);   // held: alone, page 1 refused; beside a user, not tried
@@ -460,7 +460,7 @@ public class ReleaseAtCloseTests
         try
         {
             int[] chain = CreateChainedRow(path);
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Table table = db.OpenTable("Doc");
                 db.BeginTransaction();
@@ -491,7 +491,7 @@ public class ReleaseAtCloseTests
             byte[] released;
             using (JetLockFile other = OtherUser(path))
             {
-                using (var db = JetDatabase.Open(path, readOnly: false))
+                using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 {
                     Table table = db.OpenTable("Doc");
                     released = ReleasedBits(table.Channel);
@@ -513,7 +513,7 @@ public class ReleaseAtCloseTests
         }
         finally
         {
-            using (JetDatabase.Open(path, readOnly: false)) { }   // the last close, which deletes the lock file
+            using (JetDatabase.Open(path, JetOpenMode.Default)) { }   // the last close, which deletes the lock file
             TemporaryDatabase.Delete(path);
         }
     }
@@ -528,10 +528,10 @@ public class ReleaseAtCloseTests
         try
         {
             int[] chain = CreateChainedRow(path);
-            JetDatabase first = JetDatabase.Open(path, readOnly: false);
+            JetDatabase first = JetDatabase.Open(path, JetOpenMode.Default);
             try
             {
-                using (var second = JetDatabase.Open(path, readOnly: false))
+                using (var second = JetDatabase.Open(path, JetOpenMode.Default))
                 {
                     Assert.Equal(2, second.Channel.UserNumber);
                     Table table = second.OpenTable("Doc");
@@ -568,7 +568,7 @@ public class ReleaseAtCloseTests
             int[] chain = CreateChainedRow(path);
             int holderPage;
             byte[] holder;
-            using (var channel = PageChannel.Open(path, readOnly: true))
+            using (var channel = PageChannel.Open(path, JetOpenMode.Read))
             {
                 (_, holderPage, holder, DataPage.RowSlot slot) = TestDatabases.GlobalMap(channel, Format.ReleasedPagesMapPointerOffset);
                 Span<byte> record = InlineMap(holder, slot);
@@ -578,7 +578,7 @@ public class ReleaseAtCloseTests
 
             using (JetLockFile other = OtherUser(path))
             {
-                using (var db = JetDatabase.Open(path, readOnly: false))
+                using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 {
                     Table table = db.OpenTable("Doc");
                     table.Delete(table.Rows().WithIds().Single().Id);
@@ -592,7 +592,7 @@ public class ReleaseAtCloseTests
         }
         finally
         {
-            using (JetDatabase.Open(path, readOnly: false)) { }
+            using (JetDatabase.Open(path, JetOpenMode.Default)) { }
             TemporaryDatabase.Delete(path);
         }
     }
@@ -603,7 +603,7 @@ public class ReleaseAtCloseTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "release-paths-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             db.CreateTable("Paths",
                 [new("Id", JetDataType.Int32, 4, IsFixedLength: true),
                  new("M", JetDataType.Memo, 0, IsFixedLength: false)],
@@ -646,7 +646,7 @@ public class ReleaseAtCloseTests
         {
             int packedPage;
             int[] chain;
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Doc",
                     [new("Id", JetDataType.Int32, 4, IsFixedLength: true),
@@ -683,7 +683,7 @@ public class ReleaseAtCloseTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "release-update-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             db.CreateTable("Doc",
                 [new("Id", JetDataType.Int32, 4, IsFixedLength: true),
                  new("M", JetDataType.Memo, 0, IsFixedLength: false)]);
@@ -720,7 +720,7 @@ public class ReleaseAtCloseTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "release-rewrite-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var specs = new List<ColumnSpec> { new("Id", JetDataType.Int32, 4, IsFixedLength: true) };
             for (int i = 1; i <= 252; i++) specs.Add(new($"C{i:D3}", JetDataType.Text, 40, IsFixedLength: false));
             db.CreateTable("Wide", specs);
@@ -759,7 +759,7 @@ public class ReleaseAtCloseTests
     /// alone that is then closed; returns the chain's pages.</summary>
     private static int[] CreateChainedRow(string path)
     {
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         db.CreateTable("Doc",
             [new("Id", JetDataType.Int32, 4, IsFixedLength: true),
              new("M", JetDataType.Memo, 0, IsFixedLength: false)]);

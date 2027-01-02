@@ -20,7 +20,7 @@ public class AlterTableAddPrimaryKeyTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery("CREATE TABLE CcdTest (CustomerID TEXT(10), CustomerTypeID TEXT(10))");

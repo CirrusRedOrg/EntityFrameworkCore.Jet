@@ -26,7 +26,7 @@ public class CommitSlotAccessTests
             int libRedBatches = 0, aceInserts = 0;
             int libRedBefore, aceBefore;
 
-            using (JetDatabase database = JetDatabase.Open(path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Assert.Equal(1, database.Channel.UserNumber);
                 database.WriteExclusive(() =>
@@ -88,7 +88,7 @@ public class CommitSlotAccessTests
         try
         {
             int before = Slot(path, 1);
-            using (JetDatabase database = JetDatabase.Open(path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Assert.Equal(1, database.Channel.UserNumber);
                 database.WriteExclusive(() =>
@@ -130,7 +130,7 @@ public class CommitSlotAccessTests
             var ace = Assert.IsType<OleDbException>(
                 Assert.Throws<InvalidOperationException>(() => AceTestDatabase.Open(path).Dispose()).InnerException);
             Assert.Equal($"Unrecognized database format '{path}'.", ace.Message);
-            var libRed = Assert.Throws<InvalidDataException>(() => JetDatabase.Open(path, readOnly: false, exclusive: exclusive).Dispose());
+            var libRed = Assert.Throws<InvalidDataException>(() => JetDatabase.Open(path, exclusive ? JetOpenMode.ShareExclusive : JetOpenMode.Default).Dispose());
             Assert.Equal($"Unrecognized database format '{path}'.", libRed.Message);
         }
         finally
@@ -161,7 +161,7 @@ public class CommitSlotAccessTests
                 Assert.True(TestDatabases.WaitUntil(AceWrites, () => Slot(acePath, 2) != 0xFFFF), "ACE's slot did not move.");
             }
 
-            using (JetDatabase database = JetDatabase.Open(libRedPath, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(libRedPath, JetOpenMode.Default))
             {
                 Assert.Equal(2, database.Channel.UserNumber);
                 database.WriteExclusive(() =>

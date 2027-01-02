@@ -92,7 +92,7 @@ public class ReaderSchemaAccessTests(ITestOutputHelper output) : TempDatabaseTes
                 while (reader.Read()) rows.Add($"{reader.GetString(0)}:{(reader.GetBoolean(1) ? "N" : "R")}");
                 libredInformationSchema = string.Join(" ", rows);
             }
-            using (var database = JetDatabase.Open(path, readOnly: true))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Read))
                 libredStoreType = string.Join(" ", database.Catalog.FindTable("YS")!.Columns
                     .Select(c => c.Name + ":" + (JetStoreType.IsNullable(c) ? "N" : "R")));
 
@@ -123,7 +123,7 @@ public class ReaderSchemaAccessTests(ITestOutputHelper output) : TempDatabaseTes
 
     private static void LibRedRun(string path, string[] statements)
     {
-        using var database = JetDatabase.Open(path, readOnly: false);
+        using var database = JetDatabase.Open(path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         foreach (string s in statements) engine.ExecuteNonQuery(s);
     }

@@ -17,7 +17,7 @@ public class MultiPageDefinitionTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "cont-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Wide",
                     Enumerable.Range(0, n)
@@ -27,7 +27,7 @@ public class MultiPageDefinitionTests
                     db.CreateIndex("Wide", $"IX{i:D2}", [($"C{i:D2}", false)]);
             }
 
-            using (var ch = PageChannel.Open(path, readOnly: true))
+            using (var ch = PageChannel.Open(path, JetOpenMode.Read))
             {
                 var def = new JetCatalog(ch).FindTable("Wide")!;
                 (PageBuffer definition, IReadOnlyList<int> continuations) = TableDefinition.ReadChain(ch, def.DefinitionPage);
@@ -62,13 +62,13 @@ public class MultiPageDefinitionTests
         try
         {
             string[] names = ["Id", "c001" + new string('x', longerName), .. Enumerable.Range(2, columns - 2).Select(i => $"c{i:D3}")];
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("L", names.Select(n => new ColumnSpec(n, JetDataType.Int32, 4, IsFixedLength: true)).ToList());
                 db.OpenTable("L").Insert([7, .. Enumerable.Repeat<object?>(null, columns - 1)]);
             }
 
-            using (var ch = PageChannel.Open(path, readOnly: true))
+            using (var ch = PageChannel.Open(path, JetOpenMode.Read))
             {
                 var chainFree = new List<int>();
                 int first = new JetCatalog(ch).FindTable("L")!.DefinitionPage;

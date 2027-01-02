@@ -67,7 +67,7 @@ public class MixedCompressionAccessTests(ITestOutputHelper output) : TempDatabas
             insert.ExecuteNonQuery();
         }
 
-        using var channel = PageChannel.Open(path, readOnly: true);
+        using var channel = PageChannel.Open(path, JetOpenMode.Read);
         TableDefinition definition = new JetCatalog(channel).FindTable("MixedProbe")!;
         ColumnDef memo = definition.Columns.Single(c => c.Name == "M");
         var reader = new LongValueStore(channel);
@@ -135,7 +135,7 @@ public class MixedCompressionAccessTests(ITestOutputHelper output) : TempDatabas
         output.WriteLine($"ACE reads its own value back as "
             + $"[{string.Join(" ", (aceReadBack ?? "").Select(c => $"U+{(int)c:X4}"))}]");
 
-        using var channel = PageChannel.Open(path, readOnly: true);
+        using var channel = PageChannel.Open(path, JetOpenMode.Read);
         TableDefinition definition = new JetCatalog(channel).FindTable("BomProbe")!;
         ColumnDef text = definition.Columns.Single(c => c.Name == "T");
         var decoder = new RowCodec(definition.Columns, channel.Format, longValues: new LongValueStore(channel));

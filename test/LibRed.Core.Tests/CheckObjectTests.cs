@@ -75,7 +75,7 @@ public class CheckObjectTests : TempDatabaseTest
     private static JetDatabase Database(bool countOnly = false)
     {
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "chkobj-");
-        var db = JetDatabase.Open(path, readOnly: false);
+        var db = JetDatabase.Open(path, JetOpenMode.Default);
         db.CreateTable("Src", [Long("Col"), Long("Other")]);
         db.CreateTable("Owner", [Long("A"), Long("B")]);
         if (countOnly)

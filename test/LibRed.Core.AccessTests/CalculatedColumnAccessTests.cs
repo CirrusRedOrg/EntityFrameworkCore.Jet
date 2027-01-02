@@ -64,7 +64,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
             // Opening the catalog at all is half the regression: ACE gives a calculated Memo a long-value
             // map entry while declaring it Text, and the catalog reads EVERY table definition — so a guard
             // that rejected the entry made every table in the database unreadable, not just that one.
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             Assert.NotEmpty(db.Catalog.Tables);
 
             var mismatches = new List<string>();
@@ -118,7 +118,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                 insert.ExecuteNonQuery();
             }
 
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             Table table = db.OpenTable("T_C");
             ColumnDef column = table.Definition.FindColumn("C")!;
 
@@ -174,7 +174,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                 insert.ExecuteNonQuery();
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Table t = db.OpenTable(table);
                 var values = new object?[t.Definition.Columns.Count];
@@ -214,6 +214,9 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
     {
         object? engine = CreateDbEngine();
         Assert.SkipWhen(engine is null, "DAO is unavailable in this process; it authors the fixture.");
+        // Only the Microsoft 365 runtime has DATETIME2, which tells it from ACE 2010 and the 2016 redistributable.
+        Assert.SkipUnless(AceTestDatabase.SupportsColumnType(TestDatabases.NorthwindAccdb, "DATETIME2"),
+            "This ACE's DAO refuses a Decimal field (\"Invalid field data type\"); the Microsoft 365 runtime's makes the fixture.");
 
         string path = TemporaryDatabase.CreatePath("calculated-decimal-");
         try
@@ -226,7 +229,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                 insert.ExecuteNonQuery();
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Table t = db.OpenTable("T_CDec");
                 Assert.Equal(decimal.Parse(expected, System.Globalization.CultureInfo.InvariantCulture),
@@ -275,7 +278,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                 insert.ExecuteNonQuery();
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Table t = db.OpenTable(table);
                 var values = new object?[t.Definition.Columns.Count];
@@ -294,7 +297,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
             // A bare 12-byte descriptor with a non-inline flag is the proof it spilled; an inline slot would
             // carry its payload with it and the test would be passing on a value that never left the row.
             LibRed.Formats.JetFormatBase format;
-            using (var db = JetDatabase.Open(path, readOnly: true)) format = db.Format;
+            using (var db = JetDatabase.Open(path, JetOpenMode.Read)) format = db.Format;
             Assert.Equal(format.LongValueDescriptorSize, fromAce.Length);
             Assert.Equal(format.LongValueDescriptorSize, fromLibRed.Length);
             Assert.NotEqual(
@@ -379,7 +382,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                 insert.ExecuteNonQuery();
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 if (operation == "add")
                     db.AddColumn(table, new ColumnSpec("Extra", JetDataType.Int32, 4, IsFixedLength: true));
@@ -387,7 +390,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                     db.DropColumn(table, "Price");
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: true))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Read))
             {
                 ColumnDef column = db.OpenTable(table).Definition.FindColumn(name)!;
                 output.WriteLine($"after {operation}: calculated={column.IsCalculated} "
@@ -443,7 +446,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                 Assert.Contains("not updateable", aceUpdate, StringComparison.OrdinalIgnoreCase);
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Table t = db.OpenTable(table);
                 ColumnDef calculated = t.Definition.FindColumn(name)!;
@@ -510,7 +513,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
         try
         {
             JetDatabase.Create(path);
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("T", [
                     new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
@@ -527,7 +530,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
 
             // A calculated column forces the Access 2010 floor its own FCMinReadVer declares, so the file
             // must have been raised from the 2007 version byte it was created with.
-            using (var db = JetDatabase.Open(path, readOnly: true))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Read))
             {
                 Assert.True(db.Format.Version >= LibRed.Formats.JetVersion.Version14_2010,
                     $"version {db.Format.Version}");
@@ -596,7 +599,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
             AppendCalculatedTable(database, "CLong", daoType, 0, "[Qty]*2");
             Invoke(database, "Close");
 
-            using (var db = JetDatabase.Open(libPath, readOnly: false))
+            using (var db = JetDatabase.Open(libPath, JetOpenMode.Default))
                 db.CreateTable("T_CLong", [
                     new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
                     new ColumnSpec("Qty", JetDataType.Int32, 4, IsFixedLength: true),
@@ -624,7 +627,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
 
     private static byte[] PageZero(string path)
     {
-        using var channel = LibRed.IO.PageChannel.Open(path, readOnly: true);
+        using var channel = LibRed.IO.PageChannel.Open(path, JetOpenMode.Read);
         return channel.ReadPage(0).Span.ToArray();
     }
 
@@ -646,7 +649,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
         try
         {
             JetDatabase.Create(path);
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var ex = Assert.Throws<LibRed.Storage.Calculated.CalculatedExpressionException>(
                 () => db.CreateTable("T", [
                 new ColumnSpec("Qty", JetDataType.Int32, 4, IsFixedLength: true),
@@ -657,6 +660,521 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
             Assert.Contains(expected, ex.Message, StringComparison.OrdinalIgnoreCase);
         }
         finally { TemporaryDatabase.Delete(path); }
+    }
+
+    // Calculated columns that read other calculated columns, in one file each engine writes a copy of: Y reads X, W reads Y,
+    // and V, which comes first, reads X. The updates write a column only Y reads, then one X reads, then neither.
+    [Theory]
+    [InlineData(JetDataType.Int32, "[N]/3", "[X]*3+[B]")]
+    [InlineData(JetDataType.Byte, "[N]+0.6", "[X]*2+[B]")]
+    [InlineData(JetDataType.Currency, "[N]/3", "[X]/7+[B]")]
+    [InlineData(JetDataType.Single, "[N]/3", "[X]/3+[B]")]
+    [InlineData(JetDataType.FixedPoint, "[N]/3", "[X]*3+[B]")]
+    [InlineData(JetDataType.Double, "[N]/3", "[X]*3+[B]")]
+    [InlineData(JetDataType.DateTime, "#1/2/2020#+[N]", "[X]+[B]")]
+    [InlineData(JetDataType.Boolean, "[N]>4", "[X] & \"x\" & [B]")]
+    [InlineData(JetDataType.Boolean, "[N]>4", "[X]+[B]")]
+    [InlineData(JetDataType.Text, "String(300,[A] & \"z\")", "Len([X]) & \"/\" & [B]")]
+    [InlineData(JetDataType.Memo, "String(300,[A] & \"z\")", "Len([X]) & \"/\" & [B]")]
+    [InlineData(JetDataType.Text, "Left([A],2)", "IsNull([X]) & [B]")]      // an empty text is a Null to the reader
+    [InlineData(JetDataType.Memo, "Left([A],2)", "IsNull([X]) & [B]")]
+    [InlineData(JetDataType.Int32, "[N]+Len([A])", "IsNull([X]) & [B]")]
+    public void Reads_another_calculated_column_as_ace_does(JetDataType type, string x, string y)
+    {
+        string path = TemporaryDatabase.CreatePath("calc-chain-"), copy = "";
+        try
+        {
+            JetDatabase.Create(path);
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
+                db.CreateTable("T", [
+                    new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
+                    new ColumnSpec("N", JetDataType.Int32, 4, IsFixedLength: true),
+                    new ColumnSpec("B", JetDataType.Int32, 4, IsFixedLength: true),
+                    new ColumnSpec("A", JetDataType.Text, 40, IsFixedLength: false),
+                    ColumnSpec.Calculated("V", JetDataType.Text, "IsNull([X]) & \"v\""),
+                    ColumnSpec.Calculated("X", type, x),
+                    ColumnSpec.Calculated("Y", JetDataType.Text, y),
+                    ColumnSpec.Calculated("W", JetDataType.Text, "[Y] & \"w\""),
+                ]);
+            copy = TemporaryDatabase.CopyPath(path, "calc-chain-libred-");
+
+            (int Id, int N, string? A)[] rows = [(1, 7, "q"), (2, 1, null), (3, 4, "")];
+            using (var connection = AceTestDatabase.Open(path))
+                foreach ((int id, int n, string? a) in rows)
+                    Execute(connection, $"INSERT INTO T (Id, N, B, A) VALUES ({id}, {n}, 1, {(a is null ? "NULL" : $"'{a}'")})");
+            using (var db = JetDatabase.Open(copy, JetOpenMode.Default))
+                foreach ((int id, int n, string? a) in rows)
+                    db.OpenTable("T").Insert([id, n, 1, a, null, null, null, null]);
+            Assert.Equal(Slots(path), Slots(copy));
+
+            foreach ((string column, int value) in new[] { ("B", 2), ("N", 5), ("Id", 9) })
+            {
+                using (var connection = AceTestDatabase.Open(path)) Execute(connection, $"UPDATE T SET {column} = {value}");
+                using (var db = JetDatabase.Open(copy, JetOpenMode.Default))
+                {
+                    Table t = db.OpenTable("T");
+                    int index = t.Definition.FindColumn(column)!.Index;
+                    foreach ((RowId id, object?[] values) in t.Rows().WithIds().ToList())
+                    {
+                        values[index] = value;
+                        t.Update(id, values, new HashSet<int> { index });
+                    }
+                }
+                Assert.Equal(Slots(path), Slots(copy));
+            }
+        }
+        finally
+        {
+            TemporaryDatabase.Delete(path);
+            if (copy != "") TemporaryDatabase.Delete(copy);
+        }
+
+        // Each row's calculated values; a Memo's by value, since its page is the writer's own.
+        static string[] Slots(string file)
+        {
+            System.Data.OleDb.OleDbConnection.ReleaseObjectPool();
+            using var db = JetDatabase.Open(file, JetOpenMode.Read);
+            Table t = db.OpenTable("T");
+            var reader = new RowInserter(t.Channel, t.Definition, databaseCollation: null);
+            return [.. t.Rows().WithIds().Select(r =>
+            {
+                Dictionary<int, byte[]> slots = RowCodec.CalculatedSlots(t.Definition, t.Channel.Format, reader.ReadRow(r.Id));
+                return string.Join(" ", t.Definition.Columns.Where(c => c.IsCalculated)
+                    .Select(c => c.Name + "=" + (c.HasLongValueMap ? r.Values[c.Index] : Convert.ToHexString(slots[c.Index]))));
+            })];
+        }
+    }
+
+    // A result cached before the update is what a column reading it reads, right or wrong: C1's is poked to 99, and an
+    // update of B recomputes only C2, from it.
+    [Fact]
+    public void Reads_the_cached_result_of_a_calculated_column_it_does_not_recompute()
+    {
+        string path = TemporaryDatabase.CreatePath("calc-stale-"), copy = "";
+        try
+        {
+            JetDatabase.Create(path);
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
+            {
+                db.CreateTable("T", [
+                    new ColumnSpec("N", JetDataType.Int32, 4, IsFixedLength: true),
+                    new ColumnSpec("B", JetDataType.Int32, 4, IsFixedLength: true),
+                    ColumnSpec.Calculated("C1", JetDataType.Int32, "[N]+1"),
+                    ColumnSpec.Calculated("C2", JetDataType.Int32, "[C1]+[B]"),
+                ]);
+                Table t = db.OpenTable("T");
+                t.Insert([1, 1, null, null]);
+                var rows = new RowInserter(t.Channel, t.Definition, databaseCollation: null);
+                RowId id = t.Rows().WithIds().Single().Id;
+                byte[] row = rows.ReadRow(id);
+                byte[] slot = RowCodec.CalculatedSlots(t.Definition, t.Channel.Format, row)[t.Definition.FindColumn("C1")!.Index];
+                row[row.AsSpan().IndexOf(slot) + CalculatedValue.HeaderSize + CalculatedValue.LengthSize] = 99;
+                rows.RewriteRowRaw(id, row);
+            }
+            copy = TemporaryDatabase.CopyPath(path, "calc-stale-libred-");
+
+            using (var connection = AceTestDatabase.Open(path)) Execute(connection, "UPDATE T SET B = 5");
+            using (var db = JetDatabase.Open(copy, JetOpenMode.Default))
+            {
+                Table t = db.OpenTable("T");
+                (RowId id, object?[] values) = t.Rows().WithIds().Single();
+                values[1] = 5;
+                t.Update(id, values, new HashSet<int> { 1 });
+            }
+            foreach (string file in new[] { path, copy })
+                Assert.Equal("99/104", AceScalar(file, "SELECT C1 & '/' & C2 FROM T"));
+        }
+        finally
+        {
+            TemporaryDatabase.Delete(path);
+            if (copy != "") TemporaryDatabase.Delete(copy);
+        }
+    }
+
+    // How an expression may name a column: by each engine, on copies of one file, refused alike or the same value.
+    [Theory]
+    [InlineData("T", "Id", "[T].[Id]", "T.Id", "[T]![Id]", "T!Id", "T.[Id]", "[T].Id", "[T]!Id", "t.id", "t!Id", "Ｔ.Id",
+        "[t].[Id]", "[t].Id", "[t]!Id", "[Ｔ].[Id]", "[T ].[Id]", "[ T].[Id]", "[Other].[Id]", "Other.Id", "[T].[Nope]")]
+    [InlineData("T", "Id", "[T] . [Id]", "[T]. [Id]", "T .Id", "T. Id", "[T].[T].[Id]", "T.T.Id", "[T.Id]", "T.Null", "[T].[Null]",
+        "[T].[C]", "T.C", "T.Id*T.Id", "[T].Id+.5", "IsNull([T].[Id])", "T.Left(3)")]
+    [InlineData("T", "Id", "[id]", "[Ｉｄ]", "Ｉｄ", "[T].[Ｉｄ]", "[ıd]", "[C]", "[c]", "[Ｃ]")]
+    [InlineData("T", "Id", "[Id ]", "[T].[Id ]")]
+    [InlineData("My Table", "Id", "[My Table].[Id]", "[my table].[Id]", "[My Table].Id")]
+    [InlineData("Straße", "Straße", "[Strasse]", "Strasse", "[Straße].[STRASSE]", "[Strasse].[Straße]", "Strasse.Straße")]
+    [InlineData("T", "カナ", "[かな]", "かな", "[ｶﾅ]", "T.ｶﾅ")]
+    // A bare name before the column may be any but these words'.
+    [InlineData("T", "Id", "Zz!Id", "Zz.[Id]", "Left.Id", "Z$.Id", "Zz.Nope", "Zz.C", "Zz.T.Id", "_z.Id", "[T].1a", "Alike.Id", "All.Id",
+        "And.Id", "Any.Id", "Between.Id", "Eqv.Id", "Exists.Id", "False.Id", "IIf.Id", "Imp.Id", "In.Id", "Is.Id")]
+    [InlineData("T", "Id", "Like.Id", "Mod.Id", "No.Id", "Not.Id", "Null.Id", "Off.Id", "On.Id", "Or.Id", "Select.Id", "Some.Id", "True.Id",
+        "Xor.Id", "Yes.Id", "Date.Id", "Then.Id")]
+    [InlineData("T", "_z", "T._z", "[T]._z", "T.[_z]")]
+    [InlineData("T", "And", "T.And", "[And]")]
+    [InlineData("T", "Left", "T.Left", "[T].[Left]", "[Left]")]
+    [InlineData("Null", "Id", "[Null].[Id]", "Null.Id")]
+    public void Takes_the_names_ace_takes_for_a_column(string table, string column, params string[] expressions)
+    {
+        // Only the Microsoft 365 runtime counts a space at the end of the column's name, as LibRed does; only it has
+        // DATETIME2, which tells it from ACE 2010 and the 2016 redistributable.
+        if (expressions.Any(e => e.EndsWith(" ]", StringComparison.Ordinal)))
+            Assert.SkipUnless(AceTestDatabase.SupportsColumnType(TestDatabases.NorthwindAccdb, "DATETIME2"),
+                "This ACE finds a column whatever its name's trailing spaces; the Microsoft 365 runtime counts them.");
+
+        string source = TemporaryDatabase.CreatePath("calc-names-");
+        try
+        {
+            JetDatabase.Create(source);
+            using (var connection = AceTestDatabase.Open(source))
+            {
+                Execute(connection, $"CREATE TABLE [{table}] ([{column}] LONG)");
+                Execute(connection, $"INSERT INTO [{table}] VALUES (4)");
+            }
+            System.Data.OleDb.OleDbConnection.ReleaseObjectPool();
+
+            var differences = new List<string>();
+            foreach (string expression in expressions)
+            {
+                string path = TemporaryDatabase.CopyPath(source, "calc-names-ace-"), copy = TemporaryDatabase.CopyPath(source, "calc-names-libred-");
+                try
+                {
+                    string ace = DaoAppend(path, "C", DbDouble, expression, table);
+                    string libred = LibRedAdd(copy, ColumnSpec.Calculated("C", JetDataType.Double, expression), table);
+                    string aceValue = ace == "ACCEPTED" ? AceScalar(path, $"SELECT C FROM [{table}]") : "refused";
+                    string libredValue = libred == "ACCEPTED" ? AceScalar(copy, $"SELECT C FROM [{table}]") : "refused";
+                    output.WriteLine($"{expression}: ACE {ace} {aceValue}, LibRed {libred} {libredValue}");
+                    if (aceValue != libredValue) differences.Add($"{expression}: ACE {aceValue}, LibRed {libredValue}");
+                }
+                finally
+                {
+                    TemporaryDatabase.Delete(path);
+                    TemporaryDatabase.Delete(copy);
+                }
+            }
+            Assert.True(differences.Count == 0, string.Join("; ", differences));
+        }
+        finally { TemporaryDatabase.Delete(source); }
+    }
+
+    // A rename LibRed makes repoints the table's name and the column's in an expression that qualifies one, and ACE still
+    // evaluates it. After one ACE makes, which leaves the text, the write LibRed cannot evaluate is refused.
+    [Fact]
+    public void Repoints_a_qualified_reference_on_a_rename()
+    {
+        string path = TemporaryDatabase.CreatePath("calc-rename-");
+        try
+        {
+            JetDatabase.Create(path);
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
+            {
+                db.CreateTable("A", [
+                    new ColumnSpec("A", JetDataType.Int32, 4, IsFixedLength: true),
+                    ColumnSpec.Calculated("C", JetDataType.Int32, "[A].[A]*2+a!Ａ+[A]"),
+                ]);
+                Assert.True(db.RenameTable("A", "New T"));
+                Assert.Equal("[New T].[A]*2+a!Ａ+[A]", db.OpenTable("New T").Definition.FindColumn("C")!.CalculatedExpression);
+                Assert.True(db.RenameColumn("New T", "A", "B"));
+                Assert.Equal("[New T].[B]*2+a!B+[B]", db.OpenTable("New T").Definition.FindColumn("C")!.CalculatedExpression);
+            }
+            using (var connection = AceTestDatabase.Open(path)) Execute(connection, "INSERT INTO [New T] (B) VALUES (4)");
+            Assert.Equal("16", AceScalar(path, "SELECT C FROM [New T]"));
+            System.Data.OleDb.OleDbConnection.ReleaseObjectPool();
+
+            object? engine = CreateDbEngine();
+            Assert.SkipWhen(engine is null, "DAO is unavailable in this process.");
+            object database = Invoke(engine!, "OpenDatabase", path)!;
+            try
+            {
+                object tables = GetProperty(database, "TableDefs")!;
+                SetProperty(tables.GetType().InvokeMember("Item", BindingFlags.GetProperty, null, tables, ["New T"])!, "Name", "U");
+            }
+            finally
+            {
+                Invoke(database, "Close");
+                AceTestDatabase.ReleaseAbandonedComObjects();
+            }
+            Assert.StartsWith("error", AceScalar(path, "SELECT C FROM U"), StringComparison.Ordinal);
+            System.Data.OleDb.OleDbConnection.ReleaseObjectPool();
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
+                Assert.Throws<LibRed.Storage.Calculated.CalculatedExpressionException>(() => db.OpenTable("U").Insert([5, null]));
+        }
+        finally { TemporaryDatabase.Delete(path); }
+    }
+
+    // Which column types an expression may read, by DAO field type: X is appended, then a calculated column reading it.
+    [Theory]
+    [InlineData(DbBoolean, null)]
+    [InlineData(DbLong, null)]
+    [InlineData(DbDate, null)]
+    [InlineData(DbText, null)]
+    [InlineData(DbMemo, null)]
+    [InlineData(15, null)]                     // GUID
+    [InlineData(9, null)]                      // Binary
+    [InlineData(11, null)]                     // OLE
+    [InlineData(101, null)]                    // attachment, then the multi-value kinds
+    [InlineData(102, null)]
+    [InlineData(103, null)]
+    [InlineData(104, null)]
+    [InlineData(105, null)]
+    [InlineData(106, null)]
+    [InlineData(107, null)]
+    [InlineData(108, null)]
+    [InlineData(109, null)]
+    [InlineData(DbLong, "[Id]*2")]             // a calculated source counts as its result type
+    [InlineData(9, "[A]")]
+    [InlineData(DbByte, null)]
+    [InlineData(DbInteger, null)]
+    [InlineData(DbCurrency, null)]
+    [InlineData(DbSingle, null)]
+    [InlineData(DbDouble, null)]
+    [InlineData(0, "BIGBINARY(600)")]          // added by ACE's SQL instead
+    [InlineData(0, "DECIMAL(10,2)")]
+    [InlineData(0, "BIGINT")]
+    [InlineData(0, "DATETIME2")]
+    public void Reads_the_column_types_ace_lets_an_expression_read(int sourceType, string? sourceExpression)
+    {
+        if (sourceType == 0)
+            Assert.SkipUnless(AceTestDatabase.SupportsColumnType(TestDatabases.NorthwindAccdb, sourceExpression!),
+                AceTestDatabase.UnsupportedColumnTypeReason(sourceExpression!));
+        string path = CreatePlainTable(sourceType == 0 ? [$"ALTER TABLE T ADD COLUMN X {sourceExpression}"] : []), copy = "";
+        try
+        {
+            string source = sourceType == 0 ? "ACCEPTED" : DaoAppend(path, "X", sourceType, sourceExpression);
+            Assert.True(source == "ACCEPTED", source);
+            copy = TemporaryDatabase.CopyPath(path, "calc-source-");
+
+            string ace = DaoAppend(path, "C", DbBoolean, "IsNull([X])");
+            string libred = LibRedAdd(copy, ColumnSpec.Calculated("C", JetDataType.Boolean, "IsNull([X])"));
+            output.WriteLine($"ACE: {ace}\nLibRed: {libred}");
+            Assert.Equal(ace == "ACCEPTED", libred == "ACCEPTED");
+        }
+        finally
+        {
+            TemporaryDatabase.Delete(path);
+            if (copy != "") TemporaryDatabase.Delete(copy);
+        }
+    }
+
+    // A calculated DATETIME2 added by DAO and by LibRed to copies of one file: refused alike, or the same descriptor and
+    // the same stored bytes in every row. A row ACE caches an error for is one LibRed refuses. Row 2 is all Null. The
+    // descriptor's own type is left out: LibRed promotes the result type there, for every calculated column.
+    [Theory]
+    [InlineData("[K]")]
+    [InlineData("IIf([Id]=1,[K],[K2])")]
+    [InlineData("IIf([Id]=1,[K2],Null)")]
+    [InlineData("Choose(1,[K2],[K])")]
+    [InlineData("[D1]")]
+    [InlineData("[D1]+1")]
+    [InlineData("#3/4/2020#")]
+    [InlineData("DateSerial(2020,1,2)")]
+    [InlineData("[A]")]
+    [InlineData("[Id]")]                       // a number, a Boolean and text that is no date: errors
+    [InlineData("IsNull([A])")]
+    [InlineData("\"x\"")]
+    [InlineData("+[K]")]
+    [InlineData("IIf([Id]=1,+[K],+[K2])")]
+    [InlineData("IIf([Id]=1,+[K],[D1])")]
+    [InlineData("+Null")]
+    [InlineData("-[K]")]                       // over a DATETIME2, errors too
+    [InlineData("[K] & \"\"")]
+    [InlineData("Left([K],10)")]
+    [InlineData("Abs([K])")]
+    [InlineData("IIf([K]>[K2],[K],[K2])")]
+    [InlineData("IIf([Id]=1,IIf([K]>[K2],[K],[K2]),Null)")]
+    [InlineData("DateSerial(Year(IIf([Id]=1,[K],#1/1/2020#)),1,2)")]
+    [InlineData("IIf([K] Is Null,#1/1/2020#,#1/2/2020#)")]   // a DATETIME2 read on the way to a date
+    [InlineData("IIf(IsNull([K]),#1/1/2020#,#1/2/2020#)")]
+    [InlineData("IIf([K]=[K2],#1/1/2020#,#1/2/2020#)")]
+    [InlineData("IIf([K]<>[K2],#1/1/2020#,#1/2/2020#)")]
+    [InlineData("IIf([K]<[K2],#1/1/2020#,#1/2/2020#)")]
+    [InlineData("IIf([K]<=[K2],#1/1/2020#,#1/2/2020#)")]
+    [InlineData("IIf([K]>=[K2],#1/1/2020#,#1/2/2020#)")]
+    [InlineData("IIf([Id]=1,IIf([K]=Null,#1/1/2020#,#1/2/2020#),Null)")]
+    [InlineData("IIf([Id]=1,IIf([K]>[D1],#1/1/2020#,#1/2/2020#),Null)")]
+    [InlineData("IIf([Id]=1,IIf([K]>#1/1/2020#,#1/1/2020#,#1/2/2020#),Null)")]
+    [InlineData("IIf([Id]=1,IIf([K]<>Null,#1/1/2020#,#1/2/2020#),Null)")]
+    [InlineData("IIf([Id]=1,IIf([K]>1,#1/1/2020#,#1/2/2020#),Null)")]
+    [InlineData("IIf([Id]=1,IIf([Id]>[K],#1/1/2020#,#1/2/2020#),Null)")]
+    [InlineData("IIf([Id]=1,IIf(Null<>[K],#1/1/2020#,#1/2/2020#),Null)")]
+    [InlineData("IIf([Id]=1,#1/1/2020#,IIf([Id]=1,Null,Null))")]
+    [InlineData("IIf([Id]=1,[K],IIf([Id]=1,Null,Null))")]
+    [InlineData("IIf([Id]=1,IIf([Id]=1,Null,Null),Null)")]
+    [InlineData("IIf([Id]=1,IIf([Id]=1,[K],Null),[K2])")]
+    [InlineData("IIf([K]>IIf([Id]=1,[D1],Null),#1/1/2020#,#1/2/2020#)")]
+    [InlineData("IIf([Id]=1,DateSerial(2020,Month([K]),Day([K])),Null)")]
+    [InlineData("IIf([Id]=1,TimeSerial(Hour([K]),Minute([K]),Second([K])),Null)")]
+    [InlineData("IIf([Id]=1,DateSerial(2020,1,Weekday([K])),Null)")]
+    [InlineData("IIf([Id]=1,Null,Null)")]
+    [InlineData("Null")]                      // refused by type
+    [InlineData("[K]+1")]
+    [InlineData("[K]-[K2]")]
+    [InlineData("IIf([Id]=1,[K],[D1])")]
+    [InlineData("IIf([Id]=1,[K],[K2]+1)")]
+    [InlineData("Choose(1,[K],Null)")]
+    public void Stores_a_calculated_datetime2_as_ace_does(string expression) =>
+        CompareDateTime2(expression, mayRefuse: false,
+            "INSERT INTO T (Id, K, K2, D1, A) VALUES (1, '2021-03-04 05:06:07.1234567', '1850-12-31 23:59:59', #3/4/2021 05:06:07#, '5/6/2021 07:08:09.25')",
+            "INSERT INTO T (Id) VALUES (2)");
+
+    // A DATETIME2 compared with a Null: an error where the comparison is reached, and none where a guard keeps it away.
+    [Theory]
+    [InlineData("IIf([K]>[K2],#1/1/2020#,#1/2/2020#)")]
+    [InlineData("IIf([K2]=[K],#1/1/2020#,#1/2/2020#)")]
+    [InlineData("IIf([K]<>[D1],#1/1/2020#,#1/2/2020#)")]
+    [InlineData("IIf([D1]<[K],#1/1/2020#,#1/2/2020#)")]
+    [InlineData("IIf([K2] Is Null,[K],IIf([K]>[K2],[K],[K2]))")]
+    [InlineData("IIf([K2] Is Not Null And [K]>[K2],[K2],[K])")]
+    [InlineData("IIf([K]>[K2] And [K2] Is Not Null,[K2],[K])")]
+    [InlineData("IIf([K2] Is Null Or [K]>[K2],[K],[K2])")]
+    [InlineData("DateSerial(Year([K2]),1,1)")]
+    [InlineData("TimeSerial(1,Minute([K2]),1)")]
+    [InlineData("IIf([K2] Is Null,[D1],DateSerial(Year([K2]),1,1))")]
+    public void Compares_a_datetime2_with_null_as_ace_does(string expression) =>
+        CompareDateTime2(expression, mayRefuse: false, "INSERT INTO T (Id, K) VALUES (1, '2021-03-04 05:06:07.1234567')");
+
+    // What ACE stores for an In over a DATETIME2 and one compared with text, LibRed refuses (page-02e): a Null is In a date.
+    [Theory]
+    [InlineData("IIf([K] In ([K2]),#1/1/2020#,#1/2/2020#)")]
+    [InlineData("IIf([K2] In ([K]),#1/1/2020#,#1/2/2020#)")]
+    [InlineData("IIf([K]>[A],#1/1/2020#,#1/2/2020#)")]
+    public void Refuses_a_datetime2_comparison_ace_answers_its_own_way(string expression) =>
+        CompareDateTime2(expression, mayRefuse: true,
+            "INSERT INTO T (Id, K, A) VALUES (1, '2021-03-04 05:06:07.1234567', '5/6/2021 07:08:09')");
+
+    // Text as a DATETIME2, in the regional settings: the date ACE stores, or a refusal, never another date.
+    [Theory]
+    [InlineData("3/4/2021")]
+    [InlineData("3/4/21")]
+    [InlineData("2021-03-04")]
+    [InlineData("2021-03-04 05:06:07")]
+    [InlineData("2021-03-04 05:06:07.1234567")]
+    [InlineData("2021-03-04 05:06:07.12345678")]
+    [InlineData("2021-03-04T05:06:07")]
+    [InlineData("05:06:07")]
+    [InlineData("05:06:07.5")]
+    [InlineData("4 Mar 2021 5:06 PM")]
+    [InlineData("3.4.2021")]
+    [InlineData("12.5")]
+    [InlineData("12")]
+    [InlineData("3/4")]
+    [InlineData("13/4/2021")]
+    [InlineData("4/13/2021")]
+    [InlineData("21-03-04")]
+    [InlineData("3/4/99")]
+    [InlineData("3/4/099")]
+    [InlineData("3/4/5")]
+    [InlineData("2021/3/4")]
+    [InlineData("March 2021")]
+    [InlineData("4 Mar")]
+    [InlineData("4 Mar 21")]
+    [InlineData("Mar 4, 2021")]
+    [InlineData("4-Mar-2021 17:06:07")]
+    [InlineData("3 PM")]
+    [InlineData("5:06")]
+    [InlineData("5:06.5")]
+    [InlineData("3/4/2021 5:06.25")]
+    [InlineData("5:06:07 3/4/2021")]
+    [InlineData("5:06:07 3/4/2021.5")]
+    [InlineData("3/4/2021 24:00:00")]
+    [InlineData("3/4/2021 23:59:59.99999999")]
+    [InlineData(" 3/4/2021 ")]
+    [InlineData("3/4/2021 5:06:07 PM")]
+    [InlineData("1/2/0001")]
+    public void Reads_text_as_a_calculated_datetime2_as_ace_does(string text) =>
+        CompareDateTime2("[A]", mayRefuse: true, $"INSERT INTO T (Id, A) VALUES (1, '{text}')");
+
+    private void CompareDateTime2(string expression, bool mayRefuse, params string[] rows)
+    {
+        Assert.SkipUnless(AceTestDatabase.SupportsColumnType(TestDatabases.NorthwindAccdb, "DATETIME2"),
+            AceTestDatabase.UnsupportedColumnTypeReason("DATETIME2"));
+        string path = CreatePlainTable(["ALTER TABLE T ADD COLUMN K DATETIME2", "ALTER TABLE T ADD COLUMN K2 DATETIME2", .. rows]);
+        string copy = TemporaryDatabase.CopyPath(path, "calc-dt2-");
+        try
+        {
+            string ace = DaoAppend(path, "C", 26, expression);
+            string libred = LibRedAdd(copy, ColumnSpec.Calculated("C", JetDataType.DateTimeExtended, expression));
+            output.WriteLine($"ACE: {ace}\nLibRed: {libred}");
+            if (ace != "ACCEPTED")
+            {
+                Assert.NotEqual("ACCEPTED", libred);
+                return;
+            }
+
+            (string column, string[] stored) = Stored(path);
+            output.WriteLine($"ACE stores {column} {string.Join(" ", stored)}");
+            if (stored.Any(s => !s.StartsWith("00000000", StringComparison.Ordinal)) || mayRefuse && libred != "ACCEPTED")
+            {
+                Assert.NotEqual("ACCEPTED", libred);
+                return;
+            }
+            Assert.Equal("ACCEPTED", libred);
+            (string libredColumn, string[] libredStored) = Stored(copy);
+            Assert.Equal(column, libredColumn);
+            Assert.Equal(stored, libredStored);
+        }
+        finally
+        {
+            TemporaryDatabase.Delete(path);
+            TemporaryDatabase.Delete(copy);
+        }
+
+        // The descriptor, and each row's envelope in Id order.
+        static (string Column, string[] Rows) Stored(string file)
+        {
+            using var db = JetDatabase.Open(file, JetOpenMode.Read);
+            Table t = db.OpenTable("T");
+            ColumnDef c = t.Definition.FindColumn("C")!;
+            int id = t.Definition.FindColumn("Id")!.Index;
+            var reader = new RowInserter(t.Channel, t.Definition, databaseCollation: null);
+            byte[] descriptor = TableDefinition.ReadParts(t.Channel, t.Definition.DefinitionPage).Columns[^1].Descriptor;
+            return ($"{c.CalculatedResultType} length {c.Length} descriptor {Convert.ToHexString(descriptor.AsSpan(1))}",
+                [.. t.Rows(t.DecodeOnly([id])).WithIds().OrderBy(r => r.Values[id]).Select(r =>
+                    Convert.ToHexString(RowCodec.CalculatedSlots(t.Definition, t.Channel.Format, reader.ReadRow(r.Id))[c.Index]))]);
+        }
+    }
+
+    /// <summary>A database whose table T holds Id, D1 and A, with <paramref name="statements"/> run on it by ACE.</summary>
+    private static string CreatePlainTable(string[] statements)
+    {
+        string path = TemporaryDatabase.CreatePath("calc-plain-");
+        JetDatabase.Create(path);
+        using var connection = AceTestDatabase.Open(path);
+        foreach (string sql in (string[])["CREATE TABLE T (Id LONG, D1 DATETIME, A TEXT(40))", .. statements])
+            Execute(connection, sql);
+        return path;
+    }
+
+    /// <summary>Appends a field to T, or <paramref name="to"/>, through DAO, calculated where <paramref name="expression"/>
+    /// is given.</summary>
+    private static string DaoAppend(string path, string name, int type, string? expression, string to = "T")
+    {
+        System.Data.OleDb.OleDbConnection.ReleaseObjectPool();
+        object? engine = CreateDbEngine();
+        Assert.SkipWhen(engine is null, "DAO is unavailable in this process.");
+        object database = Invoke(engine!, "OpenDatabase", path)!;
+        try
+        {
+            object tables = GetProperty(database, "TableDefs")!;
+            object table = tables.GetType().InvokeMember("Item", BindingFlags.GetProperty, null, tables, [to])!;
+            object field = Invoke(table, "CreateField", name, type)!;
+            if (expression is not null) SetProperty(field, "Expression", expression);
+            Invoke(GetProperty(table, "Fields")!, "Append", field);
+            return "ACCEPTED";
+        }
+        catch (TargetInvocationException e) { return $"refused -- {e.InnerException?.Message.Trim()}"; }
+        finally
+        {
+            Invoke(database, "Close");
+            AceTestDatabase.ReleaseAbandonedComObjects();
+        }
+    }
+
+    private static string LibRedAdd(string path, ColumnSpec column, string to = "T")
+    {
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
+        try
+        {
+            return db.AddColumn(to, column) ? "ACCEPTED" : "exists";
+        }
+        catch (LibRed.Storage.Calculated.CalculatedExpressionException e) { return $"refused -- {e.Message}"; }
     }
 
     // ACE recomputes a calculated column only when the UPDATE writes a column its expression READS, and
@@ -679,7 +1197,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                 insert.ExecuteNonQuery();
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Table t = db.OpenTable("T_C");
                 ColumnDef a = t.Definition.FindColumn("A")!;
@@ -740,7 +1258,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                 fromAce = read is DBNull ? null : read;
             }
 
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             Table t = db.OpenTable("T_C");
             object? fromLibRed = t.Rows().Single()[t.Definition.FindColumn("C")!.Index];
 
@@ -757,6 +1275,8 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
     [Theory]
     [InlineData(DbText, "a", 243)]
     [InlineData(DbText, "Ж", 243)]
+    [InlineData(DbText, "😀", 243)]            // String repeats the pair's first half
+    [InlineData(DbMemo, "😀", 300)]
     [InlineData(DbMemo, "a", 300)]
     [InlineData(DbMemo, "Ж", 300)]
     public void Stores_as_much_of_a_long_text_result_as_ace_does(int declaredType, string character, int expectedLength)
@@ -775,7 +1295,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                 insert.ExecuteNonQuery();
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Table t = db.OpenTable("T_C");
                 var values = new object?[t.Definition.Columns.Count];
@@ -795,7 +1315,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                 while (reader.Read()) fromAce.Add(reader.GetString(0));
             }
 
-            using var check = JetDatabase.Open(path, readOnly: true);
+            using var check = JetDatabase.Open(path, JetOpenMode.Read);
             Table table = check.OpenTable("T_C");
             int index = table.Definition.FindColumn("C")!.Index;
             List<object?> fromLibRed = [.. table.Rows().Select(r => r[index])];
@@ -811,7 +1331,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
     /// <summary>The raw stored slot for the calculated column of rows 1 and 2 — ACE's, then LibRed's.</summary>
     private static (byte[] Ace, byte[] LibRed) StoredEnvelopes(string path, string table, string column)
     {
-        using var db = JetDatabase.Open(path, readOnly: true);
+        using var db = JetDatabase.Open(path, JetOpenMode.Read);
         Table t = db.OpenTable(table);
         int index = t.Definition.FindColumn(column)!.Index;
         ColumnDef id = t.Definition.FindColumn("Id")!;
@@ -850,14 +1370,14 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
             Assert.Contains("CMemo", created);
             SeedAndReadWithAce(path, ["CMemo"]);
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Table table = db.OpenTable("T_CMemo");
                 RowId first = table.Rows().WithIds().First().Id;
                 table.Delete(first);
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: true))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Read))
             {
                 Table table = db.OpenTable("T_CMemo");
                 int index = table.Definition.FindColumn("CMemo")!.Index;
@@ -1114,7 +1634,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
 
             // And LibRed must not read an error back as Null: the payload is empty in both cases, so only
             // the status tells them apart, and a wrong answer here is invisible.
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             var ex = Assert.Throws<LibRed.Storage.Calculated.CalculatedExpressionException>(
                 () => db.OpenTable("T_CvNull").Rows().ToList());
             output.WriteLine($"  LibRed reads it as: {ex.Message}");
@@ -1159,14 +1679,14 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
             Assert.Equal(11u, BitConverter.ToUInt32(sevenByZero, 0));
             Assert.Equal(6u, BitConverter.ToUInt32(zeroByZero, 0));
 
-            using (var db = JetDatabase.Open(path, readOnly: true))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Read))
             {
                 var read = Assert.Throws<LibRed.Storage.Calculated.CalculatedExpressionException>(
                     () => db.OpenTable("T_Div0").Rows().ToList());
                 output.WriteLine($"  LibRed reads it as: {read.Message}");
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Table t = db.OpenTable("T_Div0");
                 var values = new object?[t.Definition.Columns.Count];
@@ -1206,7 +1726,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                 }
             Invoke(database, "Close");
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 foreach ((string name, _, _, _) in LikeColumns)
                 {
                     Table t = db.OpenTable("T_" + name);
@@ -1406,7 +1926,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
             }
             Invoke(database, "Close");
 
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             var lengths = new List<int>();
             foreach (string name in made)
             {
@@ -1612,6 +2132,32 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
         ("PIifColWr", DbBoolean,  0, "IIf([Qty]>=0,[Qty],0) = \"7.0\""),          // an IIf returning the column, written text
         ("PColColTx", DbBoolean,  0, "[A] = [Qty]"),                            // a number column beside a text column
         ("PCurEqTxt", DbBoolean,  0, "[Price] = Left(\"1.00005\",7)"),
+        // A number written with a leading point.
+        ("PLeadPt",   DbDouble,   0, ".5*[Qty]"),
+        ("PLeadPtE",  DbDouble,   0, ".5e2+[Qty]"),
+        ("PLeadNeg",  DbDouble,   0, "-.5+[Qty]"),
+        ("PLeadExp",  DbDouble,   0, ".5E-1*[Qty]"),
+        // Text beside a Null: each text, each operator, and text past a Double.
+        ("PTxNSub",   DbDouble,   0, "\"abc\" - [Qty]"),
+        ("PTxNDiv",   DbDouble,   0, "\"abc\" / [Qty]"),
+        ("PTxNAdd",   DbDouble,   0, "\"abc\" + [Qty]"),
+        ("PTxNEmpty", DbDouble,   0, "\"\" * [Qty]"),
+        ("PTxNSpace", DbDouble,   0, "\" \" * [Qty]"),
+        ("PTxNDate",  DbDouble,   0, "\"1/1/2020\" * [Qty]"),
+        ("PTxNBig",   DbDouble,   0, "\"1e400\" * [Qty]"),
+        // A unary plus gives its operand's value, but computed rather than written.
+        ("PPosTx",    DbBoolean,  0, "+\"7.0\" = 7"),
+        ("PPosNum",   DbBoolean,  0, "\"7.0\" = +7"),
+        ("PPosNumE",  DbBoolean,  0, "+7 = \"7\""),
+        ("PPosColTx", DbBoolean,  0, "+[Qty] = \"7\""),
+        ("PPosColA",  DbBoolean,  0, "[A] > +1"),
+        ("PPosFalse", DbBoolean,  0, "[A] <> +False"),
+        ("PPosQty",   DbLong,     0, "+[Qty]"),
+        ("PPosPrice", DbDouble,   0, "+[Price] + [Qty]/32"),   // still a Currency
+        ("PPosA",     DbText,    40, "+[A]"),
+        ("PPosBool",  DbText,    40, "+IsNull([A])"),
+        ("PPosBoolX", DbText,    40, "+IsNull([A]) & \"x\""),
+        ("PPosDate",  DbDate,     0, "+[D1]"),
     ];
 
     [Fact]
@@ -1661,7 +2207,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                     }
 
                 var refused = new HashSet<int>();
-                using (var db = JetDatabase.Open(path, readOnly: false))
+                using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 {
                     Table t = db.OpenTable(table);
                     foreach (var row in Matrix)
@@ -1755,6 +2301,15 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                 "PAtMinus row 1", "PAtMinus row 2", "PAtMinus row 3", "PAtMinus row 5",
                 "PIifLitTx row 1", "PIifLitTx row 2", "PIifLitTx row 3", "PIifLitTx row 4", "PIifLitTx row 5",
                 "PIifColWr row 3", "PIifColWr row 4",
+                // Text that is not a number beside a number or a Null, under -, / and *: an error on every row, the Null
+                // row too; under + the Null row is Null.
+                "PTxNSub row 1", "PTxNSub row 2", "PTxNSub row 3", "PTxNSub row 4", "PTxNSub row 5",
+                "PTxNDiv row 1", "PTxNDiv row 2", "PTxNDiv row 3", "PTxNDiv row 4", "PTxNDiv row 5",
+                "PTxNAdd row 1", "PTxNAdd row 2", "PTxNAdd row 3", "PTxNAdd row 5",
+                "PTxNEmpty row 1", "PTxNEmpty row 2", "PTxNEmpty row 3", "PTxNEmpty row 4", "PTxNEmpty row 5",
+                "PTxNSpace row 1", "PTxNSpace row 2", "PTxNSpace row 3", "PTxNSpace row 4", "PTxNSpace row 5",
+                "PTxNDate row 1", "PTxNDate row 2", "PTxNDate row 3", "PTxNDate row 4", "PTxNDate row 5",
+                "PTxNBig row 1", "PTxNBig row 2", "PTxNBig row 3", "PTxNBig row 4", "PTxNBig row 5",
             ], aceCannotReadItself);
             // What ACE refuses to write, a Text result whose expression raises an error, pinned the same way: a '$' form
             // over Null, String$ of the empty string, Choose past its arms over Null, and a Boolean plus text that is not
@@ -1827,7 +2382,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                     }
 
                 var refused = new HashSet<int>();
-                using (var db = JetDatabase.Open(path, readOnly: false))
+                using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 {
                     Table t = db.OpenTable(table);
                     foreach (var row in SearchRows)
@@ -2152,7 +2707,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
             // Dropping a column an expression READS is refused -- deliberately unlike ACE, which accepts it
             // and leaves a calculated column nothing can evaluate or repair. Dropping the calculated column
             // first is the way through, and then the referenced column goes freely.
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var refused = Assert.Throws<InvalidOperationException>(
                     () => db.DropColumn("T_LibRetype", "Qty"));
@@ -2166,7 +2721,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
 
             void Apply(string label, Action<JetDatabase> operation)
             {
-                using var db = JetDatabase.Open(path, readOnly: false);
+                using var db = JetDatabase.Open(path, JetOpenMode.Default);
                 operation(db);
                 output.WriteLine($"  {label} applied");
             }
@@ -2183,7 +2738,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "calc-rewrite-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("CalcRewrite",
                 [
@@ -2256,7 +2811,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
     {
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             ColumnDef? c = db.OpenTable(table).Definition.FindColumn(column);
             if (c is null) return "(column gone)";
             return $"{c.CalculatedExpression ?? "(none)"} / {c.CalculatedResultType?.ToString() ?? "(none)"}";

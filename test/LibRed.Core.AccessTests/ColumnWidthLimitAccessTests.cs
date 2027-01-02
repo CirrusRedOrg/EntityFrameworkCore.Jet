@@ -65,7 +65,7 @@ public class ColumnWidthLimitAccessTests : TempDatabaseTest
         ColumnSpec[] specs = FixedRegion(guids, textWidth);
 
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "record-cap-");
-        using (var database = JetDatabase.Open(path, readOnly: false))
+        using (var database = JetDatabase.Open(path, JetOpenMode.Default))
         {
             if (!allowed)
             {
@@ -93,7 +93,7 @@ public class ColumnWidthLimitAccessTests : TempDatabaseTest
             .Select(i => new ColumnSpec($"V{i}", JetDataType.Text, 510, IsFixedLength: false))
             .ToList();
 
-        using (var database = JetDatabase.Open(path, readOnly: false))
+        using (var database = JetDatabase.Open(path, JetOpenMode.Default))
         {
             // 4080 declared bytes, all variable — far past the record cap as a sum, and legal.
             database.CreateTable("W", wide);
@@ -133,7 +133,7 @@ public class ColumnWidthLimitAccessTests : TempDatabaseTest
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "record-cap-calc-");
         try
         {
-            using (var database = JetDatabase.Open(path, readOnly: false)) database.CreateTable("W", FixedRegion(guids, textWidth));
+            using (var database = JetDatabase.Open(path, JetOpenMode.Default)) database.CreateTable("W", FixedRegion(guids, textWidth));
 
             object db = Invoke(engine!, "OpenDatabase", path)!;
             try
@@ -176,7 +176,7 @@ public class ColumnWidthLimitAccessTests : TempDatabaseTest
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "record-cap-calc-lib-");
         try
         {
-            using var database = JetDatabase.Open(path, readOnly: false);
+            using var database = JetDatabase.Open(path, JetOpenMode.Default);
             database.CreateTable("W", FixedRegion(guids, textWidth));
             try { database.AddColumn("W", ColumnSpec.Calculated("C", JetDataType.Int32, "1+1")); }
             catch (NotSupportedException) { return Outcome.Unopenable; }
@@ -216,7 +216,7 @@ public class ColumnWidthLimitAccessTests : TempDatabaseTest
     private static JetDatabase Fresh(out string path)
     {
         path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "column-width-");
-        var database = JetDatabase.Open(path, readOnly: false);
+        var database = JetDatabase.Open(path, JetOpenMode.Default);
         database.CreateTable("T",
             [Id, new ColumnSpec("Value", JetDataType.Text, 100, IsFixedLength: false)], primaryKey: ["Id"]);
         database.OpenTable("T").Insert([1, "hello"]);

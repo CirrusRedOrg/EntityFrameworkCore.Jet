@@ -27,7 +27,7 @@ public class CreateTableAccessTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateTable("Widgets", [
                     new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
                     new ColumnSpec("Name", JetDataType.Text, 510, IsFixedLength: false),
@@ -52,7 +52,7 @@ public class CreateTableAccessTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateTable("Widgets", [
                     new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
                     new ColumnSpec("Name", JetDataType.Text, 510, IsFixedLength: false),
@@ -75,7 +75,7 @@ public class CreateTableAccessTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Widgets", [
                     new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
@@ -101,7 +101,7 @@ public class CreateTableAccessTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Memos", [
                     new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
@@ -137,7 +137,7 @@ public class CreateTableAccessTests
         string pad = new string('x', 180);
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Big", [
                     new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
@@ -174,7 +174,7 @@ public class CreateTableAccessTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Auto", [
                     new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true, IsAutoNumber: true),
@@ -210,7 +210,7 @@ public class CreateTableAccessTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Parent",
                     [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true)],
@@ -252,7 +252,7 @@ public class CreateTableAccessTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Par",
                     [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true)], primaryKey: ["Id"]);
@@ -285,7 +285,7 @@ public class CreateTableAccessTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Par",
                     [new ColumnSpec("A", JetDataType.Int32, 4, IsFixedLength: true),
@@ -320,7 +320,7 @@ public class CreateTableAccessTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("T",
                     [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
@@ -359,7 +359,7 @@ public class CreateTableAccessTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("T",
                     [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
@@ -398,7 +398,7 @@ public class CreateTableAccessTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("T",
                     [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
@@ -439,7 +439,7 @@ public class CreateTableAccessTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateTable("T",
                     [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
                      new ColumnSpec("Age", JetDataType.Int32, 4, IsFixedLength: true),
@@ -478,7 +478,7 @@ public class CreateTableAccessTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateTable("T",
                     [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
                      new ColumnSpec("Age", JetDataType.Int32, 4, IsFixedLength: true)],
@@ -509,7 +509,7 @@ public class CreateTableAccessTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Wide",
                     Enumerable.Range(0, n)
@@ -540,7 +540,7 @@ public class CreateTableAccessTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateTable("Widgets", [
                     new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
                 ], primaryKey: ["Id"]);

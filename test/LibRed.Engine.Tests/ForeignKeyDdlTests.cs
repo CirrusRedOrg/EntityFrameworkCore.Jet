@@ -16,7 +16,7 @@ public class ForeignKeyDdlTests
         string path = TemporaryDatabase.CopyPath(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "fk-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(db);
                 engine.ExecuteNonQuery("CREATE TABLE `Parent` (`Id` INTEGER PRIMARY KEY, `Name` VARCHAR(50))");
@@ -67,7 +67,7 @@ public class ForeignKeyDdlTests
         string path = TemporaryDatabase.CopyPath(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "colref-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(db);
                 engine.ExecuteNonQuery("CREATE TABLE `P` (`Id` INTEGER PRIMARY KEY)");
@@ -97,7 +97,7 @@ public class ForeignKeyDdlTests
         string path = TemporaryDatabase.CopyPath(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "uq-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery(
                     "CREATE TABLE `U` (`Id` INTEGER PRIMARY KEY, `Code` VARCHAR(20) UNIQUE, " +
                     "`A` INTEGER, `B` INTEGER, CONSTRAINT `UQ_AB` UNIQUE (`A`, `B`))");
@@ -123,7 +123,7 @@ public class ForeignKeyDdlTests
         string path = TemporaryDatabase.CopyPath(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "fkcomp-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(db);
                 engine.ExecuteNonQuery("CREATE TABLE `P` (`A` INTEGER, `B` INTEGER, CONSTRAINT `PK_P` PRIMARY KEY (`A`, `B`))");
@@ -157,7 +157,7 @@ public class ForeignKeyDdlTests
         string path = TemporaryDatabase.CopyPath(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "fkself-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(db);
                 engine.ExecuteNonQuery(
@@ -187,7 +187,7 @@ public class ForeignKeyDdlTests
         string path = TemporaryDatabase.CopyPath(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "fkselfunique-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
             engine.ExecuteNonQuery("CREATE TABLE `O` (`Id` INTEGER PRIMARY KEY)");
             var error = Assert.Throws<InvalidOperationException>(() => engine.ExecuteNonQuery(
@@ -208,7 +208,7 @@ public class ForeignKeyDdlTests
         string path = TemporaryDatabase.CopyPath(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "fkord-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(db);
                 engine.ExecuteNonQuery("CREATE TABLE `P` (`Id` INTEGER PRIMARY KEY)");
@@ -240,7 +240,7 @@ public class ForeignKeyDdlTests
         string path = TemporaryDatabase.CopyPath(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "fkblock-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
             engine.ExecuteNonQuery("CREATE TABLE P (Id LONG CONSTRAINT pkP PRIMARY KEY)");
             engine.ExecuteNonQuery(create);
@@ -271,7 +271,7 @@ public class ForeignKeyDdlTests
         string path = TemporaryDatabase.CopyPath(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "fknoblock-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(db);
                 engine.ExecuteNonQuery("CREATE TABLE P (Id LONG CONSTRAINT pkP PRIMARY KEY, N LONG)");
@@ -283,7 +283,7 @@ public class ForeignKeyDdlTests
             }
             LibRed.Core.Tests.TestDatabases.MakeRelationshipBlockPlain(path, "C", "fkCP");
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(db);
                 Assert.True(db.Catalog.ForeignKeysOf("C").Single().IsEnforced);   // as MSysRelationships has it

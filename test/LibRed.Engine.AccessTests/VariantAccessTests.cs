@@ -111,7 +111,7 @@ public class VariantAccessTests(ITestOutputHelper output) : AceQueryParityTest(o
         });
         string libred = MadeTable(path => UnderUserCulture(() =>
         {
-            using var database = JetDatabase.Open(path, readOnly: false);
+            using var database = JetDatabase.Open(path, JetOpenMode.Default);
             return new QueryEngine(database).ExecuteNonQuery(query);
         }));
 
@@ -126,7 +126,7 @@ public class VariantAccessTests(ITestOutputHelper output) : AceQueryParityTest(o
         try
         {
             run(path);
-            using var database = JetDatabase.Open(path, readOnly: true);
+            using var database = JetDatabase.Open(path, JetOpenMode.Read);
             var table = database.Catalog.FindTable("W")!;
             return $"[{string.Join(", ", table.Columns.Select(c => $"{c.Name} {c.Type}({c.Length})"))}] "
                 + Rows(new QueryEngine(database).ExecuteQuery("SELECT * FROM W").Rows);

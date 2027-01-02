@@ -113,7 +113,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
                 string snapshot = TemporaryDatabase.CopyPath(path, "continuous-live-");
                 try
                 {
-                    using var database = JetDatabase.Open(snapshot, readOnly: true);
+                    using var database = JetDatabase.Open(snapshot, JetOpenMode.Read);
                     var free = PageGroupProbeTest.GlobalFree(database.OpenTable("Bulk"), 256);
                     output.WriteLine($"{label} live free: {string.Join(",", free.Where(p => p >= 140 && p < 240).Order())}");
                 }
@@ -136,7 +136,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
                 report.AppendLine($"LibRed placement: {PageGroupProbeTest.Runs(libred)}");
                 foreach (string path in new[] { ace, libred })
                 {
-                    using var database = JetDatabase.Open(path, readOnly: true);
+                    using var database = JetDatabase.Open(path, JetOpenMode.Read);
                     Table bulk = database.OpenTable("Bulk");
                     foreach (var index in bulk.Definition.Indexes)
                         report.AppendLine($"{(path == ace ? "ACE" : "LibRed")} {index.Name} pages: {string.Join(",", bulk.UsageMap.PagesInMap(index.UsageMap.Row, index.UsageMap.Page))}");
@@ -156,9 +156,8 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
     /// transactions, every other group rolled back and then run again, the rest committed.</summary>
     [Theory]
     [InlineData(Ace12, false)]
-    // Open: a Jet 4 file differs at three statements (see the Jet 4 step run), and a run in transactions past its
-    // first 96 statements.
-    [InlineData(Jet4, false, Explicit = true)]
+    [InlineData(Jet4, false)]
+    // Open: a run in transactions refuses DELETE FROM SelfRef in ACE, the table in use (libred-jet-locking).
     [InlineData(Ace12, true, Explicit = true)]
     [InlineData(Ace12, true, 12, Explicit = true)] // prefixes locate where a run in transactions diverges
     [InlineData(Ace12, true, 24, Explicit = true)]
@@ -487,6 +486,89 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
             dao: kind == "complex");
     }
 
+    /// <summary>Writes to append-only memos, each adding a version to the table's hidden history: text of every storage
+    /// form, rows refused after their versions are recorded, loads that split the history's three indexes, deletes that
+    /// take the versions with their rows or leave them, and the retypes and drops that end a history. Through DAO, as
+    /// ACE's OLE DB provider cannot write such a memo.</summary>
+    [Theory]
+    [InlineData("INSERT INTO T (ID, R, M1, M2) VALUES (1, 1, 'a', 'x')", "UPDATE T SET M1 = 'b'", "UPDATE T SET M2 = 'y', M1 = 'c'",
+        "UPDATE T SET M1 = NULL, M2 = ''", "UPDATE T SET N = 5", "INSERT INTO T (ID, R) VALUES (2, 1)")]
+    [InlineData("INSERT INTO T (ID, R, M1, M2) SELECT 1, 1, String(40, 'k'), String(300, 'm') FROM One", "UPDATE T SET M1 = M1 & 'z', M2 = M2 & 'z'")]
+    [InlineData("INSERT INTO T (ID, R, M1, M2) SELECT 1, 1, String(1500, 'k'), String(1900, 'm') FROM One", "UPDATE T SET M1 = String(1501, 'k'), M2 = String(1901, 'm')",
+        "UPDATE T SET M1 = 'short'")]
+    [InlineData("INSERT INTO T (ID, R, M1, M2) SELECT 1, 1, String(9000, 'k'), String(7000, 'm') FROM One", "UPDATE T SET M1 = String(9001, 'k'), M2 = String(7001, 'm')",
+        "UPDATE T SET M1 = 'short'", "UPDATE T SET M2 = NULL")]
+    [InlineData("INSERT INTO T (ID, R, M1) VALUES (1, 1, 'a')", "INSERT INTO T (ID, R, M1) SELECT 1, 1, String(9000, 'k') FROM One",
+        "INSERT INTO T (ID, M1, M2) SELECT 2, String(1500, 'k'), 'x' FROM One", "UPDATE T SET M1 = 'b', R = NULL", "INSERT INTO T (ID, R, M1) VALUES (3, 1, 'c')")]
+    [InlineData(Load, "DELETE FROM T WHERE ID < 600", LoadMore, "DELETE FROM T", LoadMore)]
+    [InlineData("INSERT INTO T (ID, R, M1, M2) VALUES (1, 1, 'a', 'x')", "DROP TABLE T")]
+    // Open. Each but the first and the DROP COLUMN differs over plain memos too, if on fewer pages.
+    // An UPDATE with no WHERE visits the rows by the primary key through ACE, and one with a WHERE in the table's order;
+    // the order shows in the versions. Whether it accounts for every page that differs is not established.
+    [InlineData(Load, "UPDATE T SET M1 = M1 & 'z'", Explicit = true)]
+    [InlineData(Load, "UPDATE T SET M1 = M1 & 'z', M2 = 'n' WHERE ID MOD 3 = 0", "DELETE FROM T WHERE ID MOD 4 = 0", LoadMore, Explicit = true)]
+    // ACE writes a replaced chain's unwritten page when its column's turn comes, after an earlier column's new chain.
+    [InlineData("INSERT INTO T (ID, R, M1, M2) SELECT 1, 1, String(1500, 'k'), String(9000, 'm') FROM One",
+        "UPDATE T SET M1 = String(9000, 'q'), M2 = String(1500, 'r')", Explicit = true)]
+    // The table's definition and properties differ, and its MSysObjects row; the catalog read back agrees
+    // (AppendOnlyDropAccessTests). Not traced byte by byte.
+    [InlineData(Load, "ALTER TABLE T ALTER COLUMN M1 TEXT(50)", "UPDATE T SET M1 = 'b', M2 = 'y' WHERE ID < 50", Explicit = true)]
+    [InlineData(Load, "ALTER TABLE T ALTER COLUMN M1 MEMO", "ALTER TABLE T ALTER COLUMN M2 MEMO", "UPDATE T SET M1 = 'b' WHERE ID < 50", Explicit = true)]
+    [InlineData(Load, "ALTER TABLE T DROP COLUMN M1", "UPDATE T SET M2 = 'y' WHERE ID < 50", "ALTER TABLE T DROP COLUMN M2", Explicit = true)]
+    // One bit on a page that held the dropped tables' usage maps.
+    [InlineData(Load, "DROP TABLE T", Explicit = true)]
+    public void Writes_to_append_only_memos_leave_libred_and_ace_with_the_same_file(params string[] statements)
+    {
+        // Only the Microsoft 365 runtime has DATETIME2, which tells it from ACE 2010 and the 2016 redistributable.
+        if (statements.Any(s => s.StartsWith("UPDATE T SET M1 = String(9001", StringComparison.Ordinal)))
+            Assert.SkipUnless(AceTestDatabase.SupportsColumnType(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "DATETIME2"),
+                "ACE 2010 cannot update an append-only memo to text that takes more than one page (\"Reserved error (-1517)\").");
+        AssertSameFile(CreateThroughDao(Ace12, database =>
+        {
+            dynamic db = database;
+            db.Execute("CREATE TABLE One (D LONG)", 128);
+            db.Execute("INSERT INTO One VALUES (1)", 128);
+            db.Execute("CREATE TABLE Digit (D LONG)", 128);
+            for (int d = 0; d < 10; d++) db.Execute($"INSERT INTO Digit VALUES ({d})", 128);
+            db.Execute("CREATE TABLE T (ID LONG CONSTRAINT pkT PRIMARY KEY, M1 MEMO, M2 MEMO, N LONG, R LONG NOT NULL)", 128);
+            foreach (string memo in new[] { "M1", "M2" })
+            {
+                db.TableDefs["T"].Fields[memo].AllowZeroLength = true;
+                db.TableDefs["T"].Fields[memo].AppendOnly = true;
+            }
+        }), statements, dao: true);
+    }
+
+    /// <summary>A thousand rows loaded into append-only memos, from each of the eight places a file can end in an
+    /// eight-page group: the history gives back its unused group pages after each version, and the table keeps its own.
+    /// With <paramref name="width"/> 9 some of the text takes long-value pages among theirs.</summary>
+    [Theory]
+    [MemberData(nameof(WidthsAndFillers))]
+    public void A_load_of_append_only_memos_leaves_libred_and_ace_with_the_same_file(int width, int filler) =>
+        AssertSameFile(CreateThroughDao(Ace12, database =>
+        {
+            dynamic db = database;
+            db.Execute("CREATE TABLE Filler (A TEXT(255), B TEXT(255), C TEXT(255), D TEXT(255), E TEXT(255), F TEXT(255), G TEXT(255))", 128);
+            string wide = string.Join(", ", Enumerable.Repeat($"'{string.Concat(Enumerable.Repeat("\u0416\u4E2D", 127))}'", 7));
+            for (int i = 0; i < filler; i++) db.Execute($"INSERT INTO Filler VALUES ({wide})", 128);
+            db.Execute("CREATE TABLE Digit (D LONG)", 128);
+            for (int d = 0; d < 10; d++) db.Execute($"INSERT INTO Digit VALUES ({d})", 128);
+            db.Execute("CREATE TABLE T (ID LONG CONSTRAINT pkT PRIMARY KEY, M1 MEMO, M2 MEMO, N LONG, R LONG NOT NULL)", 128);
+            foreach (string memo in new[] { "M1", "M2" })
+            {
+                db.TableDefs["T"].Fields[memo].AllowZeroLength = true;
+                db.TableDefs["T"].Fields[memo].AppendOnly = true;
+            }
+        }), [Load.Replace("b.D * 9", $"b.D * {width}", StringComparison.Ordinal)], dao: true);
+
+    public static MatrixTheoryData<int, int> WidthsAndFillers => new([0, 9], [0, 1, 2, 3, 4, 5, 6, 7]);
+
+    private const string Load = "INSERT INTO T (ID, R, M1, M2) SELECT a.D * 100 + b.D * 10 + c.D, 1, 'text ' & a.D & b.D & c.D, String(b.D * 9, 'm') " +
+        "FROM Digit a, Digit b, Digit c ORDER BY 1";
+
+    private const string LoadMore = "INSERT INTO T (ID, R, M1) SELECT 2000 + b.D * 10 + c.D, 1, String(c.D * 200, 'k') FROM Digit b, Digit c " +
+        "WHERE 2000 + b.D * 10 + c.D NOT IN (SELECT ID FROM T) ORDER BY 1";
+
     /// <summary>Which free-map page a single-page long value goes to: one of up to 256 bytes takes the map's first page,
     /// a larger one only its last, and a fresh page when the last has no room though an earlier one has — over a map
     /// whose last page is not the one written last, and over the pages a DELETE freed.</summary>
@@ -614,7 +696,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
     /// <summary>The named object's <c>MSysObjects.DateUpdate</c>.</summary>
     private static DateTime DateUpdate(string path, string name)
     {
-        using var database = JetDatabase.Open(path, readOnly: true);
+        using var database = JetDatabase.Open(path, JetOpenMode.Read);
         Table objects = database.OpenTable("MSysObjects");
         int nameAt = objects.Definition.RequireColumn("Name").Index, updateAt = objects.Definition.RequireColumn("DateUpdate").Index;
         return (DateTime)objects.Rows().Single(v => v[nameAt] as string == name)[updateAt]!;
@@ -816,7 +898,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
 
         static string State(string path)
         {
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             Catalog.TableDefinition wide = db.Catalog.FindTable("Wide")!;
             (int row, int page) = db.Channel.ReadPage(wide.DefinitionPage).ReadRecordPointer(db.Format.TdefFreePagesOffset);
             (IO.PageBuffer holder, _, DataPage.RowSlot slot) = Storage.UsageMap.ReadRecord(db.Channel, row, page, "free");
@@ -833,14 +915,15 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
         }
     }
 
-    // PROBE: rows inserted in key order, zeros of key 0 then 300 of key 1, into an index made before (indexFirst) or
-    // after: whether a leaf the new key would store at a smaller prefix takes it or splits.
-    [Theory(Explicit = true)]
+    /// <summary>Rows inserted in key order, <paramref name="zeros"/> of key 0 then 300 of key 1, into an index made
+    /// before them (<paramref name="indexFirst"/>) or built over them after: key 1 arrives at the right edge of a leaf
+    /// of key 0's duplicates, which could store it at a smaller prefix or split.</summary>
+    [Theory]
     [InlineData(2304, true)]
     [InlineData(2304, false)]
     [InlineData(2604, true)]
     [InlineData(2604, false)]
-    public void Probe_a_new_key_at_the_right_edge_of_a_leaf_of_duplicates(int zeros, bool indexFirst)
+    public void A_new_key_at_the_right_edge_of_a_leaf_of_duplicates_leaves_libred_and_ace_with_the_same_file(int zeros, bool indexFirst)
     {
         const string n = "a.D * 1000 + b.D * 100 + c.D * 10 + d.D";
         string insert = $"INSERT INTO T (Id, G) SELECT {n}, IIf({n} < {zeros}, 0, 1) FROM Digit a, Digit b, Digit c, Digit d "
@@ -882,7 +965,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
 
         static string[] Leaves(string path)
         {
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             Catalog.TableDefinition wide = db.Catalog.FindTable("Wide")!;
             IndexDef grp = wide.Indexes.Single(i => i.Name == "ixWideGrp");
             var result = new List<string>();
@@ -955,7 +1038,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
         // The page's slot entries, then each run of non-zero bytes between its slot directory and its lowest record.
         static string NonZero(string path, int number)
         {
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             JetFormatBase format = db.Format;
             byte[] page = db.Channel.ReadPage(number).Span.ToArray();
             int rows = BinaryPrimitives.ReadUInt16LittleEndian(page.AsSpan(0x0C));
@@ -975,14 +1058,14 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
 
         static string FreeBelowEnd(string path)
         {
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             int pages = db.Channel.PageCount;
             return string.Join(",", PageGroupProbeTest.GlobalFree(db.OpenTable("MSysObjects"), pages).Where(p => p < pages).Order());
         }
 
         static string Maps(string path)
         {
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             JetFormatBase format = db.Format;
             Catalog.TableDefinition wide = db.Catalog.FindTable("Wide")!;
             IO.PageBuffer tdef = db.Channel.ReadPage(wide.DefinitionPage);
@@ -1089,7 +1172,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
             string decoded = TemporaryDatabase.CopyPath(origin, "p2-cat-");
             try
             {
-                using var database = JetDatabase.Open(decoded, readOnly: true);
+                using var database = JetDatabase.Open(decoded, JetOpenMode.Read);
                 log.AppendLine(CultureInfo.InvariantCulture, $"LibRed catalog root page (page 0 0x20, decoded): {database.DefinitionPage.CatalogRootPage}");
             }
             finally { TemporaryDatabase.Delete(decoded); }
@@ -1149,8 +1232,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
     [InlineData(0)]
     [InlineData(138)]
     [InlineData(-1)] // The bulk-allocation statement, independent of corpus numbering.
-    // Open on a Jet 4 file: #230 and #231 (CREATE TABLE with constraints) and #473 (the Late table's long values).
-    [InlineData(0, Jet4, Explicit = true)]
+    [InlineData(0, Jet4)]
     public void Each_statement_leaves_libred_and_ace_with_the_same_file(int statement, int version = Ace12)
     {
         string[] statements = Statements();
@@ -1226,6 +1308,125 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
         }
     }
 
+    /// <summary>A table of one row per page, filled alternately with a second table that is then dropped, so free pages
+    /// lie in its own groups, in its first group beside pages other objects hold, and past the end; then
+    /// <paramref name="rows"/> more rows in a fresh session, taking its own groups lowest first.</summary>
+    [Theory]
+    [InlineData(Ace12, 12, 3)]
+    [InlineData(Ace12, 12, 12)]
+    [InlineData(Ace12, 20, 3)]
+    [InlineData(Ace12, 30, 6)]
+    [InlineData(Jet4, 12, 3)]
+    public void New_rows_take_the_tables_own_groups_as_ace_does(int version, int pairs, int rows)
+    {
+        const string Wide = "W1 TEXT(255), W2 TEXT(255), W3 TEXT(255), W4 TEXT(255), W5 TEXT(255), W6 TEXT(255), W7 TEXT(255)";
+        const string Values = "String(255,'a'), String(255,'b'), String(255,'c'), String(255,'d'), String(255,'e'), String(255,'f'), String(255,'g')";
+        string? origin = CreateThroughDao(version);
+        Assert.SkipWhen(origin is null, "DAO is not registered in this bitness.");
+        Assert.All(RunThroughAce(origin, [$"CREATE TABLE A (Id LONG, {Wide})", $"CREATE TABLE B (Id LONG, {Wide})",
+            .. Enumerable.Range(0, pairs).SelectMany(i => new[] { $"INSERT INTO A VALUES ({i}, {Values})", $"INSERT INTO B VALUES ({i}, {Values})" })]),
+            Assert.Null);
+        Assert.All(RunThroughAce(origin, ["DROP TABLE B"]), Assert.Null);
+        AssertSameFile(origin, [.. Enumerable.Range(100, rows).Select(i => $"INSERT INTO A VALUES ({i}, {Values})")]);
+    }
+
+    /// <summary>Pages released low (a small table dropped) and in the middle of a larger file (a range of one-row pages
+    /// deleted) in one session: the close lengthens the released-pages map over the pages released, not to the end of
+    /// the file (measured: 89 bytes in a 739-page file, the released pages reaching the 600s).</summary>
+    [Theory]
+    [InlineData(Jet4, 600)]
+    [InlineData(Ace12, 600)]
+    [InlineData(Jet4, 0)]
+    public void The_released_map_reaches_the_released_pages_not_the_end_of_the_file_as_ace_does(int version, int deleteFrom)
+    {
+        const string Wide = "W1 TEXT(255), W2 TEXT(255), W3 TEXT(255), W4 TEXT(255), W5 TEXT(255), W6 TEXT(255), W7 TEXT(255)";
+        string? origin = CreateThroughDao(version);
+        Assert.SkipWhen(origin is null, "DAO is not registered in this bitness.");
+        Assert.All(RunThroughAce(origin, ["CREATE TABLE S (Id LONG, B MEMO)", .. Enumerable.Range(0, 6).Select(i => $"INSERT INTO S VALUES ({i}, String(3000, 's'))"),
+            $"CREATE TABLE A (Id LONG, {Wide})", .. LargeFileStatements()[..11]]), Assert.Null);
+        Assert.All(RunThroughAce(origin, ["INSERT INTO A (Id, W1, W2, W3, W4, W5, W6, W7) SELECT a.D * 100 + b.D * 10 + c.D, " +
+            string.Join(", ", Enumerable.Repeat("String(255, 'w')", 7)) + " FROM Digit a, Digit b, Digit c WHERE a.D * 100 + b.D * 10 + c.D < 700 ORDER BY 1"]),
+            Assert.Null);
+        AssertSameFile(origin, ["DROP TABLE S", .. deleteFrom > 0 ? [$"DELETE FROM A WHERE Id >= {deleteFrom} AND Id < {deleteFrom + 6}"] : Array.Empty<string>()]);
+    }
+
+    /// <summary>How the close sizes the released-pages map: the record keeps its length and takes the released pages from
+    /// its window's start up, each one past what it covers taking it to seven pages past that page. <paramref name="kind"/>
+    /// "run" frees a row-by-row run of <paramref name="width"/> one-page rows, "two" two runs 40 rows apart, both beside a
+    /// low table dropped so the window stays at page 0; "onego" empties a new table with no WHERE beside the low table;
+    /// "move" drops a 602-page table past page 512 alone, so the window moves to it. <paramref name="shift"/> places the
+    /// pages either side of a word: a single page at 664 and 665, a run from 664 and from 665, a page at 663 and at 690
+    /// with a second run past it, the one-go data page at 607 and 608, the moved window from 590 and from 591.</summary>
+    [Theory]
+    [InlineData("run", 2, 5)]
+    [InlineData("run", 2, 6)]
+    [InlineData("run", 8, 5)]
+    [InlineData("run", 8, 6)]
+    [InlineData("two", 2, 4)]
+    [InlineData("two", 2, 31)]
+    [InlineData("onego", 0, 6)]
+    [InlineData("onego", 0, 7)]
+    [InlineData("move", 0, 3)]
+    [InlineData("move", 0, 4)]
+    public void The_released_map_takes_the_released_pages_as_ace_does(string kind, int width, int shift)
+    {
+        const string Wide = "W1 TEXT(255), W2 TEXT(255), W3 TEXT(255), W4 TEXT(255), W5 TEXT(255), W6 TEXT(255), W7 TEXT(255)";
+        string Rows(string table, int count) => $"INSERT INTO {table} (Id, W1, W2, W3, W4, W5, W6, W7) SELECT a.D * 1000 + b.D * 100 + c.D * 10 + d.D, "
+            + string.Join(", ", Enumerable.Repeat("String(255, 'w')", 7))
+            + $" FROM Digit a, Digit b, Digit c, Digit d WHERE a.D * 1000 + b.D * 100 + c.D * 10 + d.D < {count} ORDER BY 1";
+        string[] low = ["CREATE TABLE Low (Id LONG, M MEMO)", .. Enumerable.Range(0, 4).Select(i => $"INSERT INTO Low VALUES ({i}, String(3000, 'l'))")];
+        string? origin = CreateThroughDao(Ace12);
+        Assert.SkipWhen(origin is null, "DAO is not registered in this bitness.");
+        string[] session;
+        if (kind == "move")
+        {
+            Assert.All(RunThroughAce(origin, [.. LargeFileStatements()[..11], $"CREATE TABLE F (Id LONG, {Wide})", Rows("F", 540 + shift),
+                $"CREATE TABLE M (Id LONG, {Wide})", Rows("M", 600)]), Assert.Null);
+            session = ["DROP TABLE M"];
+        }
+        else if (kind == "onego")
+        {
+            Assert.All(RunThroughAce(origin, [.. low, .. LargeFileStatements()[..11], $"CREATE TABLE F (Id LONG, {Wide})", Rows("F", 540 + shift)]),
+                Assert.Null);
+            session = ["DROP TABLE Low", "CREATE TABLE S (Id LONG CONSTRAINT pkS PRIMARY KEY, Body TEXT(200))",
+                .. Enumerable.Range(1, 3).Select(i => $"INSERT INTO S VALUES ({i}, String(200, 'a'))"), "DELETE FROM S"];
+        }
+        else
+        {
+            Assert.All(RunThroughAce(origin, [.. low, .. LargeFileStatements()[..11], $"CREATE TABLE A (Id LONG, {Wide})", Rows("A", 800)]), Assert.Null);
+            int from = 600 + shift;
+            session = ["DROP TABLE Low", $"DELETE FROM A WHERE Id >= {from} AND Id < {from + width}",
+                .. kind == "two" ? [$"DELETE FROM A WHERE Id >= {from + 40} AND Id < {from + 40 + width}"] : Array.Empty<string>()];
+        }
+        AssertSameFile(origin, session);
+    }
+
+
+    /// <summary>A row moved off a full page by growing, then rewritten: back on its own page when it fits there again —
+    /// the page it moved to released if that empties it, or rewritten without the row if other rows share it — and
+    /// rewritten where it moved to when it does not fit: shrunk too little, its own page filled meanwhile by another
+    /// row growing there, or grown again.</summary>
+    [Theory]
+    [InlineData("fits")]
+    [InlineData("target-has-rows")]
+    [InlineData("still-too-big")]
+    [InlineData("home-filled")]
+    [InlineData("grows-again")]
+    public void A_moved_row_rewritten_goes_home_when_it_fits_as_ace_does(string kind) =>
+        AssertSameFile(CreateThroughDao(Ace12),
+        [
+            "CREATE TABLE T (Id LONG, V TEXT(255), W TEXT(255), X TEXT(255))",
+            .. Enumerable.Range(1, kind == "target-has-rows" ? 10 : 14).Select(i => $"INSERT INTO T (Id, V) VALUES ({i}, String(255, 'a'))"),
+            "UPDATE T SET W = String(255, 'b') WHERE Id = 3",
+            .. kind == "home-filled" ? ["UPDATE T SET W = String(255, 'd') WHERE Id = 4"] : Array.Empty<string>(),
+            kind switch
+            {
+                "still-too-big" => "UPDATE T SET W = String(200, 'c') WHERE Id = 3",
+                "grows-again" => "UPDATE T SET X = String(255, 'e') WHERE Id = 3",
+                _ => "UPDATE T SET W = NULL WHERE Id = 3",
+            },
+        ]);
+
     /// <summary>A statement whose MSysObjects row is the one that does not fit, so the catalog takes a new page during it
     /// and that page's place among what the statement allocates alongside it — index roots, definition continuations,
     /// long-value maps, the parent's side of a relationship — is compared. Filler tables go in through ACE until the
@@ -1252,7 +1453,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
 
         static int CatalogPages(string path)
         {
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             return new UsageMap(db.Channel, db.Catalog.FindTable("MSysObjects")!).DataPages().Count();
         }
         int fillers = 0;
@@ -1766,7 +1967,8 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
                 "ORDER BY ((a.D * 100 + b.D * 10 + c.D) * 7919) MOD 1000",
             "CREATE TABLE Prefixed (K TEXT(100))",
             "CREATE INDEX ixPrefixed ON Prefixed (K)",
-            "INSERT INTO Prefixed (K) SELECT 'same' FROM Tens AS a, Tens AS b, Tens AS c WHERE a.D < 5",
+            // a.D adds nothing to the text; ACE 2016 can crash on a SELECT list that uses no column of its tables.
+            "INSERT INTO Prefixed (K) SELECT 'same' & Left(a.D, 0) FROM Tens AS a, Tens AS b, Tens AS c WHERE a.D < 5",
             "DELETE FROM Prefixed",
         ]);
 
@@ -1922,7 +2124,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
                     {
                         if (engine == "ACE") Assert.Null(RunThroughAce(copy, [sql])[0]);
                         else Assert.Null(RunThroughLibRed(copy, [sql])[0]);
-                        using var database = JetDatabase.Open(copy, readOnly: true);
+                        using var database = JetDatabase.Open(copy, JetOpenMode.Read);
                         Table table = database.OpenTable("Bulk");
                         var owners = new List<(string Name, IEnumerable<int> Pages)> { ("data", table.UsageMap.DataPages()) };
                         owners.AddRange(table.Definition.RealIndexes.Select(i =>
@@ -1990,7 +2192,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
                     try
                     {
                         Assert.Null((engine == "ACE" ? RunThroughAce(copy, [sql]) : RunThroughLibRed(copy, [sql]))[0]);
-                        using var database = JetDatabase.Open(copy, readOnly: true);
+                        using var database = JetDatabase.Open(copy, JetOpenMode.Read);
                         Table table = database.OpenTable("Indexed");
                         var owners = new List<(string Name, IEnumerable<int> Pages)> { ("data", table.UsageMap.DataPages()) };
                         owners.AddRange(table.Definition.RealIndexes.Select(i => ("ix", table.UsageMap.PagesInMap(i.UsageMap.Row, i.UsageMap.Page))));
@@ -2049,7 +2251,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
             foreach (string sql in ddl) Assert.Null(RunThroughLibRed(libred, [sql])[0]);
             foreach ((string engine, string path) in new[] { ("ACE", ace), ("LibRed", libred) })
             {
-                using var database = JetDatabase.Open(path, readOnly: true);
+                using var database = JetDatabase.Open(path, JetOpenMode.Read);
                 TableDefinition t = database.OpenTable("IndexTable").Definition;
                 output.WriteLine($"{engine}: real {t.IndexCount}, logical {t.LogicalIndexCount}; " +
                     $"data blocks [{string.Join("; ", t.Indexes.Select(i => $"#{i.RealIndexOrdinal} {i.Name} root {i.RootPage}"))}]; " +
@@ -2113,7 +2315,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
 
         void Report(string when)
         {
-            using var database = JetDatabase.Open(origin!, readOnly: true);
+            using var database = JetDatabase.Open(origin!, JetOpenMode.Read);
             Table table = database.OpenTable("T");
             (int row, int page) = database.Channel.ReadPageShared(table.Definition.DefinitionPage)
                 .ReadRecordPointer(database.Format.TdefOwnedPagesOffset);
@@ -2155,7 +2357,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
                         RunThroughAce(start, [$"CREATE TABLE Filler (Id LONG, {Wide})",
                             .. Enumerable.Range(0, filler).Select(i => $"INSERT INTO Filler VALUES ({i}, {WideValues})")]);
                     int startPages;
-                    using (var database = JetDatabase.Open(start, readOnly: true)) startPages = database.Channel.PageCount;
+                    using (var database = JetDatabase.Open(start, JetOpenMode.Read)) startPages = database.Channel.PageCount;
 
                     // Every page Bulk owns, per owner, and the file's length, after the statement cut to the given rows.
                     string Placement(string engine, int rows, out Dictionary<string, int[]> owners)
@@ -2164,7 +2366,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
                         try
                         {
                             Assert.Null((engine == "ACE" ? RunThroughAce(copy, [Cut(rows)]) : RunThroughLibRed(copy, [Cut(rows)]))[0]);
-                            using var database = JetDatabase.Open(copy, readOnly: true);
+                            using var database = JetDatabase.Open(copy, JetOpenMode.Read);
                             Table table = database.OpenTable("Bulk");
                             owners = new() { ["data"] = [.. table.UsageMap.DataPages()] };
                             foreach (IndexDef index in table.Definition.RealIndexes)
@@ -2217,7 +2419,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
                 if (chained)
                     foreach (string statement in statements[..117]) RunThroughAce(origin, [statement]);
                 else RunThroughAce(origin, statements[..117]);
-                using var database = JetDatabase.Open(origin, readOnly: true);
+                using var database = JetDatabase.Open(origin, JetOpenMode.Read);
                 Table bulk = database.OpenTable("Bulk");
                 int end = database.Channel.PageCount;
                 HashSet<int> free = PageGroupProbeTest.GlobalFree(bulk, int.MaxValue);
@@ -2244,13 +2446,13 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
             string[] statements = Statements();
             RunThroughAce(origin, statements[..117]);
             int[] holes;
-            using (var database = JetDatabase.Open(origin, readOnly: true))
+            using (var database = JetDatabase.Open(origin, JetOpenMode.Read))
             {
                 int end = database.Channel.PageCount;
                 holes = [.. PageGroupProbeTest.GlobalFree(database.OpenTable("Bulk"), end).Order()];
             }
             filled = TemporaryDatabase.CopyPath(origin, "holes-filled-");
-            using (var database = JetDatabase.Open(filled, readOnly: false))
+            using (var database = JetDatabase.Open(filled, JetOpenMode.Default))
             {
                 (int row, int holderPage) = database.DefinitionPage.FreePagesMap;
                 byte[] bytes = database.Channel.ReadPage(holderPage).Span.ToArray();
@@ -2274,7 +2476,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
                     try
                     {
                         Assert.Null((engine == "ACE" ? RunThroughAce(copy, [bulk]) : RunThroughLibRed(copy, [bulk]))[0]);
-                        using var database = JetDatabase.Open(copy, readOnly: true);
+                        using var database = JetDatabase.Open(copy, JetOpenMode.Read);
                         Table table = database.OpenTable("Bulk");
                         output.WriteLine($"{name} {engine} 1,000 rows: {database.Channel.PageCount} pages; " + string.Join("; ",
                             table.Definition.RealIndexes.Select(i => $"{i.Name} [{string.Join(",", table.UsageMap.PagesInMap(i.UsageMap.Row, i.UsageMap.Page))}]")));
@@ -2301,12 +2503,12 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
                             OleDbConnection.ReleaseObjectPool();
                             HashSet<int> NotFree(string path)
                             {
-                                using var database = JetDatabase.Open(path, readOnly: true);
+                                using var database = JetDatabase.Open(path, JetOpenMode.Read);
                                 HashSet<int> free = PageGroupProbeTest.GlobalFree(database.OpenTable("Bulk"), int.MaxValue);
                                 return [.. Enumerable.Range(40, 160).Where(p => !free.Contains(p))];
                             }
                             int[] held = [.. NotFree(open).Except(NotFree(copy)).Order()];
-                            using var closed = JetDatabase.Open(copy, readOnly: true);
+                            using var closed = JetDatabase.Open(copy, JetOpenMode.Read);
                             line.Add($"{engine} held [{string.Join(",", held)}] data [{string.Join(",", closed.OpenTable("Bulk").UsageMap.DataPages())}]");
                         }
                         finally
@@ -2367,7 +2569,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
                         using var target = File.Create(open);
                         source.CopyTo(target);
                     })[0]);
-                    using var database = JetDatabase.Open(open, readOnly: true);
+                    using var database = JetDatabase.Open(open, JetOpenMode.Read);
                     Table table = database.OpenTable("Bulk");
                     var owned = new Dictionary<string, int[]> { ["data"] = [.. table.UsageMap.DataPages().Where(p => p >= 112)] };
                     foreach (IndexDef index in table.Definition.RealIndexes)
@@ -2453,7 +2655,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
             access.Run("BulkCache");
             access.CurrentDb().Execute(Insert("BulkLabel(Id)"), 128);
             access.CloseCurrentDatabase();
-            using (var database = JetDatabase.Open(libred, readOnly: false))
+            using (var database = JetDatabase.Open(libred, JetOpenMode.Default))
                 new QueryEngine(database).ExecuteNonQuery(Insert("'Bulk label number ' & Id & ' ' & String(30, 'L')"));
 
             foreach ((string name, string file) in samples.Select(s => ($"ACE before row {s}", prefix + s.ToString(CultureInfo.InvariantCulture) + ".accdb"))
@@ -2463,7 +2665,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
                 // The table's own maps are still cached mid-statement; the pages themselves say what they hold. (Not
                 // for the end state, which the maps give, and whose file Access may still hold.)
                 if (file != origin && file != libred) output.WriteLine($"{name}: pages {PageGroupProbeTest.Runs(file)}");
-                using var snapshot = JetDatabase.Open(file, readOnly: true);
+                using var snapshot = JetDatabase.Open(file, JetOpenMode.Read);
                 Table bulk = snapshot.OpenTable("Bulk");
                 IndexDef label = bulk.Definition.Indexes.Single(i => i.Name == "ixBulkLabel");
                 HashSet<int> free = PageGroupProbeTest.GlobalFree(bulk, int.MaxValue);
@@ -2550,7 +2752,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
         string full = Path.GetFullPath(path);
         int sequence = 0;
         Mark(full, "libred", ref sequence, "begin", "open");
-        JetDatabase database = JetDatabase.Open(path, readOnly: false);
+        JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
         Mark(full, "libred", ref sequence, "end", "open");
         try
         {
@@ -2597,8 +2799,13 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
         int pageSize = format.PageSize;
         Dictionary<int, string> owners = Owners(acePath, libredPath);
         HashSet<int>[] masks = [.. Enumerable.Range(0, Math.Max(ace.Length, libred.Length) / pageSize).Select(_ => new HashSet<int>())];
-        Mask(acePath, ace, masks);
-        Mask(libredPath, libred, masks);
+        // A version history the statements dropped left its pages behind, dates and all.
+        int[] histories;
+        using (var database = JetDatabase.Open(originPath, JetOpenMode.Read))
+            histories = [.. database.Catalog.ComplexColumns.Where(c => c.IsVersionHistory).Select(c => c.FlatTable.DefinitionPage)];
+        Mask(acePath, ace, masks, histories);
+        Mask(libredPath, libred, masks, histories);
+        MaskCutVersionDates(ace, libred, masks, histories, format);
 
         int acePages = ace.Length / pageSize, libredPages = libred.Length / pageSize;
         int identical = 0, housekeeping = 0, differingPages = 0;
@@ -2698,7 +2905,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
         var owners = new Dictionary<int, string>();
         foreach (string path in paths)
         {
-            using var database = JetDatabase.Open(path, readOnly: true);
+            using var database = JetDatabase.Open(path, JetOpenMode.Read);
             foreach (TableDefinition table in database.Catalog.Tables) owners.TryAdd(table.DefinitionPage, table.Name);
         }
         return owners;
@@ -2707,12 +2914,12 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
     /// <summary>Masks the bytes known to differ for reasons other than the format: page 0's user commit-byte table,
     /// a count of each lock-file user's committed writes that LibRed, keeping no lock file, leaves alone
     /// (page-00-database.md §2.2); the clock values either engine stamps during the run — the wall-clock DateCreate
-    /// and DateUpdate on MSysObjects pages, every data page's write stamp, and a chained long value's tick-count
+    /// and DateUpdate on MSysObjects pages and Modified on a version history's, every data page's write stamp, and a chained long value's tick-count
     /// chain stamp — wherever they lie, a record's dead bytes and the free space below the rows included; and a
     /// stored query's LvExtra wherever it holds no parameter's facets.</summary>
-    private static void Mask(string path, byte[] file, HashSet<int>[] masks)
+    private static void Mask(string path, byte[] file, HashSet<int>[] masks, int[] histories)
     {
-        using var database = JetDatabase.Open(path, readOnly: true);
+        using var database = JetDatabase.Open(path, JetOpenMode.Read);
         JetFormatBase format = database.Format;
         int pageSize = format.PageSize;
 
@@ -2724,12 +2931,13 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
         uint firstTick = (uint)Environment.TickCount - (uint)(now - started).TotalMilliseconds;
         uint ticks = (uint)Environment.TickCount - firstTick;
 
-        int objects = database.Catalog.FindTable("MSysObjects")!.DefinitionPage;
+        HashSet<int> dated = [database.Catalog.FindTable("MSysObjects")!.DefinitionPage, .. histories];
         int stampAt = format.LongValueDescriptorChainStampOffset;
         for (int page = 1; page < file.Length / pageSize; page++)
         {
             int at = page * pageSize;
-            if (PageHeader.ReadType(file.AsSpan(at)) != PageType.DataPage) continue;
+            // A released data page as well: a catalog row that moved home leaves its old image on the page it left.
+            if (PageHeader.ReadType(file.AsSpan(at)) is not (PageType.DataPage or PageType.ReleasedDataPage)) continue;
             for (int i = format.DataChainStampOffset; i < format.DataChainStampOffset + sizeof(int); i++) masks[page].Add(i);
             ReadOnlySpan<byte> bytes = file.AsSpan(at, pageSize);
             int from = DataPage.DirectoryEnd(format, DataPage.ReadRowCount(bytes, format));
@@ -2745,9 +2953,9 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
                 for (int i = 0; i < sizeof(uint); i++) masks[page].Add(d + stampAt + i);
             }
 
-            if ((int)DataPage.ReadOwner(bytes, format) != objects) continue;
+            if (!dated.Contains((int)DataPage.ReadOwner(bytes, format))) continue;
 
-            // An MSysObjects row's DateCreate and DateUpdate, live or in an old record's image.
+            // An MSysObjects row's DateCreate and DateUpdate, or a version's Modified, live or in an old record's image.
             var dates = new List<byte[]>();
             for (int p = from; p + sizeof(double) <= pageSize; p++)
             {
@@ -2793,6 +3001,35 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
         }
     }
 
+    /// <summary>Masks the front of a version's date in an old record's image the next record cut short, whose whole date
+    /// may be left nowhere in the file, so <see cref="Mask"/> cannot know it: five bytes that, under the three high bytes
+    /// every date of the run shares, make one — on a history's page, and at the same place in both files.</summary>
+    private static void MaskCutVersionDates(byte[] ace, byte[] libred, HashSet<int>[] masks, int[] histories, JetFormatBase format)
+    {
+        const int kept = 5;
+        long earliest = BitConverter.DoubleToInt64Bits(System.Diagnostics.Process.GetCurrentProcess().StartTime.ToOADate()),
+            latest = BitConverter.DoubleToInt64Bits(DateTime.Now.ToOADate());
+        int pageSize = format.PageSize;
+        for (int page = 1; page < Math.Min(ace.Length, libred.Length) / pageSize; page++)
+        {
+            int at = page * pageSize;
+            if (!OfHistory(ace) || !OfHistory(libred)) continue;
+            for (int p = DataPage.DirectoryEnd(format, DataPage.ReadRowCount(ace.AsSpan(at, pageSize), format)); p + sizeof(long) <= pageSize; p++)
+                if (CutDate(ace.AsSpan(at + p)) && CutDate(libred.AsSpan(at + p)))
+                    for (int i = 0; i < kept; i++) masks[page].Add(p + i);
+
+            bool OfHistory(byte[] file) => PageHeader.ReadType(file.AsSpan(at)) is PageType.DataPage or PageType.ReleasedDataPage
+                && histories.Contains((int)DataPage.ReadOwner(file.AsSpan(at, pageSize), format));
+        }
+
+        bool CutDate(ReadOnlySpan<byte> bytes)
+        {
+            long low = BinaryPrimitives.ReadInt64LittleEndian(bytes) & ((1L << 8 * kept) - 1);
+            long date = latest >> 8 * kept << 8 * kept | low;
+            return date >= earliest && date <= latest;
+        }
+    }
+
     /// <summary>Gives each query in LibRed's file the <c>MSysObjects.Lv</c> ACE's has, through LibRed's own row update.
     /// It is ACE's compiled plan, a memory image with heap and code addresses in it that ACE rewrites on every run
     /// (system-catalog.md), so its bytes can never match; only they are taken from ACE — the row's descriptor, the
@@ -2800,11 +3037,11 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
     private static void CopyQueryPlans(string acePath, string libredPath)
     {
         Dictionary<string, byte[]> plans = new(StringComparer.OrdinalIgnoreCase);
-        using (var ace = JetDatabase.Open(acePath, readOnly: true))
+        using (var ace = JetDatabase.Open(acePath, JetOpenMode.Read))
             foreach ((string name, byte[]? plan, _, _) in QueryRows(ace))
                 if (plan is not null) plans[name] = plan;
 
-        using var libred = JetDatabase.Open(libredPath, readOnly: false);
+        using var libred = JetDatabase.Open(libredPath, JetOpenMode.Default);
         foreach ((string name, byte[]? plan, RowId id, object?[] values) in QueryRows(libred))
         {
             if (!plans.TryGetValue(name, out byte[]? acePlan) || plan is not null && plan.AsSpan().SequenceEqual(acePlan)) continue;

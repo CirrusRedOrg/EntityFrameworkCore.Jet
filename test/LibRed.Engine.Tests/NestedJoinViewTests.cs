@@ -38,7 +38,7 @@ FROM Shippers INNER JOIN
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             new QueryEngine(db).ExecuteNonQuery(InvoicesView); // parses, flattens the joins, stores it
         }
         finally { TemporaryDatabase.Delete(path); }

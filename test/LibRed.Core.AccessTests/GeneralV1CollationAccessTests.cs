@@ -95,7 +95,7 @@ public class GeneralV1CollationAccessTests
         string path = CreateV1Database("v1-written-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("W1",
                     [new ColumnSpec("K", JetDataType.Text, 50, IsFixedLength: false),
@@ -134,7 +134,7 @@ public class GeneralV1CollationAccessTests
         string path = CreateV1Database("v1-created-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Assert.Equal(Collation.General, db.Collation);
                 Assert.Equal(Collation.GeneralVersion, db.DefaultCollationVersion);

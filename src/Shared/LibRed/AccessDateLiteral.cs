@@ -4,7 +4,7 @@ namespace LibRed;
 
 /// <summary>
 /// Text read as a date the way ACE reads it: <c>CDate</c> and the other conversions in the regional settings, a
-/// <c>#…#</c> literal in US English with no comma. Shared by LibRed.Sql and LibRed.Core. The rules are in
+/// <c>#…#</c> literal in US English. Shared by LibRed.Sql and LibRed.Core. The rules are in
 /// docs/functions.md, "Date literals", and pinned against ACE by <c>DateLiteralAccessTests</c>.
 /// </summary>
 internal static class VbaDateText
@@ -26,14 +26,13 @@ internal static class VbaDateText
 
     /// <summary>A <c>#…#</c> literal's text, without its delimiters; false where ACE raises "Syntax error in date".</summary>
     internal static bool TryParseLiteral(string text, out DateTime value) =>
-        TryParse(text, LiteralCulture, out value, literal: true);
+        TryParse(text, LiteralCulture, out value);
 
-    /// <summary>Text read as <c>CDate</c> reads it, in <paramref name="culture"/>; <paramref name="literal"/> takes no
-    /// comma, as a <c>#…#</c> literal does not.</summary>
-    internal static bool TryParse(string text, CultureInfo culture, out DateTime value, bool literal = false)
+    /// <summary>Text read as <c>CDate</c> reads it, in <paramref name="culture"/>.</summary>
+    internal static bool TryParse(string text, CultureInfo culture, out DateTime value)
     {
         value = default;
-        if (Tokenize(text, culture, literal) is not { } tokens)
+        if (Tokenize(text, culture) is not { } tokens)
             return false;
 
         TimeSpan? time = null;
@@ -98,7 +97,7 @@ internal static class VbaDateText
     }
 
     /// <summary>The words, numbers and separators of the text, or null when it holds anything else.</summary>
-    private static List<Token>? Tokenize(string text, CultureInfo culture, bool literal)
+    private static List<Token>? Tokenize(string text, CultureInfo culture)
     {
         DateTimeFormatInfo format = culture.DateTimeFormat;
         bool dotIsDate = format.DateSeparator == ".";
@@ -147,7 +146,7 @@ internal static class VbaDateText
                 i++;
                 SkipSpacing(text, ref i);
             }
-            else if (c is '/' or '-' || c == ',' && !literal
+            else if (c is '/' or '-' or ','
                 || format.DateSeparator.Length == 1 && c == format.DateSeparator[0])
             {
                 DropSpacing(tokens);

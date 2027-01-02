@@ -20,7 +20,7 @@ public class GlobalMapGrowthTests : TempDatabaseTest
         // A fresh file, so the reservation the first page opens holds the pages after it, as in every case measured.
         string path = TemporaryDatabase.CreatePath("allocation-rollback-");
         JetDatabase.Create(path);
-        using var channel = PageChannel.Open(path, readOnly: false);
+        using var channel = PageChannel.Open(path, JetOpenMode.Default);
         channel.BeginTransaction();
         int first = channel.Allocator.Allocate();
         var savepoint = channel.CreateSavepoint();
@@ -49,7 +49,7 @@ public class GlobalMapGrowthTests : TempDatabaseTest
     {
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "global-limit-");
         byte[] before = File.ReadAllBytes(path);
-        using (var channel = PageChannel.Open(path, readOnly: false))
+        using (var channel = PageChannel.Open(path, JetOpenMode.Default))
         {
             int pages = channel.PageCount;
             if (transactional) channel.BeginTransaction();
@@ -66,7 +66,7 @@ public class GlobalMapGrowthTests : TempDatabaseTest
     public void Growth_matches_measured_ACE_geometry_and_rolls_back()
     {
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "global-growth-");
-        using var channel = PageChannel.Open(path, readOnly: false);
+        using var channel = PageChannel.Open(path, JetOpenMode.Default);
         var allocator = channel.Allocator;
         int pagesPerBitmapPage = channel.Format.UsageMapPagesPerBitmapPage;
         int window = channel.Format.UsageMapInlineBitmapSize * 8;

@@ -23,7 +23,7 @@ public class CreateIndexTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 Table(e);
@@ -51,7 +51,7 @@ public class CreateIndexTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery("CREATE TABLE `T` (`A` INTEGER, `B` INTEGER, `C` INTEGER)");
@@ -77,7 +77,7 @@ public class CreateIndexTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 Table(e);
@@ -117,7 +117,7 @@ public class CreateIndexTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 string[] rows = ["INSERT INTO T VALUES (1, 1, NULL)", "INSERT INTO T VALUES (2, NULL, NULL)", "INSERT INTO T VALUES (3, 1, 2)"];
@@ -134,7 +134,7 @@ public class CreateIndexTests
                 var ix = table.Indexes.Single(x => x.Name == "ixAB");
                 int idColumn = table.FindColumn("Id")!.Index;
                 var idByRow = db.OpenTable("T").Rows().WithIds().ToDictionary(r => r.Id.Packed, r => r.Values[idColumn]);
-                using var channel = PageChannel.Open(path, readOnly: true);
+                using var channel = PageChannel.Open(path, JetOpenMode.Read);
                 Assert.Equal(ids, string.Join(",", new IndexCursor(channel, ix.RootPage).RawEntries().Select(x => idByRow[x.Row.Packed])));
                 Assert.Equal(unique, ix.UniqueEntryCount);
             }
@@ -153,7 +153,7 @@ public class CreateIndexTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 string[] rows = ["INSERT INTO T VALUES (1, 1, NULL)", "INSERT INTO T VALUES (2, 1, NULL)"];
@@ -169,7 +169,7 @@ public class CreateIndexTests
                 var ix = table.Indexes.Single(x => x.Name == "ixAB");
                 int idColumn = table.FindColumn("Id")!.Index;
                 var idByRow = db.OpenTable("T").Rows().WithIds().ToDictionary(r => r.Id.Packed, r => r.Values[idColumn]);
-                using var channel = PageChannel.Open(path, readOnly: true);
+                using var channel = PageChannel.Open(path, JetOpenMode.Read);
                 Assert.Equal("1,2", string.Join(",", new IndexCursor(channel, ix.RootPage).RawEntries().Select(x => idByRow[x.Row.Packed])));
                 Assert.Equal(1, ix.UniqueEntryCount);
             }
@@ -185,7 +185,7 @@ public class CreateIndexTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 Table(e);
@@ -211,7 +211,7 @@ public class CreateIndexTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 Table(e);

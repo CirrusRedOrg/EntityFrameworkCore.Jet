@@ -116,7 +116,7 @@ public class VersionByteDetectTests
             file[JetFormatBase.VersionOffset] = 0x07;      // an ACE this build has never heard of
             File.WriteAllBytes(path, file);
 
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             Assert.Equal(JetVersion.Version17_2019, db.Format.Version);   // read as the latest known layout
 
             db.BeginTransaction();
@@ -140,10 +140,10 @@ public class VersionByteDetectTests
         {
             JetDatabase.Create(path, version: 0x02);   // ACE 12
 
-            using var watcher = JetDatabase.Open(path, readOnly: false);
+            using var watcher = JetDatabase.Open(path, JetOpenMode.Default);
             Assert.Equal(JetVersion.Version12_2007, watcher.Format.Version);
 
-            using (var raiser = JetDatabase.Open(path, readOnly: false))
+            using (var raiser = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Assert.True(raiser.EnsureFormatAtLeast(JetVersion.Version16_2016));
                 raiser.CreateTable("Big", [new Catalog.ColumnSpec("N", Catalog.JetDataType.Int64, 8, IsFixedLength: true)]);

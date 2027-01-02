@@ -223,7 +223,7 @@ public class TableLockTests
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-tablelock-");
         string lockFile = JetLockFile.PathFor(copy.Path)!;
 
-        using (JetDatabase exclusive = JetDatabase.Open(copy.Path, readOnly: false, exclusive: true))
+        using (JetDatabase exclusive = JetDatabase.Open(copy.Path, JetOpenMode.ShareExclusive))
         {
             Assert.Null(exclusive.Channel.UserNumber);
             exclusive.ReadConsistent(() => exclusive.OpenTable("Customers").Rows().Take(1).ToList());
@@ -240,8 +240,8 @@ public class TableLockTests
         File.Move(copied, renamed);
         try
         {
-            using JetDatabase shared = JetDatabase.Open(renamed, readOnly: false);
-            using JetDatabase second = JetDatabase.Open(renamed, readOnly: false);
+            using JetDatabase shared = JetDatabase.Open(renamed, JetOpenMode.Default);
+            using JetDatabase second = JetDatabase.Open(renamed, JetOpenMode.Default);
             Assert.Equal(1, shared.Channel.UserNumber);
             Assert.Equal(2, second.Channel.UserNumber);
             Assert.True(File.Exists(Path.ChangeExtension(renamed, ".laccdb")));
@@ -267,7 +267,7 @@ public class TableLockTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-tablelock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         using JetLockFile other = OtherUserOf(copy.Path);
         Storage.Table customers = database.OpenTable("Customers");
         int tdef = customers.Definition.DefinitionPage;
@@ -323,7 +323,7 @@ public class TableLockTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-tablelock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         using JetLockFile other = OtherUserOf(copy.Path);
         Storage.Table customers = database.OpenTable("Customers");
         (Storage.RowId id, object?[] values) = customers.Rows().WithIds().First();
@@ -360,7 +360,7 @@ public class TableLockTests
     public void A_connections_own_design_change_is_refused_beside_its_own_Core_API_enumeration_and_after_its_transactions_write(bool exclusive)
     {
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-tablelock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false, exclusive: exclusive);
+        using JetDatabase database = JetDatabase.Open(copy.Path, exclusive ? JetOpenMode.ShareExclusive : JetOpenMode.Default);
         Storage.Table customers = database.OpenTable("Customers");
         const string InUse = "The database engine could not lock table 'Customers' because it is already in use by another person or process.";
         int column = 0;
@@ -391,7 +391,7 @@ public class TableLockTests
     public void On_an_exclusive_open_a_rollback_closes_a_Core_API_enumeration_begun_inside_its_transaction()
     {
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-tablelock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false, exclusive: true);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.ShareExclusive);
         Storage.Table customers = database.OpenTable("Customers");
 
         database.BeginTransaction();
@@ -410,7 +410,7 @@ public class TableLockTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-tablelock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         using JetLockFile other = OtherUserOf(copy.Path);
         Storage.Table customers = database.OpenTable("Customers");
         (long offset, long length) = JetLockLayout.ExclusiveRange(JetLockRegion.TableRead, customers.Definition.DefinitionPage, OtherUser);

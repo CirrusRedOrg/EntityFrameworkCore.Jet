@@ -18,7 +18,7 @@ public class CreateViewTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE VIEW `LondonCust` AS SELECT `CustomerID`, `CompanyName` FROM `Customers` WHERE `City` = 'London'");
             e.ExecuteNonQuery("CREATE VIEW `CustOrders` AS SELECT `c`.`CustomerID`, `o`.`OrderID` FROM `Customers` AS `c` INNER JOIN `Orders` AS `o` ON `c`.`CustomerID` = `o`.`CustomerID`");
@@ -37,7 +37,7 @@ public class CreateViewTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery(sql);
 
             using (var db = JetDatabase.Open(path)) // fresh open: read from the file
@@ -57,7 +57,7 @@ public class CreateViewTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE VIEW [ Spaced] AS SELECT 1 AS [n]");
             Assert.Contains("Spaced", db.Catalog.Queries.Keys);
@@ -75,7 +75,7 @@ public class CreateViewTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery("CREATE VIEW `LondonCust` AS SELECT `CustomerID`, `CompanyName` FROM `Customers` WHERE `City` = 'London'");
@@ -114,7 +114,7 @@ public class CreateViewTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var ex = Assert.Throws<NotSupportedException>(() => new QueryEngine(db).ExecuteNonQuery(sql));
             Assert.Contains(expected, ex.Message);
         }
@@ -133,7 +133,7 @@ public class CreateViewTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery($"CREATE PROCEDURE `U` AS {body}");
 
             using (var db = JetDatabase.Open(path))
@@ -151,7 +151,7 @@ public class CreateViewTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery(
                     "CREATE VIEW `Subtotals` AS SELECT `Order Details`.OrderID, " +
                     "Sum(CCur(`Order Details`.UnitPrice*Quantity*(1-Discount)/100)*100) AS Subtotal " +
@@ -178,7 +178,7 @@ public class CreateViewTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery(
@@ -225,7 +225,7 @@ public class CreateViewTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery($"CREATE VIEW V ({names.Replace(",", ", ")}) AS {body}");
 
             using (var db = JetDatabase.Open(path))
@@ -252,7 +252,7 @@ public class CreateViewTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var ex = Assert.Throws<InvalidOperationException>(() => new QueryEngine(db).ExecuteNonQuery(sql));
             Assert.Equal("The number of aliases specified shall be the same as the number of output columns.", ex.Message);
             Assert.Null(db.Catalog.FindQuery("V"));
@@ -274,7 +274,7 @@ public class CreateViewTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var ex = Assert.Throws<LibRed.Sql.Binding.SqlBindException>(() => new QueryEngine(db).ExecuteNonQuery(sql));
             Assert.Equal(LibRed.Sql.Binding.SqlBindException.InputNotFound(missing), ex.Message);
             Assert.Null(db.Catalog.FindQuery("V"));
@@ -289,7 +289,7 @@ public class CreateViewTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE T (K LONG)");
             e.ExecuteNonQuery("CREATE VIEW V1 AS SELECT * FROM T");
@@ -307,7 +307,7 @@ public class CreateViewTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             // Northwind already has a Customers table.
             var ex = Assert.Throws<SchemaObjectExistsException>(() =>
                 new QueryEngine(db).ExecuteNonQuery("CREATE VIEW `Customers` AS SELECT `CustomerID` FROM `Customers`"));
@@ -324,7 +324,7 @@ public class CreateViewTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE `Widget` (`Id` INTEGER PRIMARY KEY, `ShipperID` INTEGER, " +
                               "CONSTRAINT `WidgetShipper` FOREIGN KEY (`ShipperID`) REFERENCES `Shippers` (`ShipperID`))");

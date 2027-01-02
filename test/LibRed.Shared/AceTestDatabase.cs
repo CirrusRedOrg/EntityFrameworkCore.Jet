@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data.OleDb;
+using System.Linq;
 using System.Threading;
 
 namespace LibRed.Tests.Shared;
@@ -57,6 +58,14 @@ internal static class AceTestDatabase
         }
 
         throw new InvalidOperationException("No Microsoft ACE OLE DB provider could open the test database.", last);
+    }
+
+    /// <summary>Each real index of <paramref name="table"/> as <c>name:unique entry count</c> — the statistic ACE and
+    /// LibRed each keep as writes come and go — read from the closed file at <paramref name="path"/>.</summary>
+    public static string[] IndexCounts(string path, string table)
+    {
+        using var db = LibRed.JetDatabase.Open(path);
+        return [.. db.OpenTable(table).Definition.RealIndexes.Select(i => $"{i.Name}:{i.UniqueEntryCount}")];
     }
 
     /// <summary>
@@ -145,6 +154,20 @@ internal static class AceTestDatabase
     public const string BacktickCheckReason =
         "The installed ACE refuses every row against a CHECK naming its column in backticks; " +
         "only the Microsoft 365 runtime evaluates one.";
+
+    /// <summary>
+    /// Whether the ACE installed on this machine stores the zero GUID for text that is not a GUID, as the Microsoft
+    /// 365 runtime does, or sixteen bytes of uninitialised memory, as ACE 2010 and the 2016 redistributable do
+    /// (docs/format/data-types.md). Asked by a unique column that already holds the zero GUID: it takes the text only
+    /// where the text is stored as something else.
+    /// </summary>
+    public static bool StoresZeroGuidForText(string sourceDatabase) =>
+        !Accepts(sourceDatabase, "CREATE TABLE AceProbe (V GUID PRIMARY KEY)",
+            "INSERT INTO AceProbe VALUES ({guid {00000000-0000-0000-0000-000000000000}})",
+            "INSERT INTO AceProbe VALUES ('ab')");
+
+    /// <summary>The skip reason for an ACE that stores uninitialised memory for such text.</summary>
+    public const string ZeroGuidReason = "This ACE stores uninitialised memory for text that is not a GUID.";
 
     /// <summary>Whether ACE runs <paramref name="statements"/> on a throwaway copy of <paramref name="sourceDatabase"/>
     /// without refusing any, asked once and cached.</summary>

@@ -18,7 +18,7 @@ public class IndexLeafParseCacheTests
     private static (JetDatabase Db, string Path) Fresh(ColumnSpec key)
     {
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "leafparse-");
-        var db = JetDatabase.Open(path, readOnly: false);
+        var db = JetDatabase.Open(path, JetOpenMode.Default);
         db.CreateTable("T", [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true), key]);
         db.CreateIndex("T", "PK_T", [("Id", false)], isUnique: true, isPrimary: true);
         db.CreateIndex("T", "IX_K", [("K", false)]);

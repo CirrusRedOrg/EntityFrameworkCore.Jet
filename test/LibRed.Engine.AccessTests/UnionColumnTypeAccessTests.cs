@@ -51,7 +51,7 @@ public class UnionColumnTypeAccessTests(UnionColumnTypeAccessTests.Databases dat
             }
 
             _libred = TemporaryDatabase.CopyOf(northwind, "union-types-libred-");
-            using (var db = JetDatabase.Open(_libred.Path, readOnly: false))
+            using (var db = JetDatabase.Open(_libred.Path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(db);
                 foreach (string statement in (string[])[Create, Insert, $"UPDATE T SET G = {{{Guid}}}",
@@ -77,7 +77,7 @@ public class UnionColumnTypeAccessTests(UnionColumnTypeAccessTests.Databases dat
 
         public (string Type, string[] Values) LibRed(string sql)
         {
-            using var db = JetDatabase.Open(_libred.Path, readOnly: true);
+            using var db = JetDatabase.Open(_libred.Path, JetOpenMode.Read);
             var result = new QueryEngine(db).ExecuteQuery(sql);
             return (result.ColumnTypes[0].Name, result.Rows.Select(row => Describe(row[0])).ToArray());
         }

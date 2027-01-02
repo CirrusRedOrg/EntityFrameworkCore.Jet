@@ -28,7 +28,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Assert.Equal(JetVersion.Version12_2007, db.Format.Version);
 
@@ -50,7 +50,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery("CREATE TABLE `T` (`Id` INTEGER PRIMARY KEY, `V` INTEGER)");
@@ -76,7 +76,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery("CREATE TABLE `T` (`Id` INTEGER PRIMARY KEY)");
@@ -114,14 +114,14 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using (var setup = JetDatabase.Open(path, readOnly: false))
+            using (var setup = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(setup);
                 e.ExecuteNonQuery("CREATE TABLE S (Id LONG CONSTRAINT pkS PRIMARY KEY, V LONG)");
                 e.ExecuteNonQuery("INSERT INTO S VALUES (1, 1)");
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 if (how != "alone") e.ExecuteNonQuery("BEGIN TRANSACTION");
@@ -151,7 +151,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery("CREATE TABLE `B` (`Id` INTEGER PRIMARY KEY, `V` BIGINT NULL)");
@@ -215,7 +215,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.EnsureFormatAtLeast(JetVersion.Version17_2019);
                 var e = new QueryEngine(db);
@@ -248,7 +248,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             db.EnsureFormatAtLeast(JetVersion.Version17_2019);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE `E` (`Id` INTEGER PRIMARY KEY, `V` DATETIME2 NULL)");
@@ -287,7 +287,7 @@ public class DdlDmlTests
             using (var created = JetDatabase.Open(path))
                 Assert.Equal(createdByte, (byte)created.Format.Version);
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery("CREATE TABLE `E` (`Id` INTEGER PRIMARY KEY, `V` DATETIME2 NULL)");
@@ -309,7 +309,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
 
             engine.ExecuteNonQuery("CREATE TABLE `M` (`Id` INTEGER PRIMARY KEY, `Note` LONGCHAR NULL)");
@@ -334,7 +334,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
 
             engine.ExecuteNonQuery(
@@ -363,7 +363,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
 
             engine.ExecuteNonQuery("CREATE TABLE `S` (`Id` INTEGER PRIMARY KEY, `N` TEXT(10));");
@@ -383,7 +383,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
 
             engine.ExecuteNonQuery("CREATE TABLE `Auto` (`Id` COUNTER PRIMARY KEY, `V` TEXT(20))");
@@ -405,7 +405,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
 
             engine.ExecuteNonQuery(
@@ -435,7 +435,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
 
             engine.ExecuteNonQuery("CREATE TABLE `P` (`Id` INTEGER PRIMARY KEY, `Name` TEXT(50))");
@@ -454,7 +454,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
 
             engine.ExecuteNonQuery(
@@ -490,7 +490,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
 
             // integer4 = Int32, integer2 = Int16, integer1 = Byte, and the two-word CHARACTER VARYING.
@@ -518,7 +518,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             new QueryEngine(db).ExecuteNonQuery("CREATE TABLE `B` (`Id` INTEGER, `Flag` LOGICAL1)");
             Assert.Equal(LibRed.Catalog.JetDataType.Boolean, db.Catalog.FindTable("B")!.FindColumn("Flag")!.Type);
         }
@@ -538,7 +538,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             new QueryEngine(db).ExecuteNonQuery($"CREATE TABLE `D` (`Id` INTEGER, `V` {typeName})");
             Assert.Equal(expected, db.Catalog.FindTable("D")!.FindColumn("V")!.Type);
         }
@@ -551,7 +551,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
 
             engine.ExecuteNonQuery("CREATE TABLE `NoPk` (`A` INTEGER, `B` TEXT(20))");

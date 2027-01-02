@@ -27,7 +27,7 @@ public class AddColumnAccessTests
                 "INSERT INTO T (Id, A) VALUES (1, 10)",
                 "INSERT INTO T (Id, A) VALUES (2, 20)");
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Assert.True(db.AddColumn("T", new ColumnSpec("B", JetDataType.Text, 40, IsFixedLength: false)));
                 Assert.True(db.AddColumn("T", new ColumnSpec("C", JetDataType.Int32, 4, IsFixedLength: true)));
@@ -72,7 +72,7 @@ public class AddColumnAccessTests
                 "INSERT INTO T (Id, A) VALUES (1, 10)",
                 "INSERT INTO T (Id, A) VALUES (2, 20)");
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Assert.True(db.AddColumn("T", new ColumnSpec("C", JetDataType.Int32, 4, IsFixedLength: true)));
                 db.OpenTable("T").Insert([3, 30, 99]); // LibRed writes a row with the newly-added fixed column
@@ -97,7 +97,7 @@ public class AddColumnAccessTests
         try
         {
             string memo = new string('z', 200);
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 // 30 memo columns fill the table's primary usage-map page (~27 fit).
                 var cols = new List<ColumnSpec> { new("Id", JetDataType.Int32, 4, IsFixedLength: true) };
@@ -133,7 +133,7 @@ public class AddColumnAccessTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "multipage-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 // A wide table whose TDEF spans continuation pages.
                 var cols = new List<ColumnSpec> { new("Id", JetDataType.Int32, 4, IsFixedLength: true) };
@@ -176,7 +176,7 @@ public class AddColumnAccessTests
                 "INSERT INTO T (Id, A) VALUES (1, 10)");
 
             string memo = new string('y', 300); // > 64 bytes → an LVAL page, exercising the added usage maps
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Assert.True(db.AddColumn("T", new ColumnSpec("M", JetDataType.Memo, 0, IsFixedLength: false)));
                 db.OpenTable("T").Insert([2, 20, memo]);
@@ -201,7 +201,7 @@ public class AddColumnAccessTests
             // ACE creates a table that already has a column DEFAULT (A DEFAULT 5) in its LvProp blob.
             Ace(path, "CREATE TABLE T (Id LONG PRIMARY KEY, A LONG DEFAULT 5)");
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Assert.True(db.AddColumn("T", new ColumnSpec("Qty", JetDataType.Int32, 4, IsFixedLength: true), defaultValue: "1"));
                 Assert.True(db.AddColumn("T", new ColumnSpec("Nm", JetDataType.Text, 40, IsFixedLength: false, IsNullable: false)));

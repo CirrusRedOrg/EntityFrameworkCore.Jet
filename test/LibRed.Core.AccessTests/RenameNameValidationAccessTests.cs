@@ -211,7 +211,7 @@ public class RenameNameValidationAccessTests(ITestOutputHelper output) : TempDat
             Assert.Equal(damaged, reader.GetName(0));
         }
 
-        using var libred = JetDatabase.Open(path, readOnly: false);
+        using var libred = JetDatabase.Open(path, JetOpenMode.Default);
         Assert.Equal(damaged, libred.Catalog.FindTable("Suppliers")!.Columns[0].Name);
         Assert.Equal(29, libred.OpenTable("Suppliers").Rows().Count());
         Assert.True(libred.RenameColumn("Suppliers", damaged, "Renamed"));
@@ -221,7 +221,7 @@ public class RenameNameValidationAccessTests(ITestOutputHelper output) : TempDat
     private static JetDatabase Fresh(out string path)
     {
         path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "rename-name-");
-        var database = JetDatabase.Open(path, readOnly: false);
+        var database = JetDatabase.Open(path, JetOpenMode.Default);
         database.CreateTable("Probe", Specs(), primaryKey: ["Id"]);
         database.OpenTable("Probe").Insert([1, "hello"]);
         return database;

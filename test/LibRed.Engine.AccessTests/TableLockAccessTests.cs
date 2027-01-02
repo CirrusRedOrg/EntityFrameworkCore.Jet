@@ -29,7 +29,7 @@ public class TableLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-tablelock-ace-");
         try
         {
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             CreateRows(engine, 2);
 
@@ -69,7 +69,7 @@ public class TableLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-tablelock-ace-");
         try
         {
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             CreateRows(engine, 2);
 
@@ -105,7 +105,7 @@ public class TableLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-tablelock-ace-");
         try
         {
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             engine.ExecuteNonQuery("CREATE TABLE PN (Id LONG CONSTRAINT pkPN PRIMARY KEY, N TEXT(10))");
             engine.ExecuteNonQuery("CREATE TABLE CN (Id LONG CONSTRAINT pkCN PRIMARY KEY, Pid LONG, CONSTRAINT fkCN FOREIGN KEY (Pid) REFERENCES PN (Id))");
@@ -147,7 +147,7 @@ public class TableLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-tablelock-ace-");
         try
         {
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             CreateRows(engine, 1);
             using OleDbConnection ace = AceTestDatabase.Open(path);
@@ -185,7 +185,7 @@ public class TableLockAccessTests
             var log = new System.Collections.Concurrent.ConcurrentQueue<string>();
             string Log() => string.Join(Environment.NewLine, log);
 
-            using (JetDatabase database = JetDatabase.Open(path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(database);
                 CreateRows(engine, 2);
@@ -256,7 +256,7 @@ public class TableLockAccessTests
             // The file both used, read by each afresh.
             using (OleDbConnection ace = AceTestDatabase.Open(path))
                 Assert.Equal(expected, AceColumns(ace));
-            using (JetDatabase reopened = JetDatabase.Open(path, readOnly: false))
+            using (JetDatabase reopened = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Assert.Equal(expected, new QueryEngine(reopened).ExecuteQuery("SELECT * FROM T").ColumnNames);
                 TestDatabases.AssertPageOwnership(reopened);
@@ -275,7 +275,7 @@ public class TableLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-tablelock-ace-");
         try
         {
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             CreateRows(engine, 50);
 
@@ -306,7 +306,7 @@ public class TableLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-tablelock-ace-");
         try
         {
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             CreateRows(engine, 50);
 
@@ -339,7 +339,7 @@ public class TableLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-tablelock-ace-");
         try
         {
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             CreateRows(engine, 2);
 
@@ -381,7 +381,7 @@ public class TableLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-tablelock-ace-");
         try
         {
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             CreateRows(engine, 50);
 

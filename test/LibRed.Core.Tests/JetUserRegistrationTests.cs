@@ -20,7 +20,7 @@ public class JetUserRegistrationTests
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-register-");
         string lockPath = JetLockFile.PathFor(copy.Path)!;
 
-        using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly))
+        using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly ? JetOpenMode.Read : JetOpenMode.Default))
         {
             Assert.True(File.Exists(lockPath));
             Assert.Equal(1, database.Channel.UserNumber);
@@ -50,7 +50,7 @@ public class JetUserRegistrationTests
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-register-");
         string lockPath = JetLockFile.PathFor(copy.Path)!;
 
-        JetDatabase first = JetDatabase.Open(copy.Path, readOnly: false);
+        JetDatabase first = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         try
         {
             using (JetDatabase second = JetDatabase.Open(copy.Path))
@@ -77,7 +77,7 @@ public class JetUserRegistrationTests
             }
 
             // The next to open takes the lowest free number again.
-            using JetDatabase third = JetDatabase.Open(copy.Path, readOnly: false);
+            using JetDatabase third = JetDatabase.Open(copy.Path, JetOpenMode.Default);
             Assert.Equal(2, third.Channel.UserNumber);
         }
         finally { first.Dispose(); }
@@ -98,7 +98,7 @@ public class JetUserRegistrationTests
             Assert.True(other.TryLock(JetLockLayout.UserByte(1), 1));
             other.Write(0, JetLockLayout.UserRecord("OTHERMACHINE"u8, "Admin"u8));
 
-            using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default))
             {
                 Assert.Equal(2, database.Channel.UserNumber);
                 byte[] records = ReadLockFile(lockPath);
@@ -120,7 +120,7 @@ public class JetUserRegistrationTests
         }
 
         // Alone, it is user 1 again, and the last to close deletes the file.
-        using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false))
+        using (JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default))
             Assert.Equal(1, database.Channel.UserNumber);
         Assert.False(File.Exists(lockPath));
     }
@@ -164,7 +164,7 @@ public class JetUserRegistrationTests
         stale.AsSpan().Fill((byte)'X');
         File.WriteAllBytes(lockPath, stale);
 
-        using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false))
+        using (JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default))
         {
             Assert.Equal(1, database.Channel.UserNumber);
             byte[] records = ReadLockFile(lockPath);
@@ -194,14 +194,14 @@ public class JetUserRegistrationTests
             other.Write(0, JetLockLayout.UserRecord("OTHERMACHINE"u8, "Admin"u8));
             Assert.True(other.TryLock(bar, 1));
 
-            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(copy.Path, readOnly: false).Dispose());
+            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(copy.Path, JetOpenMode.Default).Dispose());
             Assert.Equal(
                 "The database has been placed in a state by user 'Admin' on machine 'OTHERMACHINE' that prevents it from being opened or locked.",
                 refused.Message);
             AssertUser2Free(other);
 
             other.Unlock(bar, 1);
-            using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default))
                 Assert.Equal(2, database.Channel.UserNumber);
 
             other.Unlock(JetLockLayout.UserByte(1), 1);
@@ -229,7 +229,7 @@ public class JetUserRegistrationTests
             other.Write(0, JetLockLayout.UserRecord("OTHERMACHINE"u8, "Admin"u8));
             Assert.True(other.TryLock(bar, 1));
 
-            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(copy.Path, readOnly: false).Dispose());
+            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(copy.Path, JetOpenMode.Default).Dispose());
             Assert.Equal(
                 "The database has been placed in a state by an unknown user that prevents it from being opened or locked.",
                 refused.Message);
@@ -258,7 +258,7 @@ public class JetUserRegistrationTests
             Assert.True(other.TryLock(JetLockLayout.UserByte(1), 1));
             Assert.True(other.TryLock(followUp, 1));
 
-            using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default))
                 Assert.Equal(2, database.Channel.UserNumber);
 
             other.Unlock(followUp, 1);
@@ -289,7 +289,7 @@ public class JetUserRegistrationTests
             Assert.True(other.TryLock(followUp, 1));
             Assert.True(other.TryLock(bar, 1));
 
-            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(copy.Path, readOnly: false).Dispose());
+            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(copy.Path, JetOpenMode.Default).Dispose());
             Assert.Equal(
                 "The database has been placed in a state by an unknown user that prevents it from being opened or locked.",
                 refused.Message);
@@ -326,7 +326,7 @@ public class JetUserRegistrationTests
             Assert.True(other.TryLock(followUpUser1, 1));
             Assert.True(other.TryLock(bar, 1));
 
-            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(copy.Path, readOnly: false).Dispose());
+            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(copy.Path, JetOpenMode.Default).Dispose());
             Assert.Equal(
                 "The database has been placed in a state by user 'Admin' on machine 'OTHERMACHINE' that prevents it from being opened or locked.",
                 refused.Message);
@@ -363,7 +363,7 @@ public class JetUserRegistrationTests
             Assert.True(other.TryLock(followUpUser2, 1));
             Assert.True(other.TryLock(bar, 1));
 
-            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(copy.Path, readOnly: false).Dispose());
+            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(copy.Path, JetOpenMode.Default).Dispose());
             Assert.Equal(
                 "The database has been placed in a state by an unknown user that prevents it from being opened or locked.",
                 refused.Message);
@@ -393,7 +393,7 @@ public class JetUserRegistrationTests
         long group5 = JetLockLayout.UserGroupStart(JetLockLayout.ConnectionControlGroup);
         long bar = JetLockLayout.UserGroupByte(JetLockLayout.ConnectionControlGroup, 1);
 
-        using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly))
+        using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly ? JetOpenMode.Read : JetOpenMode.Default))
         {
             Assert.False(database.BarsNewConnections);
             database.BarsNewConnections = true;
@@ -406,7 +406,7 @@ public class JetUserRegistrationTests
                 other.Unlock(JetLockLayout.UserGroupStart(JetLockLayout.ConnectionControlFollowUpGroup), 1);
             }
 
-            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(copy.Path, readOnly: false).Dispose());
+            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(copy.Path, JetOpenMode.Default).Dispose());
             Assert.Equal(
                 $"The database has been placed in a state by user 'Admin' on machine '{Environment.MachineName}' that prevents it from being opened or locked.",
                 refused.Message);
@@ -419,7 +419,7 @@ public class JetUserRegistrationTests
                 Assert.True(other.TryLock(group5, JetLockLayout.UserGroupSize));
                 other.Unlock(group5, JetLockLayout.UserGroupSize);
             }
-            using (JetDatabase next = JetDatabase.Open(copy.Path, readOnly: false))
+            using (JetDatabase next = JetDatabase.Open(copy.Path, JetOpenMode.Default))
                 Assert.Equal(2, next.Channel.UserNumber);
         }
 
@@ -436,7 +436,7 @@ public class JetUserRegistrationTests
         string lockPath = JetLockFile.PathFor(copy.Path)!;
         long bar = JetLockLayout.UserGroupByte(JetLockLayout.ConnectionControlGroup, 1);
 
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         using JetLockFile other = JetLockFile.Open(lockPath, createIfMissing: false);
         database.BarsNewConnections = false;
         Assert.True(other.TryLock(bar, 1));
@@ -447,7 +447,7 @@ public class JetUserRegistrationTests
         database.BarsNewConnections = false;
         Assert.False(database.BarsNewConnections);
         Assert.False(other.TryLock(bar, 1));
-        Assert.Throws<IOException>(() => JetDatabase.Open(copy.Path, readOnly: false).Dispose());
+        Assert.Throws<IOException>(() => JetDatabase.Open(copy.Path, JetOpenMode.Default).Dispose());
 
         database.BarsNewConnections = false;
         Assert.True(other.TryLock(bar, 1));
@@ -470,7 +470,7 @@ public class JetUserRegistrationTests
             Assert.True(other.TryLock(JetLockLayout.SessionByte(2), 1));
             Assert.True(other.TryLock(JetLockLayout.UserByte(2), 1));
 
-            using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default))
             {
                 Assert.Equal(1, database.Channel.UserNumber);
                 database.BarsNewConnections = true;
@@ -500,8 +500,8 @@ public class JetUserRegistrationTests
         long bar1 = JetLockLayout.UserGroupByte(JetLockLayout.ConnectionControlGroup, 1);
         long bar2 = JetLockLayout.UserGroupByte(JetLockLayout.ConnectionControlGroup, 2);
 
-        using JetDatabase first = JetDatabase.Open(copy.Path, readOnly: false);
-        using JetDatabase second = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase first = JetDatabase.Open(copy.Path, JetOpenMode.Default);
+        using JetDatabase second = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         Assert.Equal(2, second.Channel.UserNumber);
         using JetLockFile other = JetLockFile.Open(lockPath, createIfMissing: false);
 
@@ -536,7 +536,7 @@ public class JetUserRegistrationTests
         long stray = JetLockLayout.UserGroupByte(JetLockLayout.ConnectionControlGroup, 7);
         long bar = JetLockLayout.UserGroupByte(JetLockLayout.ConnectionControlGroup, 1);
 
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         using JetLockFile other = JetLockFile.Open(lockPath, createIfMissing: false);
         Assert.True(other.TryLock(stray, 1));
         database.BarsNewConnections = true;
@@ -574,14 +574,14 @@ public class JetUserRegistrationTests
             }
             Assert.True(other.TryLock(bar, 1));
 
-            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(copy.Path, readOnly: false).Dispose());
+            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(copy.Path, JetOpenMode.Default).Dispose());
             Assert.Equal(
                 "The database has been placed in a state by user 'Admin' on machine 'THIRDMACHINE' that prevents it from being opened or locked.",
                 refused.Message);
             AssertUser2Free(other);
 
             other.Unlock(bar, 1);
-            using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default))
                 Assert.Equal(2, database.Channel.UserNumber);
         }
         finally { TemporaryDatabase.Delete(lockPath); }   // the simulated users never close as a user would
@@ -606,7 +606,7 @@ public class JetUserRegistrationTests
             other.Write(JetLockLayout.UserRecordOffset(2), JetLockLayout.UserRecord("GONEMACHINE"u8, "Admin"u8));
             Assert.True(other.TryLock(bar, 1));
 
-            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(copy.Path, readOnly: false).Dispose());
+            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(copy.Path, JetOpenMode.Default).Dispose());
             Assert.Equal(JetUserRegistration.BarredByUnknownUserMessage, refused.Message);
         }
         finally { TemporaryDatabase.Delete(lockPath); }
@@ -627,7 +627,7 @@ public class JetUserRegistrationTests
         using (var other = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
         {
             other.Lock(JetLockLayout.UserGroupByte(JetLockLayout.ConnectionControlGroup, 7), 1);
-            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(copy.Path, readOnly: false).Dispose());
+            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(copy.Path, JetOpenMode.Default).Dispose());
             Assert.Equal(JetUserRegistration.BarredByUnknownUserMessage, refused.Message);
         }
 
@@ -646,8 +646,8 @@ public class JetUserRegistrationTests
         long own = JetLockLayout.UserGroupByte(JetLockLayout.ConnectionControlGroup, 1);
         long bar = JetLockLayout.UserGroupByte(JetLockLayout.ConnectionControlGroup, 2);
 
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
-        using JetDatabase second = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
+        using JetDatabase second = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         using JetLockFile other = JetLockFile.Open(lockPath, createIfMissing: false);
         second.BarsNewConnections = true;
         Assert.False(other.TryLock(bar, 1));
@@ -673,7 +673,7 @@ public class JetUserRegistrationTests
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-register-");
         string lockPath = JetLockFile.PathFor(copy.Path)!;
 
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false, exclusive: true);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.ShareExclusive);
         database.BarsNewConnections = true;
         Assert.True(database.BarsNewConnections);
         Assert.False(File.Exists(lockPath));
@@ -701,7 +701,7 @@ public class JetUserRegistrationTests
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-register-");
         string lockPath = JetLockFile.PathFor(copy.Path)!;
 
-        using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false, exclusive: true))
+        using (JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.ShareExclusive))
         {
             Assert.Null(database.Channel.UserNumber);
             Assert.False(File.Exists(lockPath));
@@ -725,8 +725,8 @@ public class JetUserRegistrationTests
         try
         {
             byte[] before = File.ReadAllBytes(copy.Path);
-            using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false))
-            using (JetDatabase second = JetDatabase.Open(copy.Path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default))
+            using (JetDatabase second = JetDatabase.Open(copy.Path, JetOpenMode.Default))
             {
                 foreach (JetDatabase user in (JetDatabase[])[database, second])
                 {
@@ -768,7 +768,7 @@ public class JetUserRegistrationTests
         byte[] slots = CommitSlots(copy.Path);
         using (new FileStream(lockPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
         {
-            using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default))
             {
                 Assert.True(database.Channel.IsExclusive);
                 Assert.False(database.Channel.IsReadOnly);
@@ -787,7 +787,7 @@ public class JetUserRegistrationTests
             // opens the database read-only, shared for reading only, as no user (measured on this arrangement: its
             // UPDATE fails with 3073, no user byte held).
             using (new FileStream(copy.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-            using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default))
             {
                 Assert.True(database.Channel.IsReadOnly);
                 Assert.False(database.Channel.IsExclusive);
@@ -822,7 +822,7 @@ public class JetUserRegistrationTests
             DateTime old = new(2001, 2, 3, 4, 5, 6, DateTimeKind.Utc);
             File.SetLastWriteTimeUtc(lockPath, old);
 
-            using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default))
                 Assert.Equal(2, database.Channel.UserNumber);
 
             Assert.True(File.GetLastWriteTimeUtc(lockPath) > old.AddYears(1));
@@ -848,7 +848,7 @@ public class JetUserRegistrationTests
             using JetLockFile other = JetLockFile.Open(lockPath, createIfMissing: true);
             Assert.True(other.TryLock(JetLockLayout.UserByte(1), 1));
 
-            using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default))
             {
                 Assert.Equal(2, database.Channel.UserNumber);
                 Assert.False(other.TryLock(JetLockLayout.UserByte(2), 1));
@@ -857,7 +857,7 @@ public class JetUserRegistrationTests
                 Assert.Equal(MeasuredRecord(Environment.MachineName), ReadLockFile(lockPath)[JetLockLayout.UserRecordSize..]);
 
                 // A second connection joins the same mode, as ACE's third beside the DAO user did.
-                using JetDatabase third = JetDatabase.Open(copy.Path, readOnly: false);
+                using JetDatabase third = JetDatabase.Open(copy.Path, JetOpenMode.Default);
                 Assert.Equal(3, third.Channel.UserNumber);
                 Assert.True(other.TryLock(JetLockLayout.SessionByte(1), 3));
                 other.Unlock(JetLockLayout.SessionByte(1), 3);
@@ -903,7 +903,7 @@ public class JetUserRegistrationTests
                 expected = 2;
             }
 
-            using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default))
             {
                 Assert.Equal(expected, database.Channel.UserNumber);
                 Assert.False(other.TryLock(kept, 1));
@@ -933,7 +933,7 @@ public class JetUserRegistrationTests
             Assert.True(other.TryLock(JetLockLayout.UserByte(1), 254));
             Assert.True(other.TryLock(JetLockLayout.SessionByte(1), 254));
 
-            using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default))
             {
                 Assert.Equal(255, database.Channel.UserNumber);
                 Assert.False(other.TryLock(0x100000FF, 1));
@@ -964,7 +964,7 @@ public class JetUserRegistrationTests
             Assert.True(other.TryLock(JetLockLayout.SessionByte(1), 255));
 
             var wait = System.Diagnostics.Stopwatch.StartNew();
-            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(copy.Path, readOnly: false).Dispose());
+            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(copy.Path, JetOpenMode.Default).Dispose());
             wait.Stop();
             Assert.Equal("Too many active users.", refused.Message);
             Assert.InRange(wait.ElapsedMilliseconds, 1400, 10_000);
@@ -988,7 +988,7 @@ public class JetUserRegistrationTests
         Directory.CreateDirectory(lockPath);   // CreateFile on it: access denied
         try
         {
-            using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default))
             {
                 Assert.True(database.Channel.IsReadOnly);
                 Assert.Null(database.Channel.UserNumber);
@@ -998,7 +998,7 @@ public class JetUserRegistrationTests
                 Assert.Equal(unchecked((int)0x80070020), refusedWrite.HResult);
             }
 
-            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(copy.Path, readOnly: true).Dispose());
+            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(copy.Path, JetOpenMode.Read).Dispose());
             Assert.Equal("Could not lock file.", refused.Message);
             new FileStream(copy.Path, FileMode.Open, FileAccess.ReadWrite, FileShare.None).Dispose();   // nothing left open
         }
@@ -1017,10 +1017,10 @@ public class JetUserRegistrationTests
         string lockPath = JetLockFile.PathFor(copy.Path)!;
         using (new FileStream(lockPath, FileMode.CreateNew, FileAccess.ReadWrite, holders))
         {
-            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(copy.Path, readOnly: true).Dispose());
+            IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(copy.Path, JetOpenMode.Read).Dispose());
             Assert.Equal("Could not lock file.", refused.Message);
 
-            using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
             Assert.True(database.Channel.IsExclusive);
             Assert.Null(database.Channel.UserNumber);
         }
@@ -1045,7 +1045,7 @@ public class JetUserRegistrationTests
         using (new FileStream(copy.Path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
         {
             IOException refused = Assert.Throws<IOException>(
-                () => JetDatabase.Open(copy.Path, readOnly, exclusive: exclusive).Dispose());
+                () => JetDatabase.Open(copy.Path, readOnly ? (exclusive ? JetOpenMode.ShareDenyWrite : JetOpenMode.Read) : (exclusive ? JetOpenMode.ShareExclusive : JetOpenMode.Default)).Dispose());
             Assert.Equal($"Could not use '{copy.Path}'; file already in use.", refused.Message);
             Assert.False(File.Exists(lockPath));   // created to look in, and deleted
 
@@ -1055,7 +1055,7 @@ public class JetUserRegistrationTests
             {
                 Assert.True(other.TryLock(JetLockLayout.UserByte(2), 1));
                 refused = Assert.Throws<IOException>(
-                    () => JetDatabase.Open(copy.Path, readOnly, exclusive: exclusive).Dispose());
+                    () => JetDatabase.Open(copy.Path, readOnly ? (exclusive ? JetOpenMode.ShareDenyWrite : JetOpenMode.Read) : (exclusive ? JetOpenMode.ShareExclusive : JetOpenMode.Default)).Dispose());
                 Assert.Equal(
                     "You attempted to open a database that is already opened by user 'ghost' on machine 'DEADMACHINE'. Try again when the database is available.",
                     refused.Message);
@@ -1086,7 +1086,7 @@ public class JetUserRegistrationTests
             Assert.Equal(lockPath, JetLockFile.PathFor(path));
             using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             {
-                IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(path, readOnly: false).Dispose());
+                IOException refused = Assert.Throws<IOException>(() => JetDatabase.Open(path, JetOpenMode.Default).Dispose());
                 Assert.Equal($"Could not use '{(named ? path : "")}'; file already in use.", refused.Message);
                 Assert.False(File.Exists(lockPath));
 
@@ -1094,18 +1094,18 @@ public class JetUserRegistrationTests
                 // read-only open looks once. A writable one looks twice, around its try of the file read-only, and
                 // reports the second look: the record gone with the file, 3045 (measured).
                 File.WriteAllBytes(lockPath, JetLockLayout.UserRecord("DEADMACHINE"u8, "ghost"u8));
-                refused = Assert.Throws<IOException>(() => JetDatabase.Open(path, readOnly: true).Dispose());
+                refused = Assert.Throws<IOException>(() => JetDatabase.Open(path, JetOpenMode.Read).Dispose());
                 Assert.Contains("already opened by user 'ghost' on machine 'DEADMACHINE'", refused.Message, StringComparison.Ordinal);
                 Assert.False(File.Exists(lockPath));
 
                 File.WriteAllBytes(lockPath, JetLockLayout.UserRecord("DEADMACHINE"u8, "ghost"u8));
-                refused = Assert.Throws<IOException>(() => JetDatabase.Open(path, readOnly: false).Dispose());
+                refused = Assert.Throws<IOException>(() => JetDatabase.Open(path, JetOpenMode.Default).Dispose());
                 Assert.Equal($"Could not use '{(named ? path : "")}'; file already in use.", refused.Message);
                 Assert.False(File.Exists(lockPath));
             }
 
             // Opened, it registers in the lock file its format names.
-            using (JetDatabase database = JetDatabase.Open(path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Assert.Equal(1, database.Channel.UserNumber);
                 Assert.True(File.Exists(Path.ChangeExtension(path, ".laccdb")));
@@ -1129,7 +1129,7 @@ public class JetUserRegistrationTests
         string lockPath = JetLockFile.PathFor(copy.Path)!;
 
         using (new FileStream(copy.Path, FileMode.Open, FileAccess.Read, FileShare.Read))
-        using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false))
+        using (JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default))
         {
             Assert.True(database.Channel.IsReadOnly);
             Assert.Null(database.Channel.UserNumber);
@@ -1180,7 +1180,7 @@ public class JetUserRegistrationTests
         WriteCommitSlot(copy.Path, 2, 0x0080);
         string lockPath = JetLockFile.PathFor(copy.Path)!;
 
-        using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false))
+        using (JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default))
         {
             Assert.Equal(3, database.Channel.UserNumber);
             using JetLockFile other = JetLockFile.Open(lockPath, createIfMissing: false);
@@ -1213,7 +1213,7 @@ public class JetUserRegistrationTests
         {
             foreach (bool readOnly in (bool[])[false, true])
             {
-                var refused = Assert.Throws<InvalidDataException>(() => JetDatabase.Open(copy.Path, readOnly));
+                var refused = Assert.Throws<InvalidDataException>(() => JetDatabase.Open(copy.Path, readOnly ? JetOpenMode.Read : JetOpenMode.Default));
                 Assert.Equal($"Unrecognized database format '{copy.Path}'.", refused.Message);
                 Assert.True(File.Exists(lockPath));
                 using JetLockFile other = JetLockFile.Open(lockPath, createIfMissing: false);
@@ -1238,7 +1238,7 @@ public class JetUserRegistrationTests
         {
             using JetLockFile other = JetLockFile.Open(lockPath, createIfMissing: true);
             Assert.True(other.TryLock(JetLockLayout.UserByte(7), 1));
-            using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default))
             {
                 Assert.Equal(1, database.Channel.UserNumber);
                 Assert.NotEmpty(database.ReadConsistent(() => database.OpenTable("Shippers").Rows().ToList()));
@@ -1274,7 +1274,7 @@ public class JetUserRegistrationTests
             try
             {
                 for (int open = 0; open < 200; open++)
-                    using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly: open % 2 == 0))
+                    using (JetDatabase database = JetDatabase.Open(copy.Path, (open % 2 == 0) ? JetOpenMode.Read : JetOpenMode.Default))
                         Assert.Equal(1, database.Channel.UserNumber);
             }
             finally
@@ -1297,7 +1297,7 @@ public class JetUserRegistrationTests
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-register-");
         WriteCommitSlot(copy.Path, slot, (ushort)value);
 
-        var refused = Assert.Throws<InvalidDataException>(() => JetDatabase.Open(copy.Path, readOnly: false, exclusive: true));
+        var refused = Assert.Throws<InvalidDataException>(() => JetDatabase.Open(copy.Path, JetOpenMode.ShareExclusive));
         Assert.Equal($"Unrecognized database format '{copy.Path}'.", refused.Message);
         Assert.False(File.Exists(JetLockFile.PathFor(copy.Path)));
     }
@@ -1327,7 +1327,7 @@ public class JetUserRegistrationTests
         Assert.SkipWhen(OperatingSystem.IsWindows(), "Lock-file registration is implemented on Windows.");
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-register-");
 
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         Assert.Null(database.Channel.UserNumber);
         Assert.False(File.Exists(JetLockFile.PathFor(copy.Path)));
     }

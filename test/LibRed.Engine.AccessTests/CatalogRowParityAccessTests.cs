@@ -103,7 +103,7 @@ public class CatalogRowParityAccessTests : TempDatabaseTest
 
     private static void LibRedRun(string path, string sql)
     {
-        using var database = JetDatabase.Open(path, readOnly: false);
+        using var database = JetDatabase.Open(path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         foreach (string statement in sql.Split(';')) engine.ExecuteNonQuery(statement);
     }
@@ -118,7 +118,7 @@ public class CatalogRowParityAccessTests : TempDatabaseTest
         {
             run(path, sql);
 
-            using var database = JetDatabase.Open(path, readOnly: true);
+            using var database = JetDatabase.Open(path, JetOpenMode.Read);
             TableDefinition objects = database.Catalog.FindTable("MSysObjects")!;
             int Col(string n) => objects.Columns.Single(c => c.Name == n).Index;
             int name = Col("Name"), id = Col("Id"), parent = Col("ParentId"), type = Col("Type");

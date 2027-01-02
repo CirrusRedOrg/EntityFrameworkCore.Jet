@@ -109,7 +109,7 @@ public class NameMapTests
         try
         {
             NameMap.CatalogRow row;
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 row = Assert.Single(db.ReadNameMaps());
                 Assert.Equal("Table1", row.Name);
@@ -125,7 +125,7 @@ public class NameMapTests
                 Assert.False(db.UpdateNameMap(Guid.NewGuid(), renamed));
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: true))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Read))
             {
                 NameMap.CatalogRow after = Assert.Single(db.ReadNameMaps());
                 Assert.Equal("Renamed", after.Name);
@@ -144,7 +144,7 @@ public class NameMapTests
         try
         {
             NameMap original;
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 original = Assert.IsType<NameMap>(db.ReadNameMapProperty("Table1", ObjectType.Table));
                 Assert.Equal("Table1", original.Records[0].Name);
@@ -156,7 +156,7 @@ public class NameMapTests
                 Assert.Throws<InvalidOperationException>(() => db.ReadNameMapProperty("NoSuchTable", ObjectType.Table));
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 NameMap after = Assert.IsType<NameMap>(db.ReadNameMapProperty("Table1", ObjectType.Table));
                 Assert.Equal("Renamed", after.Records[0].Name);

@@ -19,7 +19,7 @@ public class IndexColumnLimitTests
                 .ToList();
             var keyColumns = columns.Select(c => c.Name).ToList();
 
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var ex = Assert.Throws<NotSupportedException>(() => db.CreateTable("Wide", columns, primaryKey: keyColumns));
             Assert.Contains("10", ex.Message);
         }
@@ -41,7 +41,7 @@ public class IndexColumnLimitTests
                 .Select(i => new UniqueIndexSpec($"UQ_{i}", [$"C{i}"]))
                 .ToList();
 
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var ex = Assert.Throws<NotSupportedException>(() =>
                 db.CreateTable("Many", columns, primaryKey: ["C0"], relationships: null, uniqueConstraints: uniques));
             Assert.Contains("32", ex.Message);

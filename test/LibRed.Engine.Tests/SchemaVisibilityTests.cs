@@ -15,7 +15,7 @@ public class SchemaVisibilityTests
         string path = Fresh("schema-binder-");
         try
         {
-            using var writerDb = JetDatabase.Open(path, readOnly: false);
+            using var writerDb = JetDatabase.Open(path, JetOpenMode.Default);
             using var readerDb = JetDatabase.Open(path);
             var writer = new QueryEngine(writerDb);
             writer.ExecuteNonQuery("CREATE TABLE T (Id LONG PRIMARY KEY, V LONG)");
@@ -60,8 +60,8 @@ public class SchemaVisibilityTests
         string path = Fresh("schema-create-");
         try
         {
-            using var firstDb = JetDatabase.Open(path, readOnly: false);
-            using var secondDb = JetDatabase.Open(path, readOnly: false);
+            using var firstDb = JetDatabase.Open(path, JetOpenMode.Default);
+            using var secondDb = JetDatabase.Open(path, JetOpenMode.Default);
             var first = new QueryEngine(firstDb);
             var second = new QueryEngine(secondDb);
 
@@ -101,8 +101,8 @@ public class SchemaVisibilityTests
         string path = Fresh("schema-drop-");
         try
         {
-            using var firstDb = JetDatabase.Open(path, readOnly: false);
-            using var secondDb = JetDatabase.Open(path, readOnly: false);
+            using var firstDb = JetDatabase.Open(path, JetOpenMode.Default);
+            using var secondDb = JetDatabase.Open(path, JetOpenMode.Default);
             var first = new QueryEngine(firstDb);
             var second = new QueryEngine(secondDb);
 
@@ -141,8 +141,8 @@ public class SchemaVisibilityTests
         string path = Fresh("schema-repeat-");
         try
         {
-            using var writerDb = JetDatabase.Open(path, readOnly: false);
-            using var readerDb = JetDatabase.Open(path, readOnly: false);
+            using var writerDb = JetDatabase.Open(path, JetOpenMode.Default);
+            using var readerDb = JetDatabase.Open(path, JetOpenMode.Default);
             var writer = new QueryEngine(writerDb);
             var reader = new QueryEngine(readerDb);
             const string sql = "SELECT Id FROM Later WHERE Id = @id";
@@ -213,8 +213,8 @@ public class SchemaVisibilityTests
         string path = Fresh("schema-data-");
         try
         {
-            using var writerDb = JetDatabase.Open(path, readOnly: false);
-            using var readerDb = JetDatabase.Open(path, readOnly: false);
+            using var writerDb = JetDatabase.Open(path, JetOpenMode.Default);
+            using var readerDb = JetDatabase.Open(path, JetOpenMode.Default);
             var writer = new QueryEngine(writerDb);
             writer.ExecuteNonQuery("CREATE TABLE CounterShape (Id COUNTER PRIMARY KEY, V LONG DEFAULT 7)");
             // A Jet user has the catalog, and a definition page it has read, as it read them until its poll has seen
@@ -261,8 +261,8 @@ public class SchemaVisibilityTests
         string path = Fresh("schema-row-");
         try
         {
-            using var writer = JetDatabase.Open(path, readOnly: false);
-            using var reader = JetDatabase.Open(path, readOnly: false);
+            using var writer = JetDatabase.Open(path, JetOpenMode.Default);
+            using var reader = JetDatabase.Open(path, JetOpenMode.Default);
             var before = reader.Catalog.FindTable("Orders")!;
             Assert.False(before.IsSystem);
 
@@ -303,12 +303,12 @@ public class SchemaVisibilityTests
         string path = Fresh("schema-index-");
         try
         {
-            using var mainDb = JetDatabase.Open(path, readOnly: false);
+            using var mainDb = JetDatabase.Open(path, JetOpenMode.Default);
             var main = new QueryEngine(mainDb);
             main.ExecuteNonQuery("CREATE TABLE T (Id LONG CONSTRAINT pkT PRIMARY KEY, A LONG, N TEXT(20))");
             for (int i = 1; i <= 5; i++) main.ExecuteNonQuery($"INSERT INTO T (Id, A, N) VALUES ({i}, {i}0, 'n{i}')");
             Assert.Single(main.ExecuteQuery("SELECT 1").Rows);   // written: the file has them
-            using var firstDb = JetDatabase.Open(path, readOnly: false);
+            using var firstDb = JetDatabase.Open(path, JetOpenMode.Default);
             var first = new QueryEngine(firstDb);
             Assert.Equal(5, first.ExecuteQuery("SELECT Id, A, N FROM T ORDER BY Id").Rows.Count());
 
@@ -346,14 +346,14 @@ public class SchemaVisibilityTests
         string path = Fresh("schema-index-");
         try
         {
-            using var mainDb = JetDatabase.Open(path, readOnly: false);
+            using var mainDb = JetDatabase.Open(path, JetOpenMode.Default);
             var main = new QueryEngine(mainDb);
             main.ExecuteNonQuery("CREATE TABLE T (Id LONG CONSTRAINT pkT PRIMARY KEY, A LONG, N TEXT(20))");
             main.ExecuteNonQuery("CREATE TABLE U (Id LONG CONSTRAINT pkU PRIMARY KEY, A LONG)");
             main.ExecuteNonQuery("INSERT INTO T (Id, A, N) VALUES (1, 10, 'n1')");
             main.ExecuteNonQuery("INSERT INTO U (Id, A) VALUES (1, 10)");
             Assert.Single(main.ExecuteQuery("SELECT 1").Rows);   // written: the file has them
-            using var firstDb = JetDatabase.Open(path, readOnly: false);
+            using var firstDb = JetDatabase.Open(path, JetOpenMode.Default);
             var first = new QueryEngine(firstDb);
             Assert.Single(first.ExecuteQuery("SELECT Id FROM T").Rows);
 
@@ -388,7 +388,7 @@ public class SchemaVisibilityTests
         string path = Fresh("schema-index-");
         try
         {
-            using var mainDb = JetDatabase.Open(path, readOnly: false);
+            using var mainDb = JetDatabase.Open(path, JetOpenMode.Default);
             var main = new QueryEngine(mainDb);
             main.ExecuteNonQuery("CREATE TABLE P (Id LONG CONSTRAINT pkP PRIMARY KEY, A LONG)");
             main.ExecuteNonQuery("CREATE TABLE C (Id LONG CONSTRAINT pkC PRIMARY KEY, Pid LONG)");
@@ -400,7 +400,7 @@ public class SchemaVisibilityTests
             main.ExecuteNonQuery("INSERT INTO D (Id, A) VALUES (1, 10)");
             main.ExecuteNonQuery("INSERT INTO E (Id, A) VALUES (1, 10)");
             Assert.Single(main.ExecuteQuery("SELECT 1").Rows);   // written: the file has them
-            using var firstDb = JetDatabase.Open(path, readOnly: false);
+            using var firstDb = JetDatabase.Open(path, JetOpenMode.Default);
             var first = new QueryEngine(firstDb);
             foreach (string table in (string[])["P", "C", "D", "E"])
                 Assert.Single(first.ExecuteQuery($"SELECT Id FROM {table}").Rows);
@@ -444,12 +444,12 @@ public class SchemaVisibilityTests
         string path = Fresh("schema-added-");
         try
         {
-            using var mainDb = JetDatabase.Open(path, readOnly: false);
+            using var mainDb = JetDatabase.Open(path, JetOpenMode.Default);
             var main = new QueryEngine(mainDb);
             main.ExecuteNonQuery("CREATE TABLE T (Id LONG CONSTRAINT pkT PRIMARY KEY, A LONG, N TEXT(20))");
             main.ExecuteNonQuery("INSERT INTO T (Id, A, N) VALUES (1, 10, 'n1')");
             Assert.Single(main.ExecuteQuery("SELECT 1").Rows);   // written: the file has it
-            using var firstDb = JetDatabase.Open(path, readOnly: false);
+            using var firstDb = JetDatabase.Open(path, JetOpenMode.Default);
             var first = new QueryEngine(firstDb);
             Assert.Single(first.ExecuteQuery("SELECT Id, A, N FROM T ORDER BY Id").Rows);
 

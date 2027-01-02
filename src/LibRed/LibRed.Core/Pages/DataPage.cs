@@ -143,8 +143,9 @@ public sealed class DataPage : Page
     internal static bool LayRows(Span<byte> page, JetFormatBase format, IReadOnlyList<ReadOnlyMemory<byte>> records,
         IReadOnlyList<RowSlotFlags> flags)
     {
-        int directoryEnd = DirectoryEnd(format, records.Count);
-        if (format.PageSize - records.Sum(r => r.Length) < directoryEnd) return false;
+        int directoryEnd = DirectoryEnd(format, records.Count), length = 0;
+        for (int i = 0; i < records.Count; i++) length += records[i].Length;
+        if (format.PageSize - length < directoryEnd) return false;
 
         int offset = format.PageSize;
         for (int i = 0; i < records.Count; i++)

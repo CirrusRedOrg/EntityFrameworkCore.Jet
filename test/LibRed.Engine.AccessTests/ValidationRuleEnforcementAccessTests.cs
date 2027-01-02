@@ -21,10 +21,11 @@ public class ValidationRuleEnforcementAccessTests(ITestOutputHelper output)
 {
     private const string Long = "CREATE TABLE T (V LONG, W LONG)";
     private const string Text = "CREATE TABLE T (V TEXT(50), W LONG)";
+    private const string Hundred = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
 
     /// <param name="create">Statements run through ACE before the rules are set, separated by <c>;</c>.</param>
     /// <param name="rules">One per line: <c>Table.Column: rule</c> or <c>Table: rule</c>, then <c> ## text</c> for a
-    /// ValidationText.</param>
+    /// ValidationText; or <c>Table.Column TYPE AS expression</c>, a calculated column.</param>
     /// <param name="steps">What both engines then run.</param>
     [Theory]
     // A field rule's own forms.
@@ -66,6 +67,9 @@ public class ValidationRuleEnforcementAccessTests(ITestOutputHelper output)
     [InlineData(Long, "T.V: <>5 And <>6", "INSERT INTO T VALUES (5, 0)", "INSERT INTO T VALUES (7, 0)")]
     [InlineData(Long, "T.V: Not In (1, 2)", "INSERT INTO T VALUES (1, 0)", "INSERT INTO T VALUES (3, 0)")]
     [InlineData(Text, "T.V: Not Like 'a%'", "INSERT INTO T VALUES ('ab', 0)", "INSERT INTO T VALUES ('b', 0)")]
+    // A number with a leading point; text beside a Null.
+    [InlineData("CREATE TABLE T (V DOUBLE, W LONG)", "T.V: > .5", "INSERT INTO T VALUES (0.25, 0)", "INSERT INTO T VALUES (1, 0)")]
+    [InlineData(Long, "T: 'abc' * [V] Is Null", "INSERT INTO T VALUES (NULL, 0)", "INSERT INTO T VALUES (1, 0)")]
     // A table's rule.
     [InlineData("CREATE TABLE T (A LONG, B LONG)", "T: [A] < [B] ## A must be below B", "INSERT INTO T VALUES (1, 2)", "INSERT INTO T VALUES (2, 1)", "INSERT INTO T VALUES (NULL, 1)")]
     [InlineData("CREATE TABLE T (A LONG, B LONG)", "T: [A] < [B]", "INSERT INTO T VALUES (2, 1)")]
@@ -93,6 +97,19 @@ public class ValidationRuleEnforcementAccessTests(ITestOutputHelper output)
         "T.V: < 100", "UPDATE P SET Id = 200 WHERE Id = 1")]
     [InlineData("CREATE TABLE P (Id LONG CONSTRAINT pkP PRIMARY KEY);CREATE TABLE T (V LONG CONSTRAINT fkT REFERENCES P (Id) ON UPDATE CASCADE, W LONG);INSERT INTO P VALUES (1);INSERT INTO T VALUES (1, 0)",
         "T: [V] < 100", "UPDATE P SET Id = 200 WHERE Id = 1")]
+    // A rule reading a calculated column, a table's or a CHECK, sees its result: the one an INSERT or an UPDATE that
+    // writes a column the expression reads works out, as the row stores it, and otherwise the stored one — an error
+    // among them, which is an error evaluating the rule.
+    [InlineData(Long, "T.C LONG AS [V]*2\nT: [C] < 10", "INSERT INTO T (V, W) VALUES (2, 0)", "INSERT INTO T (V, W) VALUES (7, 0)", "UPDATE T SET V = 8")]
+    [InlineData(Long, "T.C DOUBLE AS 10/[V]\nT: [C] < 100", "INSERT INTO T (V, W) VALUES (0, 0)", "INSERT INTO T (V, W) VALUES (5, 0)", "UPDATE T SET W = 1")]
+    [InlineData(Long, "T.C LONG AS [V]*2", "ALTER TABLE T ADD CONSTRAINT ckT CHECK (C < 10)", "INSERT INTO T (V, W) VALUES (2, 0)", "INSERT INTO T (V, W) VALUES (7, 0)", "UPDATE T SET V = 8")]
+    [InlineData(Long + ";INSERT INTO T VALUES (7, 0)", "T.C LONG AS [V]*2", "ALTER TABLE T ADD CONSTRAINT ckT CHECK (C < 10)", "UPDATE T SET W = 1", "UPDATE T SET V = V", "UPDATE T SET V = 2", "UPDATE T SET W = 2")]
+    [InlineData(Long + ";INSERT INTO T VALUES (0, 0)", "T.C DOUBLE AS 10/[V]", "ALTER TABLE T ADD CONSTRAINT ckT CHECK (C < 100)", "UPDATE T SET W = 1", "UPDATE T SET V = 1")]
+    [InlineData(Long + ";INSERT INTO T VALUES (0, 0)", "T.C DOUBLE AS 10/[V]", "ALTER TABLE T ADD CONSTRAINT ckT CHECK (C IS NOT NULL)", "UPDATE T SET W = 1", "UPDATE T SET V = 1")]
+    [InlineData("CREATE TABLE T (V TEXT(255), W LONG)", "T.C MEMO AS [V] & [V]", "ALTER TABLE T ADD CONSTRAINT ckT CHECK (Len(C) < 300)",
+        "INSERT INTO T (V, W) VALUES ('" + Hundred + "', 0)", "INSERT INTO T (V, W) VALUES ('" + Hundred + Hundred + "', 1)", "UPDATE T SET V = '" + Hundred + Hundred + "'")]
+    [InlineData("CREATE TABLE T (V TEXT(255), W LONG)", "T.C TEXT AS [V] & [V]", "ALTER TABLE T ADD CONSTRAINT ckT CHECK (Len(C) <> 243)",
+        "INSERT INTO T (V, W) VALUES ('" + Hundred + "', 0)", "INSERT INTO T (V, W) VALUES ('" + Hundred + Hundred + "', 1)", "UPDATE T SET V = '" + Hundred + Hundred + "'")]
     public void Libred_enforces_a_validation_rule_as_ace_does(string create, string rules, params string[] steps)
     {
         string origin = TemporaryDatabase.CopyPath(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "vrule-origin-");
@@ -169,7 +186,50 @@ public class ValidationRuleEnforcementAccessTests(ITestOutputHelper output)
         }
     }
 
-    /// <summary>Sets each rule of <paramref name="rules"/> through DAO, the only way to set one.</summary>
+    // A calculated column added over rows already there, by DAO and by LibRed to copies of one file: both refuse it or
+    // neither does. The rows go in first, the rule after them.
+    [Theory]
+    [InlineData("T: [V] > 0", "5", "-1")]
+    [InlineData("T: [V] > 0", "5", "NULL")]
+    [InlineData("T: 1/[V] > 0", "5", "0")]
+    [InlineData("T.V: > 0", "-1")]
+    [InlineData("CHECK", "5", "-1")]
+    [InlineData("CHECK", "5", "NULL")]
+    [InlineData("renamed", "-1")]                         // a table rule naming a column renamed since
+    public void A_calculated_column_is_added_over_rows_as_ace_adds_it(string rule, params string[] values)
+    {
+        string ace = TemporaryDatabase.CreatePath("vrule-calc-ace-"), libred = "";
+        try
+        {
+            JetDatabase.Create(ace);
+            Ace(ace)("CREATE TABLE T (Id LONG, V LONG)");
+            foreach (string value in values) Ace(ace)($"INSERT INTO T (V) VALUES ({value})");
+            if (rule == "CHECK") Ace(ace)("ALTER TABLE T ADD CONSTRAINT ck CHECK (V > 0)");
+            else SetRules(ace, rule == "renamed" ? "T: [V] > 0" : rule);
+            if (rule == "renamed") Libred(ace)("ALTER TABLE T RENAME COLUMN V TO X");
+            OleDbConnection.ReleaseObjectPool();
+            libred = TemporaryDatabase.CopyPath(ace, "vrule-calc-lib-");
+
+            string source = rule == "renamed" ? "[X]*2" : "[V]*2";
+            string aceOutcome = Run([$"T.C LONG AS {source}"], step =>
+            {
+                try { SetRules(ace, step); }
+                catch (TargetInvocationException e) { throw e.InnerException!; }
+            });
+            string libredOutcome = Run([$"ALTER TABLE T ADD COLUMN C LONG AS ({source})"], Libred(libred));
+            output.WriteLine($"ACE    {aceOutcome}\nLibRed {libredOutcome}");
+            Assert.Equal(aceOutcome, libredOutcome);
+            Assert.Equal(Rows(ace), Rows(libred));
+        }
+        finally
+        {
+            TemporaryDatabase.Delete(ace);
+            if (libred != "") TemporaryDatabase.Delete(libred);
+        }
+    }
+
+    /// <summary>Sets each rule of <paramref name="rules"/> through DAO, the only way to set one — and adds each
+    /// calculated column a line declares, which ACE's SQL cannot add either.</summary>
     private static void SetRules(string path, string rules)
     {
         object engine = AceTestDatabase.CreateDaoEngine() ?? throw new InvalidOperationException("DAO is not registered in this bitness.");
@@ -179,6 +239,24 @@ public class ValidationRuleEnforcementAccessTests(ITestOutputHelper output)
             object tableDefs = Get(database, "TableDefs");
             foreach (string line in rules.Split('\n'))
             {
+                if (line.Split(" AS ", 2) is [var declared, var expression])
+                {
+                    // Table.Column TYPE AS expression; DAO's type codes, and a Text one as wide as a Text column gets.
+                    string[] column = declared.Split(' ');
+                    string[] qualified = column[0].Split('.');
+                    object table = Item(tableDefs, qualified[0]);
+                    object field = column[1] switch
+                    {
+                        "LONG" => Invoke(table, "CreateField", qualified[1], 4)!,
+                        "DOUBLE" => Invoke(table, "CreateField", qualified[1], 7)!,
+                        "TEXT" => Invoke(table, "CreateField", qualified[1], 10, 255)!,
+                        "MEMO" => Invoke(table, "CreateField", qualified[1], 12)!,
+                        _ => throw new ArgumentException($"No DAO type for '{column[1]}'.", nameof(rules)),
+                    };
+                    Set(field, "Expression", expression);
+                    Invoke(Get(table, "Fields"), "Append", field);
+                    continue;
+                }
                 int colon = line.IndexOf(':', StringComparison.Ordinal);
                 string target = line[..colon];
                 string[] parts = line[(colon + 2)..].Split(" ## ");
@@ -206,7 +284,7 @@ public class ValidationRuleEnforcementAccessTests(ITestOutputHelper output)
 
     private static Action<string> Libred(string path) => sql =>
     {
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         new QueryEngine(db).ExecuteNonQuery(sql);
     };
 

@@ -13,6 +13,10 @@ public sealed class TableCursor(Table table, bool[]? decode = null) : IEnumerabl
 {
     private readonly Table _table = table;
     private readonly bool[]? _decode = decode;
+    /// <summary>Read Date/Time Extended fields as their 42 stored bytes for an exact copy or index key.
+    /// The default returns a CLR <see cref="DateTime"/> wherever the date is representable, and the stored field
+    /// for Access's 9999-12-31 24:00 endpoint.</summary>
+    public bool StoredDateTimes { get; init; }
 
     public IEnumerator<object?[]> GetEnumerator()
     {
@@ -27,13 +31,7 @@ public sealed class TableCursor(Table table, bool[]? decode = null) : IEnumerabl
         // Outside every statement and transaction, the enumeration holds the table's read lock until it ends, and a
         // row's chained long values' locks until it moves to the next row (ConnectionLocks.KeepForRow).
         using OpenResult? held = _table.LockForRead(lasting: true);
-        var decoder = new RowCodec(
-            _table.Definition.Columns,
-            _table.Channel.Format,
-            _table.Definition.VariableColumnCount,
-            columnIdHighWater: _table.Definition.ColumnIdHighWater,
-            longValues: new LongValueStore(_table.Channel) { Table = _table },
-            decode: _decode);
+        RowCodec decoder = _table.NewDecoder(_decode, StoredDateTimes);
 
         foreach (int pageNumber in _table.UsageMap.DataPages())
         {

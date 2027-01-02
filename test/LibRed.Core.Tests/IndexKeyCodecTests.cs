@@ -46,7 +46,7 @@ public class IndexKeyCodecTests
             Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "date-key-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             db.CreateTable("D",
             [
                 new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),

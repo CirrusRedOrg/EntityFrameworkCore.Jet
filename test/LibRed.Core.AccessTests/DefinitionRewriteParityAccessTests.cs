@@ -47,7 +47,7 @@ public class DefinitionRewriteParityAccessTests(ITestOutputHelper output) : Temp
             });
 
         string libred = TemporaryDatabase.CopyPath(start, "tdefrw-lib-");
-        using (var db = JetDatabase.Open(libred, readOnly: false))
+        using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
             switch (rewrite)
             {
                 case "CREATE INDEX": db.CreateIndex(table, "ix", [("c001", false)]); break;
@@ -87,7 +87,7 @@ public class DefinitionRewriteParityAccessTests(ITestOutputHelper output) : Temp
             Exec(connection, "ALTER TABLE C ADD CONSTRAINT fkCP FOREIGN KEY (PId) REFERENCES P (Id)");
 
         string libred = TemporaryDatabase.CopyPath(start, "tdefrel-lib-");
-        using (var db = JetDatabase.Open(libred, readOnly: false))
+        using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
             db.AddForeignKey("C", new RelationshipSpec("fkCP", "P", [("PId", "Id")], IsEnforced: true, CascadeUpdate: false, CascadeDelete: false));
 
         output.WriteLine(label);

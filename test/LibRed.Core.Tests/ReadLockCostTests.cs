@@ -19,7 +19,7 @@ public class ReadLockCostTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);   // only a Jet user takes the lock out there
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-readcost-");
-        using JetDatabase db = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase db = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         Fill(db);
 
         Table table = null!;
@@ -62,7 +62,7 @@ public class ReadLockCostTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-readcost-");
-        using JetDatabase db = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase db = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         Fill(db);
         using JetLockFile other = JetLockFile.Open(JetLockFile.PathFor(copy.Path)!, createIfMissing: false);
 
@@ -108,7 +108,7 @@ public class ReadLockCostTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);   // only a Jet user takes the lock out there
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-readcost-");
-        using JetDatabase db = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase db = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         Fill(db);
         Table table = db.OpenTable("ReadCost");
         RowId[] ids = [.. table.Rows().WithIds().Select(row => row.Id)];
@@ -144,7 +144,7 @@ public class ReadLockCostTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-readcost-");
-        using JetDatabase db = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase db = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         Fill(db);
 
         Table table = null!;
@@ -184,7 +184,7 @@ public class ReadLockCostTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-readcost-");
-        using JetDatabase db = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase db = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         Fill(db);
         using JetLockFile other = JetLockFile.Open(JetLockFile.PathFor(copy.Path)!, createIfMissing: false);
         Table opened = db.OpenTable("ReadCost");

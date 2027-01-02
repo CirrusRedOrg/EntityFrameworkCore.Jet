@@ -105,7 +105,7 @@ internal static class MalformedFile
     {
         string path = Path.Combine(directory, $"source-{name}.accdb");
         JetDatabase.Create(path);
-        using (var database = JetDatabase.Open(path, readOnly: false))
+        using (var database = JetDatabase.Open(path, JetOpenMode.Default))
             build(database);
         return path;
     }
@@ -127,7 +127,7 @@ internal static class MalformedFile
         JetDatabase? database = null;
         try
         {
-            (string open, Exception? leak) = Try("open", () => database = JetDatabase.Open(path, readOnly: !write, password: password));
+            (string open, Exception? leak) = Try("open", () => database = JetDatabase.Open(path, (!write) ? JetOpenMode.Read : JetOpenMode.Default, password: password));
             yield return (open, leak);
             if (database is null) yield break;
 

@@ -22,11 +22,11 @@ public class DatabaseEncryptionTests
     /// <summary>Opens the database the way every encryption operation requires — writable and exclusive, under
     /// the password it currently carries. A wrong password is rejected here rather than by the operation.</summary>
     private static JetDatabase OpenExclusive(string path, string? password = null) =>
-        JetDatabase.Open(path, readOnly: false, password: password, exclusive: true);
+        JetDatabase.Open(path, JetOpenMode.ShareExclusive, password: password);
 
     private static int TableRows(string path, string? password)
     {
-        using var db = JetDatabase.Open(path, readOnly: true, password: password);
+        using var db = JetDatabase.Open(path, JetOpenMode.Read, password: password);
         return db.OpenTable("WideTable").Rows().Count();
     }
 
@@ -162,7 +162,7 @@ public class DatabaseEncryptionTests
                 Assert.Equal(1, insert.ExecuteNonQuery());
             }
 
-            using var reader = JetDatabase.Open(path, readOnly: true, password: password);
+            using var reader = JetDatabase.Open(path, JetOpenMode.Read, password: password);
             var shippers = reader.OpenTable("Shippers");
             int id = shippers.Definition.FindColumn("ShipperID")!.Index;
             int company = shippers.Definition.FindColumn("CompanyName")!.Index;
@@ -239,7 +239,7 @@ public class DatabaseEncryptionTests
         try
         {
             byte[] plaintext = File.ReadAllBytes(path);
-            using (var shared = JetDatabase.Open(path, readOnly: false))
+            using (var shared = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var refused = Assert.Throws<InvalidOperationException>(
                     () => DatabaseEncryption.SetPassword(shared, "pw", AccessEncryption.Agile));
@@ -269,7 +269,7 @@ public class DatabaseEncryptionTests
 
             Exception? error = Record.Exception(() =>
             {
-                using var _ = JetDatabase.Open(path, readOnly: true, password: "pw");
+                using var _ = JetDatabase.Open(path, JetOpenMode.Read, password: "pw");
             });
 
             Assert.NotNull(error);

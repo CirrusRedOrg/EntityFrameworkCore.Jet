@@ -29,7 +29,7 @@ public class TableLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-tablelock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         int tdef = CreateTable(engine, database, "T");
         using JetLockFile other = OtherUserOf(copy.Path);
@@ -69,7 +69,7 @@ public class TableLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-tablelock-");
-        JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         int tdef = CreateTable(engine, database, "T");
         using JetLockFile other = OtherUserOf(copy.Path);
@@ -110,7 +110,7 @@ public class TableLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-tablelock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         int tdef = CreateTable(engine, database, "T");
         int other2 = CreateTable(engine, database, "U");
@@ -144,7 +144,7 @@ public class TableLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-tablelock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         int tdef = CreateTable(engine, database, "T");
         engine.ExecuteNonQuery("INSERT INTO T (Id, A) VALUES (2, 'two')");
@@ -196,7 +196,7 @@ public class TableLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-tablelock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         int tdef = CreateTable(engine, database, "T");
         using JetLockFile other = OtherUserOf(copy.Path);
@@ -224,7 +224,7 @@ public class TableLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-tablelock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         int tdef = CreateTable(engine, database, "T");
         engine.ExecuteNonQuery("CREATE INDEX IxA ON T (A)");
@@ -258,7 +258,7 @@ public class TableLockStatementTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-tablelock-");
         string altered = AlteredByAnotherUser(copy.Path);
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         AssertColumnsReadingTheRows(engine, ["Id", "A"]);
         int tdef = database.Catalog.FindTable("T")!.DefinitionPage;
@@ -294,7 +294,7 @@ public class TableLockStatementTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-tablelock-");
         string altered = AlteredByAnotherUser(copy.Path);
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         AssertColumnsReadingTheRows(engine, ["Id", "A"]);
         int tdef = database.Catalog.FindTable("T")!.DefinitionPage;
@@ -333,7 +333,7 @@ public class TableLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-tablelock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         int tdef = CreateTable(engine, database, "T");
         using JetLockFile other = OtherUserOf(copy.Path);
@@ -359,7 +359,7 @@ public class TableLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-tablelock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         int tdef = CreateTable(engine, database, "T");
         using JetLockFile other = OtherUserOf(copy.Path);
@@ -383,7 +383,7 @@ public class TableLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-tablelock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         int tdef = CreateTable(engine, database, "T");
         using JetLockFile other = OtherUserOf(copy.Path);
@@ -416,7 +416,7 @@ public class TableLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-tablelock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         engine.ExecuteNonQuery("CREATE TABLE P (Id LONG CONSTRAINT pkP PRIMARY KEY, N LONG)");
         engine.ExecuteNonQuery("CREATE TABLE C (Id LONG CONSTRAINT pkC PRIMARY KEY, Pid LONG, CONSTRAINT fkC FOREIGN KEY (Pid) REFERENCES P (Id))");
@@ -439,7 +439,7 @@ public class TableLockStatementTests
     public void A_design_change_of_a_table_the_same_statement_has_read_is_refused_at_once()
     {
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-tablelock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         CreateTable(engine, database, "T");
 
@@ -475,7 +475,7 @@ public class TableLockStatementTests
         var held = (JetLockRegion)region;
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-tablelock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         engine.ExecuteNonQuery("CREATE TABLE W (Id AUTOINCREMENT PRIMARY KEY, Kv LONG)");
         for (int i = 0; i < 3; i++) engine.ExecuteNonQuery($"INSERT INTO W (Kv) VALUES ({i})");
@@ -526,7 +526,7 @@ public class TableLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-tablelock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         engine.ExecuteNonQuery("CREATE TABLE P (Id LONG CONSTRAINT pkP PRIMARY KEY, N TEXT(10))");
         engine.ExecuteNonQuery("CREATE TABLE CC (Id LONG CONSTRAINT pkCC PRIMARY KEY, Pid LONG, CONSTRAINT fkCC FOREIGN KEY (Pid) REFERENCES P (Id) ON UPDATE CASCADE ON DELETE CASCADE)");
@@ -583,7 +583,7 @@ public class TableLockStatementTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-tablelock-");
         int tdef;
-        using (JetDatabase setup = JetDatabase.Open(copy.Path, readOnly: false))
+        using (JetDatabase setup = JetDatabase.Open(copy.Path, JetOpenMode.Default))
         {
             var writer = new QueryEngine(setup);
             writer.ExecuteNonQuery("CREATE TABLE W (Id LONG CONSTRAINT pkW PRIMARY KEY, Kv LONG)");
@@ -591,7 +591,7 @@ public class TableLockStatementTests
             tdef = setup.Catalog.FindTable("W")!.DefinitionPage;
         }
 
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: true);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Read);
         var engine = new QueryEngine(database);
         using JetLockFile other = OtherUserOf(copy.Path);
 
@@ -623,7 +623,7 @@ public class TableLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-tablelock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         int tdef = database.Catalog.FindTable("MSysComplexColumns")!.DefinitionPage;
         using JetLockFile other = OtherUserOf(copy.Path);
@@ -651,12 +651,12 @@ public class TableLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-tablelock-");
-        using JetDatabase first = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase first = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var a = new QueryEngine(first);
         int tdef = CreateTable(a, first, "T");
         // Connected once the table is there: a Jet user reads the catalog as it connects, and finds a table created
         // after that only at its poll, as ACE's does (measured: 3078 for a second connection of the process).
-        using JetDatabase second = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase second = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var b = new QueryEngine(second);
         Assert.Equal((1, 2), (first.Channel.UserNumber, second.Channel.UserNumber));
 
@@ -705,7 +705,7 @@ public class TableLockStatementTests
     public void A_connections_own_design_change_of_a_table_it_has_in_use_is_refused_at_once(bool exclusive)
     {
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-tablelock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false, exclusive: exclusive);
+        using JetDatabase database = JetDatabase.Open(copy.Path, exclusive ? JetOpenMode.ShareExclusive : JetOpenMode.Default);
         var engine = new QueryEngine(database);
         CreateTable(engine, database, "T");
         CreateTable(engine, database, "S");
@@ -763,7 +763,7 @@ public class TableLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-tablelock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         int first = CreateTable(engine, database, "T1");
         int second = CreateTable(engine, database, "T2");
@@ -815,10 +815,10 @@ public class TableLockStatementTests
     // has then added column C.
     private static string AlteredByAnotherUser(string path)
     {
-        using (JetDatabase setup = JetDatabase.Open(path, readOnly: false))
+        using (JetDatabase setup = JetDatabase.Open(path, JetOpenMode.Default))
             CreateTable(new QueryEngine(setup), setup, "T");
         string altered = TemporaryDatabase.CopyPath(path, "libred-tablelock-");
-        using (JetDatabase alter = JetDatabase.Open(altered, readOnly: false))
+        using (JetDatabase alter = JetDatabase.Open(altered, JetOpenMode.Default))
             new QueryEngine(alter).ExecuteNonQuery("ALTER TABLE T ADD COLUMN C INTEGER");
         return altered;
     }

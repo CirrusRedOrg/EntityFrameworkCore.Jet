@@ -38,7 +38,7 @@ public class AceComparisonBenchmarks
             throw new PlatformNotSupportedException("The ACE comparison needs Microsoft's OLE DB provider, which is Windows-only.");
 
         string path = Corpus.EnsureBuilt(BenchmarkOptions.SmallestScale);
-        _database = JetDatabase.Open(path, readOnly: true);
+        _database = JetDatabase.Open(path, JetOpenMode.Read);
         _engine = new QueryEngine(_database);
         _ace = OpenAce(path);
 

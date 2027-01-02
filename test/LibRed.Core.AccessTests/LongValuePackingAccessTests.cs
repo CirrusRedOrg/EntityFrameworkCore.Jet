@@ -29,7 +29,7 @@ public class LongValuePackingAccessTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "lval-pack-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Big",
                     [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
@@ -39,7 +39,7 @@ public class LongValuePackingAccessTests
                 for (int i = 0; i < N; i++) t.Insert([i + 1, Values[i]]);
             }
 
-            using (var ch = PageChannel.Open(path, readOnly: true))
+            using (var ch = PageChannel.Open(path, JetOpenMode.Read))
             {
                 var t = new JetCatalog(ch).FindTable("Big")!;
                 var def = new TableDefinition();

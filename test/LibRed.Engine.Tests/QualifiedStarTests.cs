@@ -57,7 +57,7 @@ public class QualifiedStarTests
             }
 
             // And a LibRed-created qualified-star view round-trips the same.
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery("CREATE VIEW `MyAlph` AS " + Query.Replace("Products.Discontinued = 0", "(((Products.Discontinued)=0))"));
             using (var db = JetDatabase.Open(path))
             {

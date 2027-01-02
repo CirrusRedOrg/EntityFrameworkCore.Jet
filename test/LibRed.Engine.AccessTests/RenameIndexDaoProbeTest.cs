@@ -134,7 +134,7 @@ public class RenameIndexDaoProbeTest(ITestOutputHelper output)
 
     private static string LibRedIndexNames(string path, string table)
     {
-        using var db = JetDatabase.Open(path, readOnly: true);
+        using var db = JetDatabase.Open(path, JetOpenMode.Read);
         TableDefinition definition = db.Catalog.FindTable(table)
             ?? throw new InvalidOperationException($"LibRed cannot find {table}.");
         TableDefinition msysObjects = db.Catalog.FindTable("MSysObjects")

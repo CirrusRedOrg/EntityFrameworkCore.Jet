@@ -60,7 +60,7 @@ public class TopParameterTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             Assert.Throws<NotSupportedException>(() => new QueryEngine(db).ExecuteNonQuery(
                 "CREATE VIEW `V` AS SELECT TOP @n `CustomerID` FROM `Customers`"));
         }

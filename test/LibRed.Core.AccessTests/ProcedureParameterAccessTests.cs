@@ -21,7 +21,7 @@ public class ProcedureParameterAccessTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "proc-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateView("Orders in range", new ViewSpec(
                     Distinct: false,
                     Columns: [new ViewColumnSpec("Orders.OrderID", null)],
@@ -61,7 +61,7 @@ public class ProcedureParameterAccessTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "empsales-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateView("Emp Sales By Country Test", new ViewSpec(
                     Distinct: false,
                     Columns:

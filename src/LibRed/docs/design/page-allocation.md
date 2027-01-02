@@ -221,7 +221,10 @@ The measured model is therefore:
    selected global bitmap's end. Search that bitmap, then later bitmap slots; do not wrap backward.
    A data map and each B-tree map are separate owners for this decision.
 3. A data/B-tree owner already at eight pages, or with a reference owned map, can continue in its
-   current group, then search from the beginning for the lowest eligible fully free aligned 8-page
+   current group — for a table's data, the lowest of its own groups holding only its pages and free ones
+   (2026-12-16: a fresh session's first page and each later one went there, passing over the free pages of
+   groups another owner's page shares, the group of the data's highest page among them; the "current group"
+   cases above all fit it) — then search from the beginning for the lowest eligible fully free aligned 8-page
    group across the global map, reserving its free members privately for that owner. Lower partial groups can be skipped, including
    the unfinished group at EOF; this explains alignment gaps and growth despite free holes. A B-tree owner
    works two groups instead of one, by the rule measured under the continuous-session notes below.

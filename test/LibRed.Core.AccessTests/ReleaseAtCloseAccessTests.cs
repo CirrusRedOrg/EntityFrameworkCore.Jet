@@ -45,7 +45,7 @@ public class ReleaseAtCloseAccessTests : TempDatabaseTest
             Exec(connection, "DROP TABLE Doomed");
 
         string libred = TemporaryDatabase.CopyPath(start, "release-lib-");
-        using (var db = JetDatabase.Open(libred, readOnly: false))
+        using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
             Assert.True(db.DropTable("Doomed"));
 
         var releasedLengths = new List<int>();
@@ -80,7 +80,7 @@ public class ReleaseAtCloseAccessTests : TempDatabaseTest
             using (OleDbConnection ace = AceTestDatabase.Open(path))
             {
                 Assert.Equal(1, CountDoc(ace));
-                using (var db = JetDatabase.Open(path, readOnly: false))
+                using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 {
                     Assert.Equal(2, db.Channel.UserNumber);
                     Table table = db.OpenTable("Doc");
@@ -97,7 +97,7 @@ public class ReleaseAtCloseAccessTests : TempDatabaseTest
 
             Assert.True(TestDatabases.WaitUntil(TimeSpan.FromSeconds(5), () => MapsOf(path) is var maps && maps.Released.Count == 0 && maps.Free.IsSupersetOf(chains[0])),
                 "ACE's close did not move the chain into the free map.");
-            using var reopened = JetDatabase.Open(path, readOnly: false);
+            using var reopened = JetDatabase.Open(path, JetOpenMode.Default);
             TestDatabases.AssertPageOwnership(reopened);
         }
         finally { TemporaryDatabase.Delete(path); }
@@ -124,7 +124,7 @@ public class ReleaseAtCloseAccessTests : TempDatabaseTest
                 }
                 Assert.True(TestDatabases.WaitUntil(TimeSpan.FromSeconds(5), () => MapsOf(path).Released.IsSupersetOf(chains[0])), "ACE's close did not park its chain.");
 
-                using (var db = JetDatabase.Open(path, readOnly: false))
+                using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 {
                     Table table = db.OpenTable("Doc");
                     table.Delete(table.Rows().WithIds().Single().Id);
@@ -147,7 +147,7 @@ public class ReleaseAtCloseAccessTests : TempDatabaseTest
     /// chained long value — through LibRed alone; returns each row's chain.</summary>
     private static int[][] CreateChainedRows(string path, int rows)
     {
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         db.CreateTable("Doc",
             [new("Id", JetDataType.Int32, 4, IsFixedLength: true),
              new("M", JetDataType.Memo, 0, IsFixedLength: false)]);

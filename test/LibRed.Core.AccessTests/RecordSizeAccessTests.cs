@@ -110,7 +110,7 @@ public class RecordSizeAccessTests(ITestOutputHelper output) : TempDatabaseTest
         output.WriteLine($"ACE drop-then-add: {aceRefusal ?? "accepted"}");
 
         string libred = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "recsize-hole-lib-");
-        using (var database = JetDatabase.Open(libred, readOnly: false))
+        using (var database = JetDatabase.Open(libred, JetOpenMode.Default))
         {
             var specs = new List<ColumnSpec> { new("Id", JetDataType.Int32, 4, IsFixedLength: true) };
             for (int i = 0; i < 8; i++) specs.Add(new ColumnSpec($"B{i}", JetDataType.Binary, 500, IsFixedLength: true));
@@ -130,7 +130,7 @@ public class RecordSizeAccessTests(ITestOutputHelper output) : TempDatabaseTest
     {
         const int columns = 12;
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "recsize-refuse-");
-        using var database = JetDatabase.Open(path, readOnly: false);
+        using var database = JetDatabase.Open(path, JetOpenMode.Default);
         database.CreateTable("WideRow", Specs(columns), primaryKey: ["Id"]);
         Table table = database.OpenTable("WideRow");
 
@@ -197,7 +197,7 @@ public class RecordSizeAccessTests(ITestOutputHelper output) : TempDatabaseTest
     {
         const int columns = 12;
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "recsize-update-");
-        using var database = JetDatabase.Open(path, readOnly: false);
+        using var database = JetDatabase.Open(path, JetOpenMode.Default);
         database.CreateTable("WideRow", Specs(columns), primaryKey: ["Id"]);
         Table table = database.OpenTable("WideRow");
 
@@ -228,7 +228,7 @@ public class RecordSizeAccessTests(ITestOutputHelper output) : TempDatabaseTest
     {
         const int columns = 12;
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "recsize-raw-");
-        using (var database = JetDatabase.Open(path, readOnly: false))
+        using (var database = JetDatabase.Open(path, JetOpenMode.Default))
         {
             database.CreateTable("WideRow", Specs(columns), primaryKey: ["Id"]);
             var values = new object?[columns + 1];
@@ -237,7 +237,7 @@ public class RecordSizeAccessTests(ITestOutputHelper output) : TempDatabaseTest
             database.OpenTable("WideRow").Insert(values);
         }
 
-        using var channel = LibRed.IO.PageChannel.Open(path, readOnly: false);
+        using var channel = LibRed.IO.PageChannel.Open(path, JetOpenMode.Default);
         var catalog = new JetCatalog(channel);
         TableDefinition definition = catalog.FindTable("WideRow")!;
         var table = new Table(channel, definition, catalog, databaseCollation: null);
@@ -288,7 +288,7 @@ public class RecordSizeAccessTests(ITestOutputHelper output) : TempDatabaseTest
             Assert.Equal(fails, failure is not null);
         }
 
-        using var database = JetDatabase.Open(origin, readOnly: false);
+        using var database = JetDatabase.Open(origin, JetOpenMode.Default);
         Table table = database.OpenTable("WideRow");
         Assert.Throws<InvalidDataException>(() => table.Rows().ToList());
         Assert.Throws<InvalidDataException>(() => table.Rows(table.DecodeOnly([0])).ToList());
@@ -313,7 +313,7 @@ public class RecordSizeAccessTests(ITestOutputHelper output) : TempDatabaseTest
     {
         RowId big, small;
         TableDefinition definition;
-        using (var database = JetDatabase.Open(path, readOnly: false))
+        using (var database = JetDatabase.Open(path, JetOpenMode.Default))
         {
             database.CreateTable("WideRow", Specs(columns), primaryKey: ["Id"]);
             Table table = database.OpenTable("WideRow");
@@ -358,7 +358,7 @@ public class RecordSizeAccessTests(ITestOutputHelper output) : TempDatabaseTest
         string tail = new('b', 227);   // 7 * 510 + 227 * 2 + 36 = 4060, exactly the cap
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "recsize-max-");
 
-        using (var database = JetDatabase.Open(path, readOnly: false))
+        using (var database = JetDatabase.Open(path, JetOpenMode.Default))
         {
             database.CreateTable("WideRow", Specs(columns), primaryKey: ["Id"]);
             var values = new object?[columns + 1];

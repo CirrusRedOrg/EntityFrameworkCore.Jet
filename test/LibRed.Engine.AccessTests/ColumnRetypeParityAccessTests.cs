@@ -179,7 +179,7 @@ public class ColumnRetypeParityAccessTests
             using (OleDbConnection c = AceTestDatabase.Open(acePath)) Exec(c, alter);
             OleDbConnection.ReleaseObjectPool();
             JetFormatBase format;
-            using (var db = JetDatabase.Open(libredPath, readOnly: false))
+            using (var db = JetDatabase.Open(libredPath, JetOpenMode.Default))
             {
                 format = db.Format;
                 new QueryEngine(db).ExecuteNonQuery(alter);
@@ -211,7 +211,7 @@ public class ColumnRetypeParityAccessTests
     internal static string Describe(string path, string tableName)
     {
         var lines = new List<string>();
-        using var db = JetDatabase.Open(path, readOnly: true);
+        using var db = JetDatabase.Open(path, JetOpenMode.Read);
         TableDefinition t = db.Catalog.FindTable(tableName)!;
         var tdef = db.ReadTableDefinition(t.DefinitionPage);
         lines.AddRange(t.Columns.Select(c => $"{c.Name} {c.Type} id {c.ColumnId} {Convert.ToHexString(c.RawDescriptor ?? [])}"));
@@ -227,7 +227,7 @@ public class ColumnRetypeParityAccessTests
     // the lowest live record on that page.
     private static (int CatalogPage, int UsageMapPage, int LowestRecord) Landmarks(string path, string tableName)
     {
-        using var db = JetDatabase.Open(path, readOnly: true);
+        using var db = JetDatabase.Open(path, JetOpenMode.Read);
         TableDefinition t = db.Catalog.FindTable(tableName)!;
         byte[] file = File.ReadAllBytes(path);
         int pageSize = db.Format.PageSize;

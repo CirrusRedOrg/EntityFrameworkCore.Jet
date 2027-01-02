@@ -286,7 +286,7 @@ internal static class TestDatabases
     public static void MakeRelationshipBlockPlain(string path, string table, string relationship)
     {
         int page;
-        using (JetDatabase database = JetDatabase.Open(path, readOnly: true))
+        using (JetDatabase database = JetDatabase.Open(path, JetOpenMode.Read))
             page = database.Catalog.FindTable(table)!.DefinitionPage;
         Formats.JetFormatBase format = FormatOf(path);
         byte[] tdef = ReadPage(path, page);

@@ -52,7 +52,7 @@ public class StoredQueryKindAccessTests
     /// <summary>Adds the <c>Attribute=1</c> operation row Access writes for a query authored in its designer.</summary>
     private static void AddOperationRow(string path, string queryName, short flag)
     {
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         int objectId = QueryObjectId(db, queryName);
 
         Storage.Table queries = db.OpenTable("MSysQueries");

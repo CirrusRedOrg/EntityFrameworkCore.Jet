@@ -56,7 +56,7 @@ public class IndexSplitPointProbeTest(ITestOutputHelper output)
             using (OleDbConnection conn = AceTestDatabase.Open(aceCopy))
                 Exec(conn, $"INSERT INTO SplitProbe (k) VALUES ({oddKey})");
 
-            using (var db = JetDatabase.Open(libredCopy, readOnly: false))
+            using (var db = JetDatabase.Open(libredCopy, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery(
                     $"INSERT INTO SplitProbe (k) VALUES ({oddKey.ToString(CultureInfo.InvariantCulture)})");
 

@@ -22,7 +22,7 @@ public class GuidLiteralTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE `EmailTemplate` (`Id` GUID PRIMARY KEY, `TemplateType` int)");
             Assert.Equal(1, e.ExecuteNonQuery($"INSERT INTO `EmailTemplate` (`Id`, `TemplateType`) VALUES ({g}, 0)"));

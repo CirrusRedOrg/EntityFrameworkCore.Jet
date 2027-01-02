@@ -4612,7 +4612,7 @@ FROM `Entities1` AS `e`
 
             AssertSql(
                 """
-SELECT IIF(IIF(`e`.`NullableStringA` IS NULL OR `e`.`NullableStringB` IS NULL, NULL, `e`.`NullableStringA` & `e`.`NullableStringB`) IS NULL OR IIF(`e`.`NullableStringC` IS NULL, '', `e`.`NullableStringC`) IS NULL, NULL, (IIF(`e`.`NullableStringA` IS NULL OR `e`.`NullableStringB` IS NULL, NULL, `e`.`NullableStringA` & `e`.`NullableStringB`)) & IIF(`e`.`NullableStringC` IS NULL, '', `e`.`NullableStringC`))
+SELECT IIF(`e`.`NullableStringA` IS NOT NULL AND `e`.`NullableStringB` IS NOT NULL, (`e`.`NullableStringA` & `e`.`NullableStringB`) & IIF(`e`.`NullableStringC` IS NULL, '', `e`.`NullableStringC`), NULL)
 FROM `Entities1` AS `e`
 """);
         }

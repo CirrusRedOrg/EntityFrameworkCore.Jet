@@ -30,7 +30,7 @@ public class DropTableAccessTests
 
             long pagesBeforeDrop = new FileInfo(path).Length;
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Assert.True(db.DropTable("Doomed"));
                 Assert.False(db.DropTable("Nope"));               // missing → false

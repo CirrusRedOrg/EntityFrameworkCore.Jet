@@ -38,7 +38,7 @@ public class AceDateTime2UpgradeTests
             // An ordinary DATETIME does not move it.
             Assert.Equal(Formats.JetVersion.Version12_2007, TestDatabases.FormatOf(path).Version);
 
-            using (var raised = JetDatabase.Open(path, readOnly: false))
+            using (var raised = JetDatabase.Open(path, JetOpenMode.Default))
                 raised.EnsureFormatAtLeast(Formats.JetVersion.Version17_2019);
             Assert.Equal(Formats.JetVersion.Version17_2019, TestDatabases.FormatOf(path).Version);
 
@@ -100,7 +100,7 @@ public class AceDateTime2UpgradeTests
         string path = CopyAce12Database("dt2-decode-");
         try
         {
-            using (var raised = JetDatabase.Open(path, readOnly: false))
+            using (var raised = JetDatabase.Open(path, JetOpenMode.Default))
                 raised.EnsureFormatAtLeast(Formats.JetVersion.Version17_2019);
 
             using (DbConnection connection = AceTestDatabase.Open(path))

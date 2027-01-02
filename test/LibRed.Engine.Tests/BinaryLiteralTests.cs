@@ -24,7 +24,7 @@ public class BinaryLiteralTests
             byte[] big = new byte[5000];
             new Random(42).NextBytes(big);
 
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE Pics (Id LONG, Pic OLEOBJECT)");
             e.ExecuteNonQuery($"INSERT INTO Pics (Id, Pic) VALUES (1, 0x{Convert.ToHexString(small)})");
@@ -42,7 +42,7 @@ public class BinaryLiteralTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE Pics2 (Id LONG, Pic OLEOBJECT)");
             Assert.Throws<LibRed.Sql.Parsing.SqlParseException>(() =>

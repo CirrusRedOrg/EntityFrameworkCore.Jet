@@ -132,31 +132,56 @@ namespace EntityFrameworkCore.Jet.Data
             for (var i = 0; i < queryCount; i++)
             {
                 using var queryDef = queryDefs[i];
-                using var parameters = queryDef.Parameters;
-                var parameterCount = parameters.Count;
 
-                // If the QueryDef contains parameters, we will treat it as a stored procedure.
-                if (parameterCount <= 0)
+                if (IsView(queryDef))
                 {
-                    var tableName = (string)queryDef.Name;
-                    var type = (QueryDefTypeEnum)queryDef.Type;
-
-                    if (type == QueryDefTypeEnum.dbQSelect ||
-                        type == QueryDefTypeEnum.dbQSetOperation ||
-                        type == QueryDefTypeEnum.dbQCrosstab ||
-                        type == QueryDefTypeEnum.dbQSQLPassThrough)
-                    {
-                        dataTable.Rows.Add(
-                            tableName,
-                            "VIEW",
-                            null,
-                            null);
-                    }
+                    dataTable.Rows.Add(
+                        (string)queryDef.Name,
+                        "VIEW",
+                        null,
+                        null);
                 }
             }
 
             dataTable.AcceptChanges();
             return dataTable;
+        }
+
+        public override IReadOnlyList<string> GetProcedureNames()
+        {
+            var procedureNames = new List<string>();
+
+            using var queryDefs = _database.QueryDefs;
+            var queryCount = (int)queryDefs.Count;
+
+            for (var i = 0; i < queryCount; i++)
+            {
+                using var queryDef = queryDefs[i];
+
+                if (!IsView(queryDef))
+                {
+                    procedureNames.Add((string)queryDef.Name);
+                }
+            }
+
+            return procedureNames;
+        }
+
+        // A QueryDef with no parameters that returns rows is a VIEW. If it contains parameters, or is an action query,
+        // we treat it as a stored procedure.
+        private static bool IsView(dynamic queryDef)
+        {
+            using var parameters = queryDef.Parameters;
+            if (parameters.Count > 0)
+            {
+                return false;
+            }
+
+            var type = (QueryDefTypeEnum)queryDef.Type;
+            return type == QueryDefTypeEnum.dbQSelect ||
+                type == QueryDefTypeEnum.dbQSetOperation ||
+                type == QueryDefTypeEnum.dbQCrosstab ||
+                type == QueryDefTypeEnum.dbQSQLPassThrough;
         }
 
         public override DataTable GetColumns()

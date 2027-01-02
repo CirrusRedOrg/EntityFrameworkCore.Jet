@@ -75,7 +75,7 @@ public class StatementAtomicityTests : TempDatabaseTest
         string path = TemporaryDatabase.CopyPath(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "atomic-split-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery(
@@ -87,7 +87,7 @@ public class StatementAtomicityTests : TempDatabaseTest
             }
             byte[] before = File.ReadAllBytes(path);
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 Assert.Throws<InvalidOperationException>(() =>
@@ -117,7 +117,7 @@ public class StatementAtomicityTests : TempDatabaseTest
         string allocated = new('B', 24000);
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery("CREATE TABLE AtomicLval (Id LONG PRIMARY KEY, Code LONG, M MEMO)");
@@ -127,7 +127,7 @@ public class StatementAtomicityTests : TempDatabaseTest
             }
             byte[] before = File.ReadAllBytes(path);
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 Assert.Throws<ConstraintViolationException>(() =>
@@ -163,7 +163,7 @@ public class StatementAtomicityTests : TempDatabaseTest
         try
         {
             string full = new('a', 250);
-            using (var db = JetDatabase.Open(origin, readOnly: false))
+            using (var db = JetDatabase.Open(origin, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery("CREATE TABLE W (Id LONG PRIMARY KEY, "
@@ -180,7 +180,7 @@ public class StatementAtomicityTests : TempDatabaseTest
             Assert.NotNull(aceRefusal);
             Assert.Contains("Record is too large", aceRefusal);
 
-            using (var db = JetDatabase.Open(libred, readOnly: false))
+            using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
             {
                 var error = Assert.Throws<InvalidOperationException>(() => new QueryEngine(db).ExecuteNonQuery(statement));
                 Assert.Contains("Record is too large", error.Message);

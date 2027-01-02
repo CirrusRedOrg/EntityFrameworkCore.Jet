@@ -21,7 +21,7 @@ public class CounterSeedIncrementAccessTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "cnt-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateTable("C1",
                 [
                     new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true, IsAutoNumber: true, Seed: seed, Increment: increment),

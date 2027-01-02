@@ -86,20 +86,7 @@ namespace EntityFrameworkCore.Jet.Data
             var dataTable = SchemaTables.GetTablesDataTable();
 
             // Only necessary, if ADOX is used in conjunction with ODBC.
-            // var procedureSet = new HashSet<string>();
-            // using var procedures = _catalog.Procedures;
-            // if (procedures != null)
-            // {
-            //     var procedureCount = procedures.Count;
-            //
-            //     for (var i = 0; i < procedureCount; i++)
-            //     {
-            //         using var procedure = procedures[i];
-            //
-            //         var procedureName = (string) procedure.Name;
-            //         procedureSet.Add(procedureName);
-            //     }
-            // }
+            // var procedureSet = new HashSet<string>(GetProcedureNames());
 
             using var tables = _catalog.Tables;
             var tableCount = tables.Count;
@@ -165,6 +152,23 @@ namespace EntityFrameworkCore.Jet.Data
 
             dataTable.AcceptChanges();
             return dataTable;
+        }
+
+        // ADOX's Procedures collection holds every stored query its Tables collection does not list as a VIEW.
+        public override IReadOnlyList<string> GetProcedureNames()
+        {
+            var procedureNames = new List<string>();
+
+            using var procedures = _catalog.Procedures;
+            var procedureCount = procedures.Count;
+
+            for (var i = 0; i < procedureCount; i++)
+            {
+                using var procedure = procedures[i];
+                procedureNames.Add((string)procedure.Name);
+            }
+
+            return procedureNames;
         }
 
         public override DataTable GetColumns()

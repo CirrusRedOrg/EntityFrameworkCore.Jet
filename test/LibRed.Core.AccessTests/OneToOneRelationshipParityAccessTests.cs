@@ -31,14 +31,14 @@ public class OneToOneRelationshipParityAccessTests(ITestOutputHelper output) : T
         Assert.Equal("related", DaoRelate(ace, child, columns, parent, referenced, enforced ? OneToOne : OneToOne | DontEnforce));
 
         string libred = TemporaryDatabase.CopyPath(start, "one-lib-");
-        using (var db = JetDatabase.Open(libred, readOnly: false))
+        using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
             db.AddForeignKey(child, Spec(child, columns, parent, referenced, enforced));
 
         string difference = DropTableParityAccessTests.Difference(ace, libred);
         output.WriteLine(difference);
         Assert.Equal("", difference);
 
-        using var reopened = JetDatabase.Open(libred, readOnly: true);
+        using var reopened = JetDatabase.Open(libred, JetOpenMode.Read);
         Assert.True(reopened.Catalog.Relationships.Single(r => r.Name == $"FK_{child}").IsOneToOne);
     }
 
@@ -53,7 +53,7 @@ public class OneToOneRelationshipParityAccessTests(ITestOutputHelper output) : T
         Assert.Contains("duplicate values", DaoRelate(ace, "ChildDup", "ParentId", "Parent", "Id", OneToOne));
 
         string libred = TemporaryDatabase.CopyPath(start, "one-lib-");
-        using (var db = JetDatabase.Open(libred, readOnly: false))
+        using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
             Assert.Throws<InvalidOperationException>(() =>
                 db.AddForeignKey("ChildDup", Spec("ChildDup", "ParentId", "Parent", "Id", enforced: true)));
 
@@ -61,7 +61,7 @@ public class OneToOneRelationshipParityAccessTests(ITestOutputHelper output) : T
         output.WriteLine(difference);
         Assert.Equal("", difference);
 
-        using var reopened = JetDatabase.Open(libred, readOnly: true);
+        using var reopened = JetDatabase.Open(libred, JetOpenMode.Read);
         Assert.DoesNotContain(reopened.Catalog.Relationships, r => r.Name == "FK_ChildDup");
     }
 

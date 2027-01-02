@@ -20,7 +20,7 @@ public class CalculatedColumnSqlAccessTests(ITestOutputHelper output) : TempData
         try
         {
             JetDatabase.Create(path);
-            using (var database = JetDatabase.Open(path, readOnly: false))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(database);
                 engine.ExecuteNonQuery(
@@ -49,6 +49,38 @@ public class CalculatedColumnSqlAccessTests(ITestOutputHelper output) : TempData
         finally { TemporaryDatabase.Delete(path); }
     }
 
+    // A calculated DATETIME2 through SQL, computed on insert and on update from its source as the column stores it, and
+    // keeping a Date/Time's milliseconds.
+    [Fact]
+    public void Writes_a_calculated_datetime2()
+    {
+        string path = TemporaryDatabase.CreatePath("calc-sql-dt2-");
+        try
+        {
+            JetDatabase.Create(path);
+            using var database = JetDatabase.Open(path, JetOpenMode.Default);
+            var engine = new QueryEngine(database);
+            engine.ExecuteNonQuery("CREATE TABLE T (Id LONG, K DATETIME2, C DATETIME2 AS ([K]))");
+            string[] Read() => [.. engine.ExecuteQuery("SELECT K, C FROM T").Rows.Select(r => $"{r[0]:o} {r[1]:o}")];
+
+            engine.ExecuteNonQuery("INSERT INTO T (Id, K) VALUES (1, '2021-03-04 05:06:07.1234567')");
+            Assert.Equal(["2021-03-04T05:06:07.1234567 2021-03-04T05:06:07.1234567"], Read());
+            engine.ExecuteNonQuery("UPDATE T SET K = '2022-03-04 05:06:07.7654321'");
+            Assert.Equal(["2022-03-04T05:06:07.7654321 2022-03-04T05:06:07.7654321"], Read());
+            engine.ExecuteNonQuery("UPDATE T SET K = NULL");
+            Assert.Equal([" "], Read());
+
+            database.CreateTable("M", [
+                new ColumnSpec("D", JetDataType.DateTime, 8, IsFixedLength: true),
+                ColumnSpec.Calculated("C", JetDataType.DateTimeExtended, "[D]"),
+            ]);
+            var withMilliseconds = new DateTime(2021, 3, 4, 5, 6, 7, 250);
+            database.OpenTable("M").Insert([withMilliseconds, null]);
+            Assert.Equal(withMilliseconds, Assert.Single(database.OpenTable("M").Rows())[1]);
+        }
+        finally { TemporaryDatabase.Delete(path); }
+    }
+
     // The exact shape LibRedMigrationsSqlGenerator emits, backticks and all: EF quotes identifiers that way
     // and passes a HasComputedColumnSql string through verbatim, so both quote styles reach the expression.
     // Backticks are translated to brackets on the way in, because ACE's expression service does not know
@@ -60,7 +92,7 @@ public class CalculatedColumnSqlAccessTests(ITestOutputHelper output) : TempData
         try
         {
             JetDatabase.Create(path);
-            using (var database = JetDatabase.Open(path, readOnly: false))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(database);
                 engine.ExecuteNonQuery("""
@@ -101,7 +133,7 @@ public class CalculatedColumnSqlAccessTests(ITestOutputHelper output) : TempData
         try
         {
             JetDatabase.Create(path);
-            using (var database = JetDatabase.Open(path, readOnly: false))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(database);
                 engine.ExecuteNonQuery(
@@ -133,7 +165,7 @@ public class CalculatedColumnSqlAccessTests(ITestOutputHelper output) : TempData
                 while (reader.Read()) rows.Add($"{reader.GetString(0)}:{(reader.GetBoolean(1) ? "N" : "R")}");
                 libredInformationSchema = string.Join(" ", rows);
             }
-            using (var database = JetDatabase.Open(path, readOnly: true))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Read))
                 libredStoreType = string.Join(" ", database.Catalog.FindTable("T")!.Columns
                     .Select(c => c.Name + ":" + (Schema.JetStoreType.IsNullable(c) ? "N" : "R")));
 
@@ -159,7 +191,7 @@ public class CalculatedColumnSqlAccessTests(ITestOutputHelper output) : TempData
         try
         {
             JetDatabase.Create(path);
-            using (var database = JetDatabase.Open(path, readOnly: false))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(database);
                 engine.ExecuteNonQuery(
@@ -220,11 +252,11 @@ public class CalculatedColumnSqlAccessTests(ITestOutputHelper output) : TempData
         try
         {
             JetDatabase.Create(path);
-            using (var database = JetDatabase.Open(path, readOnly: false))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Default))
                 new QueryEngine(database).ExecuteNonQuery(
                     "CREATE TABLE `T` (`Id` integer, `Qty` integer, CONSTRAINT `ck` CHECK (`Qty` > 0))");
 
-            using (var database = JetDatabase.Open(path, readOnly: true))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Read))
             {
                 (string Name, string Expression) check =
                     Assert.Single(database.Catalog.FindTable("T")!.CheckConstraints);
@@ -250,6 +282,48 @@ public class CalculatedColumnSqlAccessTests(ITestOutputHelper output) : TempData
         finally { TemporaryDatabase.Delete(path); }
     }
 
+    // A CHECK that reads a calculated column which reads another, in the order it names them in or not: each engine takes
+    // or refuses the same writes, on copies of one file, and leaves the same rows.
+    [Theory]
+    [InlineData("[Y] < 20")]
+    [InlineData("[Y] < 20 AND [X] < 100")]
+    public void Checks_the_result_of_a_calculated_column_that_reads_another(string rule)
+    {
+        string path = TemporaryDatabase.CreatePath("calc-chain-check-"), copy = "";
+        try
+        {
+            JetDatabase.Create(path);
+            using (var database = JetDatabase.Open(path, JetOpenMode.Default))
+                new QueryEngine(database).ExecuteNonQuery(
+                    $"CREATE TABLE T (N LONG, B LONG, Y LONG AS ([X]+[B]), X LONG AS ([N]*2), CONSTRAINT ck CHECK ({rule}))");
+            copy = TemporaryDatabase.CopyPath(path, "calc-chain-check-libred-");
+
+            using var connection = AceTestDatabase.Open(path);
+            using var libred = JetDatabase.Open(copy, JetOpenMode.Default);
+            var engine = new QueryEngine(libred);
+            foreach (string sql in new[]
+                     {
+                         "INSERT INTO T (N, B) VALUES (5, 1)", "INSERT INTO T (N, B) VALUES (9, 5)", "UPDATE T SET B = 9",
+                         "UPDATE T SET B = 10", "UPDATE T SET N = 6", "UPDATE T SET N = 5, B = 2",
+                     })
+            {
+                using var command = connection.CreateCommand();
+                command.CommandText = sql;
+                bool ace = Record.Exception(() => command.ExecuteNonQuery()) is null;
+                bool ours = Record.Exception(() => engine.ExecuteNonQuery(sql)) is null;
+                command.CommandText = "SELECT N & '/' & B & '/' & X & '/' & Y FROM T";
+                string aceRow = $"{ace} {command.ExecuteScalar()}";
+                output.WriteLine($"{sql}: ACE {aceRow}");
+                Assert.Equal(aceRow, $"{ours} {engine.ExecuteQuery(command.CommandText).Rows.Single()[0]}");
+            }
+        }
+        finally
+        {
+            TemporaryDatabase.Delete(path);
+            if (copy != "") TemporaryDatabase.Delete(copy);
+        }
+    }
+
     // An index over a calculated column is refused on every route. This is not a divergence from Access: its
     // designer will not offer a calculated column in the Indexes dialog and will not let it be the primary
     // key, and the storage engine refuses every INSERT into a table where one is indexed. ACE's SQL layer is
@@ -264,7 +338,7 @@ public class CalculatedColumnSqlAccessTests(ITestOutputHelper output) : TempData
         try
         {
             JetDatabase.Create(path);
-            using var database = JetDatabase.Open(path, readOnly: false);
+            using var database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             engine.ExecuteNonQuery("CREATE TABLE T (Id integer, Qty integer, C integer AS ([Qty]*2))");
 
@@ -286,7 +360,7 @@ public class CalculatedColumnSqlAccessTests(ITestOutputHelper output) : TempData
         try
         {
             JetDatabase.Create(path);
-            using var database = JetDatabase.Open(path, readOnly: false);
+            using var database = JetDatabase.Open(path, JetOpenMode.Default);
             var ex = Assert.ThrowsAny<Exception>(() => { new QueryEngine(database).ExecuteNonQuery(sql); });
             output.WriteLine($"  {ex.Message}");
             Assert.Contains("calculated column 'C'", ex.Message, StringComparison.Ordinal);
@@ -310,7 +384,7 @@ public class CalculatedColumnSqlAccessTests(ITestOutputHelper output) : TempData
         try
         {
             JetDatabase.Create(path);
-            using var database = JetDatabase.Open(path, readOnly: false);
+            using var database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             var ex = Assert.ThrowsAny<Exception>(() => { engine.ExecuteNonQuery(sql); });
             output.WriteLine($"  {ex.Message}");

@@ -26,7 +26,7 @@ public class CommitSlotProtocolTests
         int before = Slot(copy.Path, 1);
         var locks = new SlotRecorder(copy.Path, 1);
 
-        using (var channel = PageChannel.Open(copy.Path, readOnly: false, locks: locks))
+        using (var channel = PageChannel.Open(copy.Path, JetOpenMode.Default, locks: locks))
         {
             Assert.Equal(1, channel.UserNumber);
             channel.BeginTransaction();
@@ -49,7 +49,7 @@ public class CommitSlotProtocolTests
         int before = Slot(copy.Path, 1);
         var locks = new SlotRecorder(copy.Path, 1);
 
-        using (var channel = PageChannel.Open(copy.Path, readOnly: false, locks: locks))
+        using (var channel = PageChannel.Open(copy.Path, JetOpenMode.Default, locks: locks))
         {
             WriteMarker(channel, 5, 0x51);   // outside a transaction: a batch of its own
             Assert.Equal([before], locks.Slots);
@@ -71,7 +71,7 @@ public class CommitSlotProtocolTests
         int before = Slot(copy.Path, 1);
         var locks = new SlotRecorder(copy.Path, 1);
 
-        using (var channel = PageChannel.Open(copy.Path, readOnly: false, locks: locks))
+        using (var channel = PageChannel.Open(copy.Path, JetOpenMode.Default, locks: locks))
         {
             channel.BeginTransaction();
             WriteMarker(channel, 5, 0x51);
@@ -98,7 +98,7 @@ public class CommitSlotProtocolTests
         int before = Slot(copy.Path, 1);
         var locks = new SlotRecorder(copy.Path, 1);
 
-        using (var channel = PageChannel.Open(copy.Path, readOnly: false, locks: locks))
+        using (var channel = PageChannel.Open(copy.Path, JetOpenMode.Default, locks: locks))
         {
             channel.BeginTransaction();
             WriteMarker(channel, 5, 0x51);
@@ -128,7 +128,7 @@ public class CommitSlotProtocolTests
         int before = Slot(copy.Path, 1);
         var locks = new SlotRecorder(copy.Path, 1);
 
-        using (var channel = PageChannel.Open(copy.Path, readOnly: false, locks: locks))
+        using (var channel = PageChannel.Open(copy.Path, JetOpenMode.Default, locks: locks))
         {
             int pages = channel.PageCount;
             channel.BeginTransaction();
@@ -156,7 +156,7 @@ public class CommitSlotProtocolTests
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-commitslot-");
         int before = Slot(copy.Path, 1);
 
-        using var channel = PageChannel.Open(copy.Path, readOnly: false);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.Default);
         WriteMarker(channel, 5, 0x51);
         Assert.Equal(before + 1, Slot(copy.Path, 1));
 
@@ -175,7 +175,7 @@ public class CommitSlotProtocolTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-commitslot-");
 
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         database.CreateTable("CS", [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true)], primaryKey: ["Id"]);
         byte[] before = Table(copy.Path);
 
@@ -209,7 +209,7 @@ public class CommitSlotProtocolTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-commitslot-");
 
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         database.CreateTable("CS", [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true)], primaryKey: ["Id"]);
         byte[] before = Table(copy.Path);
 
@@ -231,7 +231,7 @@ public class CommitSlotProtocolTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-commitslot-");
 
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         _ = database.Channel.ReadPage(0);   // page 0 cached, with user 2's slot as it is now
         WriteSlot(copy.Path, 2, 0xCDAB);   // ... and then user 2 commits
 
@@ -249,9 +249,9 @@ public class CommitSlotProtocolTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-commitslot-");
 
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         PageChannel first = database.Channel;
-        using PageChannel second = PageChannel.Open(copy.Path, readOnly: false);
+        using PageChannel second = PageChannel.Open(copy.Path, JetOpenMode.Default);
 
         // The transaction derives its page 0 from the committed image ...
         first.BeginTransaction();
@@ -278,7 +278,7 @@ public class CommitSlotProtocolTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-commitslot-");
 
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         database.CreateTable("CS", [
             new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
             new ColumnSpec("T", JetDataType.Text, 40, IsFixedLength: false),
@@ -307,7 +307,7 @@ public class CommitSlotProtocolTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-commitslot-");
 
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         database.CreateTable("CS", [
             new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
             new ColumnSpec("T", JetDataType.Text, 40, IsFixedLength: false),
@@ -336,7 +336,7 @@ public class CommitSlotProtocolTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-commitslot-");
 
-        using var channel = PageChannel.Open(copy.Path, readOnly: false);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.Default);
         channel.BeginTransaction();
         WriteMarker(channel, 5, 0x51);
 
@@ -359,7 +359,7 @@ public class CommitSlotProtocolTests
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-commitslot-");
         WriteSlot(copy.Path, 1, 0xFFFF);
 
-        using (var channel = PageChannel.Open(copy.Path, readOnly: false))
+        using (var channel = PageChannel.Open(copy.Path, JetOpenMode.Default))
             WriteMarker(channel, 5, 0x51);
 
         Assert.Equal(0x0100, Slot(copy.Path, 1));
@@ -373,7 +373,7 @@ public class CommitSlotProtocolTests
         int before = Slot(copy.Path, 1);
         var locks = new SlotRecorder(copy.Path, 1) { FailOnPage = 6 };
 
-        using (var channel = PageChannel.Open(copy.Path, readOnly: false, locks: locks))
+        using (var channel = PageChannel.Open(copy.Path, JetOpenMode.Default, locks: locks))
         {
             channel.BeginTransaction();
             WriteMarker(channel, 5, 0x51);
@@ -405,7 +405,7 @@ public class CommitSlotProtocolTests
         var file = new FileInfo(copy.Path);
         DateTime Entry() => file.Directory!.EnumerateFiles(file.Name).Single().LastWriteTimeUtc;   // opens nothing
 
-        using var channel = PageChannel.Open(copy.Path, readOnly: false);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.Default);
         var sinceOpen = System.Diagnostics.Stopwatch.StartNew();
         DateTime before = Entry();
 
@@ -443,7 +443,7 @@ public class CommitSlotProtocolTests
         int before = Slot(copy.Path, 1);
         var writes = new WriteRecorder();   // every attempt at a page
 
-        using var channel = PageChannel.Open(copy.Path, readOnly: false, locks: writes);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.Default, locks: writes);
         channel.BeginTransaction();
         WriteMarker(channel, 5, 0x51);
         channel.CommitTransaction(flush: false);
@@ -485,7 +485,7 @@ public class CommitSlotProtocolTests
         var failure = new NotSupportedException("Injected fault in a deferred write.");
         var writes = new WriteRecorder { Fail = failure };
 
-        var channel = PageChannel.Open(copy.Path, readOnly: false, locks: writes);
+        var channel = PageChannel.Open(copy.Path, JetOpenMode.Default, locks: writes);
         try
         {
             channel.BeginTransaction();
@@ -527,7 +527,7 @@ public class CommitSlotProtocolTests
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-commitslot-");
         long length = new FileInfo(copy.Path).Length;
 
-        using var channel = PageChannel.Open(copy.Path, readOnly: false);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.Default);
         channel.BeginTransaction();   // a batch before, so the channel has its commit count, as ACE has its own from its open
         WriteMarker(channel, 6, 0x61);
         channel.CommitTransaction();
@@ -563,7 +563,7 @@ public class CommitSlotProtocolTests
         if (!OperatingSystem.IsWindows()) return;   // for the analyzer: FileStream.Lock is not everywhere
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-commitslot-");
 
-        using var channel = PageChannel.Open(copy.Path, readOnly: false);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.Default);
         channel.BeginTransaction();   // a batch before, so the channel has its commit count, as ACE has its own from its open
         WriteMarker(channel, 7, 0x71);
         channel.CommitTransaction();
@@ -606,8 +606,8 @@ public class CommitSlotProtocolTests
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-commitslot-");
         var writes = new WriteRecorder();
 
-        using var channel = PageChannel.Open(copy.Path, readOnly: false, locks: writes);
-        using var other = PageChannel.Open(copy.Path, readOnly: false);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.Default, locks: writes);
+        using var other = PageChannel.Open(copy.Path, JetOpenMode.Default);
         channel.BeginTransaction();
         WriteMarker(channel, 5, 0x51);
         channel.CommitTransaction(flush: false);
@@ -649,8 +649,8 @@ public class CommitSlotProtocolTests
         var failure = new NotSupportedException("Injected fault in the close's write.");
         var writes = new WriteRecorder { Fail = failure };
 
-        var channel = PageChannel.Open(copy.Path, readOnly: false, locks: writes);
-        using (var beside = PageChannel.Open(copy.Path, readOnly: false))
+        var channel = PageChannel.Open(copy.Path, JetOpenMode.Default, locks: writes);
+        using (var beside = PageChannel.Open(copy.Path, JetOpenMode.Default))
         {
             channel.BeginTransaction();
             WriteMarker(channel, 5, 0x51);
@@ -697,7 +697,7 @@ public class CommitSlotProtocolTests
 
         using (var refusing = new FileStream(copy.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
         {
-            var channel = PageChannel.Open(copy.Path, readOnly: false, locks: writes);
+            var channel = PageChannel.Open(copy.Path, JetOpenMode.Default, locks: writes);
             channel.BeginTransaction();
             if (refused == "growth") channel.WritePage(channel.PageCount, Enumerable.Repeat((byte)0x5A, Format.PageSize).ToArray());
             else WriteMarker(channel, 5, 0x51);
@@ -715,7 +715,7 @@ public class CommitSlotProtocolTests
         Assert.False(File.Exists(JetLockFile.PathFor(copy.Path)));
         using (new FileStream(copy.Path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
         Assert.Equal(before, ReadShared(copy.Path));
-        using PageChannel again = PageChannel.Open(copy.Path, readOnly: false);
+        using PageChannel again = PageChannel.Open(copy.Path, JetOpenMode.Default);
         Assert.Equal(1, again.UserNumber);
     }
 
@@ -736,7 +736,7 @@ public class CommitSlotProtocolTests
 
         using (var refusing = new FileStream(copy.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
         {
-            JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+            JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
             database.Channel.BeginTransaction();
             WriteMarker(database.Channel, 5, 0x51);
             database.Channel.CommitTransaction(flush: false);
@@ -756,7 +756,7 @@ public class CommitSlotProtocolTests
         Assert.False(File.Exists(JetLockFile.PathFor(copy.Path)));
         using (new FileStream(copy.Path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
         Assert.Equal(before, ReadShared(copy.Path));
-        using JetDatabase again = JetDatabase.Open(copy.Path, readOnly: true);
+        using JetDatabase again = JetDatabase.Open(copy.Path, JetOpenMode.Read);
         TestDatabases.AssertPageOwnership(again);
     }
 
@@ -772,7 +772,7 @@ public class CommitSlotProtocolTests
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-commitslot-");
         var writes = new WriteRecorder();
 
-        using var channel = PageChannel.Open(copy.Path, readOnly: false, locks: writes);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.Default, locks: writes);
         channel.BeginTransaction();
         WriteMarker(channel, 5, 0x51);
         channel.CommitTransaction(flush: false);
@@ -807,7 +807,7 @@ public class CommitSlotProtocolTests
         byte[] before = Table(copy.Path);
 
         var writes = new WriteRecorder();
-        using (var channel = PageChannel.Open(copy.Path, readOnly: false, locks: writes, exclusive: true))
+        using (var channel = PageChannel.Open(copy.Path, JetOpenMode.ShareExclusive, locks: writes))
         {
             channel.BeginTransaction();
             WriteMarker(channel, 5, 0x51);
@@ -840,7 +840,7 @@ public class CommitSlotProtocolTests
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-commitslot-");
         byte[] before = Table(copy.Path);
 
-        using (var channel = PageChannel.Open(copy.Path, readOnly: false, exclusive: true))
+        using (var channel = PageChannel.Open(copy.Path, JetOpenMode.ShareExclusive))
         {
             Assert.Null(channel.UserNumber);
             WriteMarker(channel, 5, 0x51);
@@ -864,7 +864,7 @@ public class CommitSlotProtocolTests
         Assert.SkipWhen(OperatingSystem.IsWindows(), "On Windows a shared writable open always registers as a Jet user.");
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-commitslot-");
         byte[] before = Table(copy.Path);
-        using (var channel = PageChannel.Open(copy.Path, readOnly: false))
+        using (var channel = PageChannel.Open(copy.Path, JetOpenMode.Default))
         {
             Assert.Null(channel.UserNumber);
             WriteMarker(channel, 5, 0x51);

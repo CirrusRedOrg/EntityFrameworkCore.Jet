@@ -21,7 +21,7 @@ public class AlterTableDropConstraintTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery("CREATE TABLE Parent (Id LONG CONSTRAINT PK_Parent PRIMARY KEY)");
@@ -62,7 +62,7 @@ public class AlterTableDropConstraintTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE Parent (Id LONG CONSTRAINT PK_Parent PRIMARY KEY)");
             e.ExecuteNonQuery("CREATE TABLE Child (Id LONG CONSTRAINT PK_Child PRIMARY KEY, ParentId LONG, " +
@@ -88,7 +88,7 @@ public class AlterTableDropConstraintTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE Emp (Id LONG CONSTRAINT PK_Emp PRIMARY KEY, MgrId LONG, " +
                 "CONSTRAINT FK_Emp_Emp FOREIGN KEY (MgrId) REFERENCES Emp (Id))");
@@ -112,7 +112,7 @@ public class AlterTableDropConstraintTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE T (Id LONG CONSTRAINT PK_T PRIMARY KEY)");
             var ex = Assert.Throws<InvalidOperationException>(

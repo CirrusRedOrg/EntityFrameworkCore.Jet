@@ -21,7 +21,7 @@ public class OrderByProcedureAccessTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "orderby-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateView("Priciest Ten", new ViewSpec(
                     Distinct: false,
                     Columns:

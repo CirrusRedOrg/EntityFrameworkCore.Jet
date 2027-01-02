@@ -49,7 +49,7 @@ public class LongTextStorageAccessTests(ITestOutputHelper output) : TempDatabase
         Assert.False(definition.Columns.Single(c => c.Name == "T").SupportsCompressedUnicode);
         Assert.False(memo.SupportsCompressedUnicode);
 
-        using var channel = PageChannel.Open(path, readOnly: true);
+        using var channel = PageChannel.Open(path, JetOpenMode.Read);
         int stored = LongValueStore.Read(RawDescriptor(channel, definition, memo.ColumnId), channel.Format).Length;
         output.WriteLine($"U+{(int)fill:X4}: {characters} characters stored as {stored} bytes");
 
@@ -95,7 +95,7 @@ public class LongTextStorageAccessTests(ITestOutputHelper output) : TempDatabase
         var memo = definition.Columns.Single(c => c.Name == "M");
         Assert.True(memo.SupportsCompressedUnicode, "WITH COMP did not set the compressed-capable flag.");
 
-        using var channel = PageChannel.Open(path, readOnly: true);
+        using var channel = PageChannel.Open(path, JetOpenMode.Read);
         byte[] raw = RawDescriptor(channel, definition, memo.ColumnId);
         (int stored, LongValueStore.StorageKind storage, _, _, _) = LongValueStore.Read(raw, channel.Format);
         output.WriteLine($"{characters} chars: stored={stored} ({(double)stored / characters:0.###} b/ch) "
@@ -142,7 +142,7 @@ public class LongTextStorageAccessTests(ITestOutputHelper output) : TempDatabase
         using var database = JetDatabase.Open(path);
         var definition = database.Catalog.FindTable("PlainMemo")!;
         var memo = definition.Columns.Single(c => c.Name == "M");
-        using var channel = PageChannel.Open(path, readOnly: true);
+        using var channel = PageChannel.Open(path, JetOpenMode.Read);
         byte[] raw = RawDescriptor(channel, definition, memo.ColumnId);
         Assert.Equal(flag, raw[3] & 0xC0);
     }
@@ -173,13 +173,13 @@ public class LongTextStorageAccessTests(ITestOutputHelper output) : TempDatabase
             insert.ExecuteNonQuery();
         }
 
-        using (var database = JetDatabase.Open(path, readOnly: false))
+        using (var database = JetDatabase.Open(path, JetOpenMode.Default))
             database.OpenTable("OleEdge").Insert([2, new byte[bytes]]);
 
         using var read = JetDatabase.Open(path);
         var definition = read.Catalog.FindTable("OleEdge")!;
         int columnId = definition.Columns.Single(c => c.Name == "O").ColumnId;
-        using var channel = PageChannel.Open(path, readOnly: true);
+        using var channel = PageChannel.Open(path, JetOpenMode.Read);
         List<byte[]> descriptors = RawDescriptors(channel, definition, columnId);
 
         Assert.Equal(2, descriptors.Count);
@@ -237,7 +237,7 @@ public class LongTextStorageAccessTests(ITestOutputHelper output) : TempDatabase
             OleDbConnection.ReleaseObjectPool();
 
             string? libResult;
-            using (var db = JetDatabase.Open(lib, readOnly: false))
+            using (var db = JetDatabase.Open(lib, JetOpenMode.Default))
             {
                 db.CreateTable("W", [
                     new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
@@ -266,7 +266,7 @@ public class LongTextStorageAccessTests(ITestOutputHelper output) : TempDatabase
         static string Stored(string file)
         {
             using var database = JetDatabase.Open(file);
-            using var channel = PageChannel.Open(file, readOnly: true);
+            using var channel = PageChannel.Open(file, JetOpenMode.Read);
             Catalog.TableDefinition definition = database.Catalog.FindTable("W")!;
             string Flag(string column)
             {

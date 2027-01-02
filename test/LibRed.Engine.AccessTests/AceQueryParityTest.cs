@@ -42,7 +42,7 @@ public abstract class AceQueryParityTest(ITestOutputHelper output) : TempDatabas
 
                 string libred = UnderUserCulture(() =>
                 {
-                    using var database = JetDatabase.Open(path, readOnly: true);
+                    using var database = JetDatabase.Open(path, JetOpenMode.Read);
                     try
                     {
                         var result = new QueryEngine(database).ExecuteQuery(query);

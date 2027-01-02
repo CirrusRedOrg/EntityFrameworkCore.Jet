@@ -23,7 +23,7 @@ public class OfficeStandardVariantReadTests
         try
         {
             MutateUInt32(path, AlgorithmOffset, algorithm);
-            Assert.Throws<NotSupportedException>(() => JetDatabase.Open(path, readOnly: true, password: "Test123"));
+            Assert.Throws<NotSupportedException>(() => JetDatabase.Open(path, JetOpenMode.Read, password: "Test123"));
         }
         finally { TemporaryDatabase.Delete(path); }
     }
@@ -38,7 +38,7 @@ public class OfficeStandardVariantReadTests
         try
         {
             MutateUInt32(path, HashOffset, hashAlgorithm);
-            Assert.Throws<NotSupportedException>(() => JetDatabase.Open(path, readOnly: true, password: "Test123"));
+            Assert.Throws<NotSupportedException>(() => JetDatabase.Open(path, JetOpenMode.Read, password: "Test123"));
         }
         finally { TemporaryDatabase.Delete(path); }
     }
@@ -59,7 +59,7 @@ public class OfficeStandardVariantReadTests
         {
             MutateUInt16(path, Format.EncryptionInfoLengthOffset, 0);
             var error = Assert.Throws<NotSupportedException>(
-                () => JetDatabase.Open(path, readOnly: true, password: "Test123"));
+                () => JetDatabase.Open(path, JetOpenMode.Read, password: "Test123"));
             Assert.Contains("unsupported scheme", error.Message, StringComparison.OrdinalIgnoreCase);
         }
         finally { TemporaryDatabase.Delete(path); }
@@ -68,7 +68,7 @@ public class OfficeStandardVariantReadTests
     private static string CreateEncryptedCopy()
     {
         string path = TemporaryDatabase.CopyPath(TestDatabases.WideTableAccdb, "office-standard-variant-");
-        using (var db = JetDatabase.Open(path, readOnly: false, exclusive: true))
+        using (var db = JetDatabase.Open(path, JetOpenMode.ShareExclusive))
             DatabaseEncryption.SetPasswordRc4(db, "Test123");
         return path;
     }

@@ -59,7 +59,7 @@ public class TopWithTiesAccessTests : TempDatabaseTest
             OleDbConnection.ReleaseObjectPool();
 
             List<int> libred;
-            using (var database = JetDatabase.Open(path, readOnly: true))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Read))
                 libred = [.. new QueryEngine(database).ExecuteQuery($"SELECT {top} WITH TIES Id FROM T {orderBy}")
                     .Rows.Select(row => Convert.ToInt32(row[0], CultureInfo.InvariantCulture))];
 

@@ -36,7 +36,7 @@ public class CodePageProbeTest(ITestOutputHelper output)
             int lcid, codePage;
             try
             {
-                using var db = JetDatabase.Open(path, readOnly: true);
+                using var db = JetDatabase.Open(path, JetOpenMode.Read);
                 (lcid, codePage) = (db.Collation.Lcid, db.CodePage);
             }
             catch (InvalidOperationException) { continue; }   // the encrypted one
@@ -80,7 +80,7 @@ public class CodePageProbeTest(ITestOutputHelper output)
         {
             object database = Invoke(workspace, "CreateDatabase", path, locale, Ace12)!;
             Invoke(database, "Close");
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             return $"cp {db.CodePage} lcid 0x{db.Collation.Lcid:X5} v{db.Collation.Version}";
         }
         catch (Exception e)

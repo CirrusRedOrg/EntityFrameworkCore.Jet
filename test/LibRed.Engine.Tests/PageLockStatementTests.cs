@@ -428,9 +428,9 @@ public class PageLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-stmtlock-");
-        using (JetDatabase earlier = JetDatabase.Open(copy.Path, readOnly: false)) CreateGivenBack(new QueryEngine(earlier));
-        using JetDatabase firstDb = JetDatabase.Open(copy.Path, readOnly: false);
-        using JetDatabase secondDb = JetDatabase.Open(copy.Path, readOnly: false);
+        using (JetDatabase earlier = JetDatabase.Open(copy.Path, JetOpenMode.Default)) CreateGivenBack(new QueryEngine(earlier));
+        using JetDatabase firstDb = JetDatabase.Open(copy.Path, JetOpenMode.Default);
+        using JetDatabase secondDb = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var first = new QueryEngine(firstDb);
         Assert.Single(first.ExecuteQuery("SELECT T1 FROM G WHERE Id = 9").Rows);
         Assert.Equal(9, first.ExecuteQuery("SELECT Id FROM G WHERE T1 > ''").Rows.Count());
@@ -503,7 +503,7 @@ public class PageLockStatementTests
         using (secondDb)
             Assert.Equal(affected, new QueryEngine(firstDb).ExecuteNonQuery(statement));
 
-        using JetDatabase reopened = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase reopened = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         Assert.Equal(rows, string.Join(";", new QueryEngine(reopened)
             .ExecuteQuery("SELECT Id, K, Len(M) FROM L WHERE Id IN (1, 2, 9) ORDER BY Id").Rows.Select(r => string.Join(",", r))));
         TestDatabases.AssertPageOwnership(reopened);
@@ -549,7 +549,7 @@ public class PageLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-stmtlock-");
-        using (JetDatabase earlier = JetDatabase.Open(copy.Path, readOnly: false))
+        using (JetDatabase earlier = JetDatabase.Open(copy.Path, JetOpenMode.Default))
         {
             var setup = new QueryEngine(earlier);
             setup.ExecuteNonQuery("CREATE TABLE R (Id LONG CONSTRAINT pkR PRIMARY KEY, K TEXT(20), F1 TEXT(255), F2 TEXT(255))");
@@ -560,8 +560,8 @@ public class PageLockStatementTests
         foreach (string where in new[] { "", " WHERE Id = 3" })
         {
             using var run = TemporaryDatabase.CopyOf(copy.Path, "libred-stmtlock-");
-            using JetDatabase firstDb = JetDatabase.Open(run.Path, readOnly: false);
-            using JetDatabase secondDb = JetDatabase.Open(run.Path, readOnly: false);
+            using JetDatabase firstDb = JetDatabase.Open(run.Path, JetOpenMode.Default);
+            using JetDatabase secondDb = JetDatabase.Open(run.Path, JetOpenMode.Default);
             var first = new QueryEngine(firstDb);
             string sql = "SELECT Id, K, Len(F2) FROM R" + where;
             string[] Read() => [.. first.ExecuteQuery(sql).Rows.Select(r => string.Join(",", r))];
@@ -600,7 +600,7 @@ public class PageLockStatementTests
         damaged[14 + 2 * 9 + 1] |= 0xC0;   // the slot of row 10's Memo, the tenth stored: deleted
         TestDatabases.WritePage(copy.Path, page, damaged);
 
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         foreach (string sql in new[] { "SELECT Id, M FROM L", "SELECT M FROM L WHERE Id = 10" })
             Assert.Contains("targets a deleted", Assert.Throws<InvalidDataException>(() => engine.ExecuteQuery(sql).Rows.ToList()).Message);
@@ -619,7 +619,7 @@ public class PageLockStatementTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-stmtlock-");
         static string Insert(int id) => $"INSERT INTO R (Id, F1, F2) VALUES ({id}, String(250, 'f'), String(250, 'g'))";
-        using (JetDatabase earlier = JetDatabase.Open(copy.Path, readOnly: false))
+        using (JetDatabase earlier = JetDatabase.Open(copy.Path, JetOpenMode.Default))
         {
             var setup = new QueryEngine(earlier);
             setup.ExecuteNonQuery("CREATE TABLE R (Id LONG CONSTRAINT pkR PRIMARY KEY, F1 TEXT(255), F2 TEXT(255))");
@@ -629,8 +629,8 @@ public class PageLockStatementTests
             setup.ExecuteNonQuery("DELETE FROM R WHERE Id = 1");   // a page below that start: the map turns reference form
         }
 
-        using JetDatabase firstDb = JetDatabase.Open(copy.Path, readOnly: false);
-        using JetDatabase secondDb = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase firstDb = JetDatabase.Open(copy.Path, JetOpenMode.Default);
+        using JetDatabase secondDb = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var first = new QueryEngine(firstDb);
         var second = new QueryEngine(secondDb);
         int[] Scanned() => [.. first.ExecuteQuery("SELECT Id FROM R WHERE F1 LIKE 'f%'").Rows.Select(r => Convert.ToInt32(r[0])).Order()];
@@ -673,13 +673,13 @@ public class PageLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-stmtlock-");
-        using (JetDatabase firstDb = JetDatabase.Open(copy.Path, readOnly: false))
+        using (JetDatabase firstDb = JetDatabase.Open(copy.Path, JetOpenMode.Default))
         {
             var first = new QueryEngine(firstDb);
             first.ExecuteNonQuery("CREATE TABLE V (Id LONG CONSTRAINT pkV PRIMARY KEY, M MEMO)");
             for (int i = 1; i <= 3; i++) first.ExecuteNonQuery($"INSERT INTO V (Id, M) VALUES ({i}, '{new string('a', 1500)}')");
             TestDatabases.AwaitDeferredWrite(firstDb);
-            using (JetDatabase secondDb = JetDatabase.Open(copy.Path, readOnly: false))
+            using (JetDatabase secondDb = JetDatabase.Open(copy.Path, JetOpenMode.Default))
             {
                 var second = new QueryEngine(secondDb);
                 Assert.Equal(1, second.ExecuteNonQuery($"UPDATE V SET M = '{new string('b', length)}' WHERE Id = 1"));
@@ -688,7 +688,7 @@ public class PageLockStatementTests
                 TestDatabases.AwaitDeferredWrite(firstDb);
             }
         }
-        using JetDatabase reopened = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase reopened = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         TestDatabases.AssertPageOwnership(reopened);
         Assert.Equal(2, new QueryEngine(reopened).ExecuteQuery("SELECT Id FROM V WHERE Len(M) = 1500").Rows.Count());
     }
@@ -701,7 +701,7 @@ public class PageLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-stmtlock-");
-        using (JetDatabase firstDb = JetDatabase.Open(copy.Path, readOnly: false))
+        using (JetDatabase firstDb = JetDatabase.Open(copy.Path, JetOpenMode.Default))
         {
             var first = new QueryEngine(firstDb);
             first.ExecuteNonQuery("CREATE TABLE X (Id LONG, G LONG, K TEXT(250))");
@@ -711,7 +711,7 @@ public class PageLockStatementTests
             // on the same page, again.
             Assert.Equal(16, first.ExecuteNonQuery("DELETE FROM X WHERE Id Mod 5 = 0"));
             TestDatabases.AwaitDeferredWrite(firstDb);
-            using (JetDatabase secondDb = JetDatabase.Open(copy.Path, readOnly: false))
+            using (JetDatabase secondDb = JetDatabase.Open(copy.Path, JetOpenMode.Default))
             {
                 int[] Leaves(JetDatabase database) => database.ReadConsistent(() =>
                 {
@@ -727,7 +727,7 @@ public class PageLockStatementTests
                 TestDatabases.AwaitDeferredWrite(firstDb);
             }
         }
-        using JetDatabase reopened = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase reopened = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         TestDatabases.AssertPageOwnership(reopened);
         Assert.Equal(55, new QueryEngine(reopened).ExecuteQuery("SELECT Id FROM X WHERE K LIKE 'z%'").Rows.Count());
     }
@@ -739,7 +739,7 @@ public class PageLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-stmtlock-");
-        using (JetDatabase earlier = JetDatabase.Open(copy.Path, readOnly: false))
+        using (JetDatabase earlier = JetDatabase.Open(copy.Path, JetOpenMode.Default))
         {
             var setup = new QueryEngine(earlier);
             setup.ExecuteNonQuery("CREATE TABLE M1 (Id LONG CONSTRAINT pkM1 PRIMARY KEY, M MEMO)");
@@ -747,8 +747,8 @@ public class PageLockStatementTests
             setup.ExecuteNonQuery("INSERT INTO M1 (Id) VALUES (1)");
             setup.ExecuteNonQuery("INSERT INTO M2 (Id) VALUES (1)");
         }
-        using JetDatabase firstDb = JetDatabase.Open(copy.Path, readOnly: false);
-        using JetDatabase secondDb = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase firstDb = JetDatabase.Open(copy.Path, JetOpenMode.Default);
+        using JetDatabase secondDb = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var first = new QueryEngine(firstDb);
         var second = new QueryEngine(secondDb);
         static string Insert(string table, int id, char of) => $"INSERT INTO {table} (Id, M) VALUES ({id}, '{new string(of, 5000)}')";
@@ -791,15 +791,15 @@ public class PageLockStatementTests
     private static JetDatabase OpenMemosChangedSince(string path, out JetDatabase second, string? other = null,
         string last = "UPDATE L SET M = String(140, 'w') WHERE Id = 2")
     {
-        using (JetDatabase earlier = JetDatabase.Open(path, readOnly: false))
+        using (JetDatabase earlier = JetDatabase.Open(path, JetOpenMode.Default))
         {
             var setup = new QueryEngine(earlier);
             setup.ExecuteNonQuery("CREATE TABLE L (Id LONG CONSTRAINT pkL PRIMARY KEY, K TEXT(20), F TEXT(255), M MEMO)");
             for (int i = 1; i <= 10; i++)
                 setup.ExecuteNonQuery($"INSERT INTO L (Id, K, F, M) VALUES ({i}, 'k{i}', String(220, 'f'), String({50 + i}, 'm'))");
         }
-        JetDatabase database = JetDatabase.Open(path, readOnly: false);
-        second = JetDatabase.Open(path, readOnly: false);
+        JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
+        second = JetDatabase.Open(path, JetOpenMode.Default);
         var first = new QueryEngine(database);
         Assert.Equal(10, first.ExecuteQuery("SELECT Id, K, M FROM L ORDER BY Id").Rows.Count());
         Assert.Equal(PageOfRow(database, "L", 1), PageOfRow(database, "L", 2));
@@ -1463,7 +1463,7 @@ public class PageLockStatementTests
         Assert.False(TestDatabases.NoPageIsLocked(copy.Path));   // the UPDATE's page waits, locked
         File.WriteAllBytes(killed.Path, FileBytes(copy.Path));
 
-        using JetDatabase after = JetDatabase.Open(killed.Path, readOnly: false);
+        using JetDatabase after = JetDatabase.Open(killed.Path, JetOpenMode.Default);
         Assert.Equal(RowOne, ValueOf(new QueryEngine(after), 1));
     }
 
@@ -2308,7 +2308,7 @@ public class PageLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-stmtlock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         engine.ExecuteNonQuery(create);
         if (index is not null) engine.ExecuteNonQuery(index);
@@ -2339,7 +2339,7 @@ public class PageLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-stmtlock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         engine.ExecuteNonQuery(create);
         engine.ExecuteNonQuery($"INSERT INTO {table} (Id, Tag, Notes) VALUES (2, 1, @p)", new Dictionary<string, object?> { ["@p"] = Chained });
@@ -2376,7 +2376,7 @@ public class PageLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-stmtlock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         engine.ExecuteNonQuery(create);
         if (index is not null) engine.ExecuteNonQuery(index);
@@ -2404,7 +2404,7 @@ public class PageLockStatementTests
     public void An_UPDATE_keying_an_index_or_computing_a_column_from_a_memo_it_does_not_set_keeps_the_memo()
     {
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-stmtlock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         var chained = new Dictionary<string, object?> { ["@p"] = Chained };
         string Rows(string sql) => string.Join(" ; ", engine.ExecuteQuery(sql).Rows.Select(r => string.Join(",", r)));
@@ -2521,10 +2521,10 @@ public class PageLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-stmtlock-");
-        using (JetDatabase earlier = JetDatabase.Open(copy.Path, readOnly: false)) CreateGivenBack(new QueryEngine(earlier));
+        using (JetDatabase earlier = JetDatabase.Open(copy.Path, JetOpenMode.Default)) CreateGivenBack(new QueryEngine(earlier));
 
-        using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false))
-        using (JetDatabase second = JetDatabase.Open(copy.Path, readOnly: false))
+        using (JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default))
+        using (JetDatabase second = JetDatabase.Open(copy.Path, JetOpenMode.Default))
         {
             var engine = new QueryEngine(database);
             Assert.Equal(9, engine.ExecuteQuery("SELECT Id FROM G WHERE T1 > ''").Rows.Count());
@@ -2546,7 +2546,7 @@ public class PageLockStatementTests
             Assert.Equal(released, TestDatabases.ReadPage(copy.Path, last));
         }
 
-        using JetDatabase reopened = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase reopened = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         Assert.Equal("2,3,4,5,6,7,8,20", string.Join(",", new QueryEngine(reopened)
             .ExecuteQuery("SELECT Id FROM G WHERE T1 > '' ORDER BY Id").Rows.Select(r => r[0])));
         TestDatabases.AssertPageOwnership(reopened);
@@ -2559,7 +2559,7 @@ public class PageLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-stmtlock-");
-        using (JetDatabase earlier = JetDatabase.Open(copy.Path, readOnly: false))
+        using (JetDatabase earlier = JetDatabase.Open(copy.Path, JetOpenMode.Default))
         {
             var setup = new QueryEngine(earlier);
             setup.ExecuteNonQuery("CREATE TABLE L (Id LONG CONSTRAINT pkL PRIMARY KEY, M MEMO)");
@@ -2567,8 +2567,8 @@ public class PageLockStatementTests
             setup.ExecuteNonQuery("INSERT INTO L (Id) VALUES (3)");
         }
 
-        using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false))
-        using (JetDatabase second = JetDatabase.Open(copy.Path, readOnly: false))
+        using (JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default))
+        using (JetDatabase second = JetDatabase.Open(copy.Path, JetOpenMode.Default))
         {
             var engine = new QueryEngine(database);
             Assert.Equal(2, engine.ExecuteQuery("SELECT Id FROM L WHERE M > ''").Rows.Count());
@@ -2586,7 +2586,7 @@ public class PageLockStatementTests
             Assert.Equal(released, TestDatabases.ReadPage(copy.Path, page));
         }
 
-        using JetDatabase reopened = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase reopened = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         Assert.Equal(new string('x', 200), new QueryEngine(reopened).ExecuteQuery("SELECT M FROM L WHERE Id = 20").Rows.Single()[0]);
         TestDatabases.AssertPageOwnership(reopened);
     }
@@ -2599,7 +2599,7 @@ public class PageLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-stmtlock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         engine.ExecuteNonQuery("CREATE TABLE S (Id LONG CONSTRAINT pkS PRIMARY KEY, K TEXT(40), N LONG, F TEXT(255), M MEMO)");
         engine.ExecuteNonQuery("CREATE INDEX ixK ON S (K)");
@@ -3095,14 +3095,14 @@ public class PageLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-stmtlock-");
-        using (JetDatabase earlier = JetDatabase.Open(copy.Path, readOnly: false))
+        using (JetDatabase earlier = JetDatabase.Open(copy.Path, JetOpenMode.Default))
         {
             var setup = new QueryEngine(earlier);
             setup.ExecuteNonQuery("CREATE TABLE S (Id LONG CONSTRAINT pkS PRIMARY KEY, V LONG)");
             setup.ExecuteNonQuery("INSERT INTO S VALUES (1, 1)");
         }
 
-        JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         int objects = CatalogDefinition(database, "MSysObjects"), aces = CatalogDefinition(database, "MSysACEs");
         int user = database.Channel.UserNumber!.Value, pageSize = PageSize(copy.Path), rowCount = database.Channel.Format.TdefRowCountOffset;
@@ -3171,14 +3171,14 @@ public class PageLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-stmtlock-");
-        using (JetDatabase earlier = JetDatabase.Open(copy.Path, readOnly: false))
+        using (JetDatabase earlier = JetDatabase.Open(copy.Path, JetOpenMode.Default))
         {
             var setup = new QueryEngine(earlier);
             setup.ExecuteNonQuery("CREATE TABLE S (Id LONG CONSTRAINT pkS PRIMARY KEY, V LONG)");
             setup.ExecuteNonQuery("INSERT INTO S VALUES (1, 1)");
         }
 
-        JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         int objects = CatalogDefinition(database, "MSysObjects"), aces = CatalogDefinition(database, "MSysACEs");
         int user = database.Channel.UserNumber!.Value, pageSize = PageSize(copy.Path), rowCount = database.Channel.Format.TdefRowCountOffset;
@@ -3235,7 +3235,7 @@ public class PageLockStatementTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-stmtlock-");
         int objects, aces, rowCount, pageSize = PageSize(copy.Path);
-        using (JetDatabase earlier = JetDatabase.Open(copy.Path, readOnly: false))
+        using (JetDatabase earlier = JetDatabase.Open(copy.Path, JetOpenMode.Default))
         {
             var setup = new QueryEngine(earlier);
             setup.ExecuteNonQuery("CREATE TABLE S (Id LONG CONSTRAINT pkS PRIMARY KEY, V LONG)");
@@ -3251,7 +3251,7 @@ public class PageLockStatementTests
         }
         (int Objects, int Aces, int Slot) before = Now();
 
-        using (JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false, exclusive: true))
+        using (JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.ShareExclusive))
         {
             var engine = new QueryEngine(database);
             foreach (string statement in (string[])
@@ -3980,7 +3980,7 @@ public class PageLockStatementTests
     // opened with the log, which only JetDatabase's own constructor takes.
     private static JetDatabase OpenLogged(string path)
     {
-        PageChannel channel = PageChannel.Open(path, readOnly: false, locks: WriteLogs.GetOrAdd(Path.GetFullPath(path), _ => new WriteLog()));
+        PageChannel channel = PageChannel.Open(path, JetOpenMode.Default, locks: WriteLogs.GetOrAdd(Path.GetFullPath(path), _ => new WriteLog()));
         try
         {
             return (JetDatabase)Activator.CreateInstance(typeof(JetDatabase),
@@ -4113,10 +4113,10 @@ public class PageLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-stmtlock-");
-        using (JetDatabase earlier = JetDatabase.Open(copy.Path, readOnly: false))
+        using (JetDatabase earlier = JetDatabase.Open(copy.Path, JetOpenMode.Default))
             CreateD(new QueryEngine(earlier));
 
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         int user = database.Channel.UserNumber!.Value;
         using JetLockFile other = OtherUserOf(copy.Path);
@@ -4151,14 +4151,14 @@ public class PageLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-stmtlock-");
-        using (JetDatabase earlier = JetDatabase.Open(copy.Path, readOnly: false))
+        using (JetDatabase earlier = JetDatabase.Open(copy.Path, JetOpenMode.Default))
         {
             var setup = new QueryEngine(earlier);
             setup.ExecuteNonQuery("CREATE TABLE S (Id LONG CONSTRAINT pkS PRIMARY KEY, V LONG)");
             setup.ExecuteNonQuery("INSERT INTO S VALUES (1, 1)");
         }
 
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         int user = database.Channel.UserNumber!.Value, slot = Slot(copy.Path, user);
         using JetLockFile other = OtherUserOf(copy.Path);
@@ -4193,10 +4193,10 @@ public class PageLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-stmtlock-");
-        using (JetDatabase earlier = JetDatabase.Open(copy.Path, readOnly: false))
+        using (JetDatabase earlier = JetDatabase.Open(copy.Path, JetOpenMode.Default))
             new QueryEngine(earlier).ExecuteNonQuery("CREATE TABLE M2 (Id LONG CONSTRAINT pkM2 PRIMARY KEY, A LONG, T TEXT(200))");
 
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         int user = database.Channel.UserNumber!.Value, slot = Slot(copy.Path, user), pageSize = PageSize(copy.Path);
         using JetLockFile other = OtherUserOf(copy.Path);
@@ -4231,14 +4231,14 @@ public class PageLockStatementTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(Northwind, "libred-stmtlock-");
-        using (JetDatabase earlier = JetDatabase.Open(copy.Path, readOnly: false))
+        using (JetDatabase earlier = JetDatabase.Open(copy.Path, JetOpenMode.Default))
         {
             var setup = new QueryEngine(earlier);
             setup.ExecuteNonQuery("CREATE TABLE G (Id LONG CONSTRAINT pkG PRIMARY KEY, T1 TEXT(255), T2 TEXT(255), T3 TEXT(255))");
             for (int i = 1; i <= 14; i++) setup.ExecuteNonQuery($"INSERT INTO G (Id, T1) VALUES ({i}, String(240, 'a'))");
         }
 
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         int definition = CatalogDefinition(database, "G"), data = PageOfRow(database, "G", 3);
         int map = database.ReadConsistent(() => PageBuffer.ReadRecordPointer(

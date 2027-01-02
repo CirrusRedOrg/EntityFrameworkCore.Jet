@@ -143,7 +143,7 @@ public class ComplexDeleteByteParityProbeTest(ITestOutputHelper output)
             try { Invoke(db, "Execute", Insert); }
             finally { Invoke(db, "Close"); }
 
-            using (var d = JetDatabase.Open(libredCopy, readOnly: false))
+            using (var d = JetDatabase.Open(libredCopy, JetOpenMode.Default))
                 new QueryEngine(d).ExecuteNonQuery(Insert);
 
             int page;
@@ -199,7 +199,7 @@ public class ComplexDeleteByteParityProbeTest(ITestOutputHelper output)
             try { Invoke(db, "Execute", Insert); }
             finally { Invoke(db, "Close"); }
 
-            using (var d = JetDatabase.Open(libredCopy, readOnly: false))
+            using (var d = JetDatabase.Open(libredCopy, JetOpenMode.Default))
                 new QueryEngine(d).ExecuteNonQuery(Insert);
 
             Dictionary<string, int> before = RowCounts(orig), afterAce = RowCounts(aceCopy),
@@ -269,7 +269,7 @@ public class ComplexDeleteByteParityProbeTest(ITestOutputHelper output)
         {
             DaoDelete(engine, aceCopy, table, where);
             DaoOpenClose(engine, noiseCopy, table);
-            using (var db = JetDatabase.Open(libredCopy, readOnly: false))
+            using (var db = JetDatabase.Open(libredCopy, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery(where is null ? $"DELETE FROM [{table}]" : $"DELETE FROM [{table}] WHERE {where}");
 
             byte[] o = File.ReadAllBytes(orig), a = File.ReadAllBytes(aceCopy),
@@ -307,7 +307,7 @@ public class ComplexDeleteByteParityProbeTest(ITestOutputHelper output)
 
             DaoOpenClose(engine, noiseCopy, "Order Details");
 
-            using (var d = JetDatabase.Open(libredCopy, readOnly: false))
+            using (var d = JetDatabase.Open(libredCopy, JetOpenMode.Default))
                 new QueryEngine(d).ExecuteNonQuery(Insert);
 
             Report("insert", File.ReadAllBytes(orig), File.ReadAllBytes(aceCopy),

@@ -35,7 +35,7 @@ public class LibRedConnectionTests
         try
         {
             JetDatabase.Create(path, version: 0x01);
-            using (JetDatabase db = JetDatabase.Open(path, readOnly: false, exclusive: true))
+            using (JetDatabase db = JetDatabase.Open(path, JetOpenMode.ShareExclusive))
                 DatabaseEncryption.SetJetPassword(db, "abc");
 
             AssertPasswordHandling(path);
@@ -50,7 +50,7 @@ public class LibRedConnectionTests
         try
         {
             JetDatabase.Create(path);
-            using (JetDatabase db = JetDatabase.Open(path, readOnly: false, exclusive: true))
+            using (JetDatabase db = JetDatabase.Open(path, JetOpenMode.ShareExclusive))
                 DatabaseEncryption.SetPassword(db, "abc", AccessEncryption.Agile);
 
             AssertPasswordHandling(path);
@@ -98,7 +98,7 @@ public class LibRedConnectionTests
         try
         {
             JetDatabase.Create(path, version: 0x01);
-            using (JetDatabase db = JetDatabase.Open(path, readOnly: false, exclusive: true))
+            using (JetDatabase db = JetDatabase.Open(path, JetOpenMode.ShareExclusive))
                 DatabaseEncryption.SetJetPassword(db, "abc");
 
             // Deliberate precedence: "Password" is read first, so the Jet OLEDB key only counts when it is absent.
@@ -110,6 +110,54 @@ public class LibRedConnectionTests
             Assert.Equal(System.Data.ConnectionState.Open, rightFirst.State);
         }
         finally { TemporaryDatabase.Delete(path); }
+    }
+
+    // The refusals are ACE's own under Mode=Read, as is taking the value in any case.
+    [Theory]
+    [InlineData("Read")]
+    [InlineData("read")]
+    public void Mode_Read_reads_and_refuses_every_write_as_ACE_does(string mode)
+    {
+        string path = TemporaryDatabase.CreatePath("mode-read-");
+        try
+        {
+            LibRedConnection.CreateDatabase($"Data Source={path}");
+            using (var writable = new LibRedConnection($"Data Source={path}"))
+            {
+                writable.Open();
+                Execute(writable, "CREATE TABLE T (Id LONG PRIMARY KEY)");
+                Execute(writable, "INSERT INTO T (Id) VALUES (1)");
+            }
+            byte[] before = File.ReadAllBytes(path);
+
+            using (var connection = new LibRedConnection($"Data Source={path};Mode={mode}"))
+            {
+                connection.Open();
+                using (var select = connection.CreateCommand())
+                {
+                    select.CommandText = "SELECT Id FROM T";
+                    Assert.Equal(1, select.ExecuteScalar());
+                }
+                foreach ((string sql, string refusal) in ((string, string)[])
+                         [
+                             ("INSERT INTO T (Id) VALUES (2)", "Operation must use an updateable query."),
+                             ("UPDATE T SET Id = 5 WHERE Id = 1", "Operation must use an updateable query."),
+                             ("DELETE FROM T WHERE Id = 1", "Could not delete from specified tables."),
+                             ("CREATE TABLE U (Id LONG)", "Cannot modify the design of table 'U'. It is in a read-only database."),
+                             ("SELECT * INTO V FROM T", "Cannot update. Database or object is read-only."),
+                         ])
+                    Assert.Equal(refusal, Assert.ThrowsAny<Exception>(() => Execute(connection, sql)).Message);
+            }
+            Assert.Equal(before, File.ReadAllBytes(path));
+        }
+        finally { TemporaryDatabase.Delete(path); }
+
+        static void Execute(LibRedConnection connection, string sql)
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = sql;
+            command.ExecuteNonQuery();
+        }
     }
 
     [Fact]

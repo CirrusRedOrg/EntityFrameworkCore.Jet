@@ -15,7 +15,7 @@ public class AllocationGrowthAccessTests(ITestOutputHelper output) : TempDatabas
         byte[] payload = new byte[1073741823];
         new Random(23).NextBytes(payload);
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
-        using (var database = JetDatabase.Open(path, readOnly: false))
+        using (var database = JetDatabase.Open(path, JetOpenMode.Default))
         {
             var engine = new QueryEngine(database);
             engine.ExecuteNonQuery("CREATE TABLE GrowthInterop (Id LONG PRIMARY KEY, Payload LONGBINARY)");
@@ -38,7 +38,7 @@ public class AllocationGrowthAccessTests(ITestOutputHelper output) : TempDatabas
             Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "libred-value-length-");
         byte[] payload = new byte[length];
         new Random(23).NextBytes(payload);
-        using (var database = JetDatabase.Open(path, readOnly: false))
+        using (var database = JetDatabase.Open(path, JetOpenMode.Default))
         {
             var engine = new QueryEngine(database);
             engine.ExecuteNonQuery("CREATE TABLE GrowthInterop (Id LONG PRIMARY KEY, Payload LONGBINARY)");
@@ -46,7 +46,7 @@ public class AllocationGrowthAccessTests(ITestOutputHelper output) : TempDatabas
                 new Dictionary<string, object?> { ["payload"] = payload });
         }
         Verify(path, payload, 1);
-        using (var database = JetDatabase.Open(path, readOnly: false))
+        using (var database = JetDatabase.Open(path, JetOpenMode.Default))
         {
             var engine = new QueryEngine(database);
             byte[] actual = Assert.IsType<byte[]>(Assert.Single(engine.ExecuteQuery("SELECT Payload FROM GrowthInterop").Rows)[0]);
@@ -64,7 +64,7 @@ public class AllocationGrowthAccessTests(ITestOutputHelper output) : TempDatabas
         byte[] payload = new byte[1048576];
         new Random(20260906).NextBytes(payload);
         int count = 0;
-        using (var database = JetDatabase.Open(path, readOnly: false))
+        using (var database = JetDatabase.Open(path, JetOpenMode.Default))
         {
             var engine = new QueryEngine(database);
             engine.ExecuteNonQuery("CREATE TABLE GrowthInterop (Id LONG PRIMARY KEY, Payload LONGBINARY)");
@@ -99,7 +99,7 @@ public class AllocationGrowthAccessTests(ITestOutputHelper output) : TempDatabas
             Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "allocation-growth-");
         byte[] payload = new byte[1048576];
         new Random(20260906).NextBytes(payload);
-        using (var database = JetDatabase.Open(path, readOnly: false))
+        using (var database = JetDatabase.Open(path, JetOpenMode.Default))
         {
             var engine = new QueryEngine(database);
             engine.ExecuteNonQuery("CREATE TABLE GrowthInterop (Id LONG PRIMARY KEY, Payload LONGBINARY)");
@@ -116,7 +116,7 @@ public class AllocationGrowthAccessTests(ITestOutputHelper output) : TempDatabas
             Assert.Equal(1, insert.ExecuteNonQuery());
         }
         Verify(path, payload, count + 1);
-        using (var database = JetDatabase.Open(path, readOnly: false))
+        using (var database = JetDatabase.Open(path, JetOpenMode.Default))
         {
             var engine = new QueryEngine(database);
             Assert.Equal(count + 1, engine.ExecuteNonQuery("UPDATE GrowthInterop SET Payload = @payload",

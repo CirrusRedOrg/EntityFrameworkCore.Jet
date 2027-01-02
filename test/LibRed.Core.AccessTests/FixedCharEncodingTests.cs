@@ -19,7 +19,7 @@ public class FixedCharEncodingTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "fc-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             db.CreateTable("T",
                 [new ColumnSpec("K", JetDataType.Int32, 4, IsFixedLength: true),
                  new ColumnSpec("V", JetDataType.Text, 100, IsFixedLength: true)],  // CHAR(50) → 100 bytes fixed
@@ -38,7 +38,7 @@ public class FixedCharEncodingTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "fca-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("RegionX",
                     [new ColumnSpec("RegionID", JetDataType.Int32, 4, IsFixedLength: true),

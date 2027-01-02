@@ -182,22 +182,22 @@ public sealed class JetDatabase : IDisposable
 
         // Reopen through the normal stack and self-register the four core tables, so the catalog then finds
         // them and every other table can go through SchemaEditor.
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         JetCatalog.InitializeBootstrap(db, sidUsers, sidAdmin, sidEngine, sidCreator);
     }
 
     /// <summary>Opens a database file (read-only by default). For a password-encrypted ACCDB, supply
     /// <paramref name="password"/>; writable opens encrypt modified pages again before publishing them.</summary>
-    /// <remarks><c>exclusive</c> takes the file for this database alone, as ACE's <c>Mode=Share Exclusive</c>
-    /// does: the open fails while anything else holds it, and nothing else can open it until this one closes.
-    /// Changing the password or the page encoding needs such a database, because it rewrites the whole
-    /// file — see <see cref="Crypto.DatabaseEncryption"/>.</remarks>
-    public static JetDatabase Open(string path, bool readOnly = true, string? password = null, bool exclusive = false)
+    /// <remarks><paramref name="mode"/> is one of ACE's five opens (<see cref="JetOpenMode"/>).
+    /// <see cref="JetOpenMode.ShareExclusive"/> takes the file for this database alone: the open fails while anything
+    /// else holds it, and nothing else can open it until this one closes. Changing the password or the page encoding
+    /// needs such a database, because it rewrites the whole file — see <see cref="Crypto.DatabaseEncryption"/>.</remarks>
+    public static JetDatabase Open(string path, JetOpenMode mode = JetOpenMode.Read, string? password = null)
     {
         // Coordinate page access between every handle open on this file (EF holds several connections on one
         // .accdb): readers share a page, a writer excludes them. PageChannel shares one per-path manager
         // (refcounted, freed on the last close). Process-local for now; the file-based managers replace it.
-        var channel = PageChannel.Open(path, readOnly, password, locks: null, exclusive);
+        var channel = PageChannel.Open(path, mode, password);
         try
         {
             return new JetDatabase(channel);
@@ -435,11 +435,7 @@ public sealed class JetDatabase : IDisposable
                 $"'{column.OwnerTable.Name}.{column.ColumnName}' takes {column.ValueColumns.Count} value column(s), "
                 + $"not {value.Length}.", nameof(value));
 
-        Storage.Table flat = OpenTable(column.FlatTable.Name);
-        var row = new object?[column.FlatTable.Columns.Count];
-        row[column.OwnerLink.Index] = complexId;   // the value id is left null for the AutoNumber to fill
-        for (int i = 0; i < value.Length; i++) row[column.ValueColumns[i].Index] = value[i];
-        flat.Insert(row);
+        OpenTable(column.FlatTable.Name).Insert(column.FlatRow(complexId, value));
     }
 
     /// <summary>
@@ -516,7 +512,7 @@ public sealed class JetDatabase : IDisposable
         int primaryKeyDeclaredAfter = 0,
         TableType tableType = TableType.User)
     {
-        ValidateCalculated(columns, [.. columns.Select(c => c.Name)]);
+        ValidateCalculated(name, columns, [.. columns.Select(c => (c.Name, c.CalculatedResultType ?? c.Type))]);
         new Catalog.SchemaEditor(_channel, Catalog, Collation)
             .Create(name, columns, primaryKey, relationships, uniqueConstraints, columnDefaults, checkConstraints,
                 primaryKeyName, primaryKeyDeclaredAfter, tableType);
@@ -669,8 +665,8 @@ public sealed class JetDatabase : IDisposable
 
         // An added column can read the ones already there, and itself is now among them. The table is not opened to
         // list them: the design lock is its first lock, as ACE's is when DAO adds a calculated column (measured).
-        List<string> visible = [.. existing.Columns.Select(c => c.Name), column.Name];
-        ValidateCalculated([column], visible);
+        ValidateCalculated(existing.Name, [column],
+            [.. existing.Columns.Select(c => (c.Name, c.ReportedType)), (column.Name, column.Type)]);
 
         // One unit, so a row the expression fails on takes the column back out with it.
         bool ownTransaction = !_channel.InTransaction;
@@ -699,15 +695,18 @@ public sealed class JetDatabase : IDisposable
     }
 
 
-    /// <summary>Validates every calculated column in <paramref name="columns"/> against
+    /// <summary>Validates every calculated column in <paramref name="columns"/> of <paramref name="table"/> against
     /// <paramref name="visible"/> before any of it is written. Runs first because the failure it prevents is
     /// unrecoverable in place: a column whose expression ACE rejects cannot be read or populated at all.</summary>
-    private static void ValidateCalculated(
-        IReadOnlyList<Catalog.ColumnSpec> columns, IReadOnlyCollection<string> visible)
+    private void ValidateCalculated(string table,
+        IReadOnlyList<Catalog.ColumnSpec> columns, IReadOnlyCollection<(string Name, Catalog.JetDataType Type)> visible)
     {
+        var calculated = new List<(string, Storage.Calculated.CalcNode)>();
         foreach (Catalog.ColumnSpec column in columns)
             if (column.CalculatedExpression is { } expression)
-                Storage.Calculated.CalculatedExpression.ParseValidated(expression, visible, column.Name);
+                calculated.Add((column.Name, Storage.Calculated.CalculatedExpression.ParseValidated(
+                    expression, visible, column.Name, column.CalculatedResultType ?? column.Type, table, Catalog.Names)));
+        Storage.Calculated.CalculatedExpression.RefuseCycle(calculated, Catalog.Names);
     }
 
     /// <summary>Drops an index — DROP INDEX … ON table. Removes its TDEF blocks and frees its B-tree root.
@@ -806,7 +805,7 @@ public sealed class JetDatabase : IDisposable
             ObjectDisposedException.ThrowIf(_disposed != 0, this);
             if (_external.TryGetValue(key, out JetDatabase? database) && (!writable || !database._channel.IsReadOnly))
                 return database;
-            _external[key] = database = Open(path, readOnly: !writable, password);
+            _external[key] = database = Open(path, writable ? JetOpenMode.Default : JetOpenMode.Read, password);
             _externalOpened.Add(database);
             return database;
         }
@@ -830,7 +829,7 @@ public sealed class JetDatabase : IDisposable
 
     /// <summary>Opens the table <paramref name="name"/> names as one end of a relationship: the parent a row being
     /// written to the relationship's other table is checked against (<see cref="Table.Insert"/>'s and
-    /// <see cref="Table.Update(RowId, object?[], IReadOnlySet{int}, Func{object?[], LogicalIndexDef, string?}?)"/>'s
+    /// <see cref="Table.Update(RowId, object?[], IReadOnlySet{int}, IReadOnlyCollection{int}?, Action{object?[]}?, Func{object?[], LogicalIndexDef, string?}?)"/>'s
     /// <c>reference</c>), or the child a parent row's children are looked for in
     /// (<see cref="Table.BeginChildSearch"/>).</summary>
     /// <remarks>Nothing is locked at the open: ACE takes the parent's read byte as it looks a row's key up and lets it

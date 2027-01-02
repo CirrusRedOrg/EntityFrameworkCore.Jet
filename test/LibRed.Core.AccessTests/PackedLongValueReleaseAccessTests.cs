@@ -56,7 +56,7 @@ public class PackedLongValueReleaseAccessTests(ITestOutputHelper output) : TempD
                 Exec(connection, $"DELETE FROM T WHERE Id <= {remove}");
 
             File.Copy(start, libred, overwrite: true);
-            using (var database = JetDatabase.Open(libred, readOnly: false))
+            using (var database = JetDatabase.Open(libred, JetOpenMode.Default))
             {
                 Table table = database.OpenTable("T");
                 int id = table.Definition.FindColumn("Id")!.Index;

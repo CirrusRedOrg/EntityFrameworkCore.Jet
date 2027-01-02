@@ -25,8 +25,8 @@ public class ReaderWriterIsolationTests
         string path = CreateDatabase("reader-parallel-");
         try
         {
-            using var firstDb = JetDatabase.Open(path, readOnly: true);
-            using var secondDb = JetDatabase.Open(path, readOnly: true);
+            using var firstDb = JetDatabase.Open(path, JetOpenMode.Read);
+            using var secondDb = JetDatabase.Open(path, JetOpenMode.Read);
             using var bothInside = new Barrier(2);
 
             bool Read(JetDatabase db) => db.ReadConsistent(() => bothInside.SignalAndWait(TimeSpan.FromSeconds(10)));
@@ -49,8 +49,8 @@ public class ReaderWriterIsolationTests
         string path = CreateDatabase("writer-excludes-");
         try
         {
-            using var writerDb = JetDatabase.Open(path, readOnly: false);
-            using var readerDb = JetDatabase.Open(path, readOnly: true);
+            using var writerDb = JetDatabase.Open(path, JetOpenMode.Default);
+            using var readerDb = JetDatabase.Open(path, JetOpenMode.Read);
             using var writerInside = new ManualResetEventSlim();
             using var releaseWriter = new ManualResetEventSlim();
 
@@ -79,7 +79,7 @@ public class ReaderWriterIsolationTests
         string path = CreateDatabase("upgrade-guard-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var error = Assert.Throws<InvalidOperationException>(
                 () => db.ReadConsistent(() => db.WriteExclusive(() => 0)));
             Assert.Contains("exclusive scope", error.Message, StringComparison.OrdinalIgnoreCase);
@@ -93,8 +93,8 @@ public class ReaderWriterIsolationTests
         string path = CreateDatabase("reader-cache-");
         try
         {
-            using var writerDb = JetDatabase.Open(path, readOnly: false);
-            using var readerDb = JetDatabase.Open(path, readOnly: false);
+            using var writerDb = JetDatabase.Open(path, JetOpenMode.Default);
+            using var readerDb = JetDatabase.Open(path, JetOpenMode.Default);
             var writer = new QueryEngine(writerDb);
             var reader = new QueryEngine(readerDb);
 
@@ -118,7 +118,7 @@ public class ReaderWriterIsolationTests
         string path = CreateDatabase("write-skew-");
         try
         {
-            using var childDb = JetDatabase.Open(path, readOnly: false);
+            using var childDb = JetDatabase.Open(path, JetOpenMode.Default);
             var child = new QueryEngine(childDb);
 
             child.ExecuteNonQuery("CREATE TABLE Parents (Id LONG PRIMARY KEY)");
@@ -127,7 +127,7 @@ public class ReaderWriterIsolationTests
             // Connected once the tables are there: a Jet user reads the catalog as it connects, and finds a table
             // created after that only once its poll has seen the creator's slot move, as ACE's does (measured, a
             // second connection of the process: 3078 until its poll).
-            using var parentDb = JetDatabase.Open(path, readOnly: false);
+            using var parentDb = JetDatabase.Open(path, JetOpenMode.Default);
             var parent = new QueryEngine(parentDb);
             child.ExecuteNonQuery("INSERT INTO Parents (Id) VALUES (1)");
             child.ExecuteNonQuery("INSERT INTO Parents (Id) VALUES (2)");
@@ -178,14 +178,14 @@ public class ReaderWriterIsolationTests
         string path = CreateDatabase("write-skew-parent-");
         try
         {
-            using var parentDb = JetDatabase.Open(path, readOnly: false);
+            using var parentDb = JetDatabase.Open(path, JetOpenMode.Default);
             var parent = new QueryEngine(parentDb);
 
             parent.ExecuteNonQuery("CREATE TABLE Parents (Id LONG PRIMARY KEY)");
             parent.ExecuteNonQuery(
                 "CREATE TABLE Children (Id LONG PRIMARY KEY, ParentId LONG REFERENCES Parents (Id))");
             // Connected once the tables are there, as in the tests above.
-            using var childDb = JetDatabase.Open(path, readOnly: false);
+            using var childDb = JetDatabase.Open(path, JetOpenMode.Default);
             var child = new QueryEngine(childDb);
             parent.ExecuteNonQuery("INSERT INTO Parents (Id) VALUES (1)");
             parent.ExecuteNonQuery("INSERT INTO Parents (Id) VALUES (2)");
@@ -233,7 +233,7 @@ public class ReaderWriterIsolationTests
         string path = CreateDatabase("write-skew-moved-");
         try
         {
-            using var childDb = JetDatabase.Open(path, readOnly: false);
+            using var childDb = JetDatabase.Open(path, JetOpenMode.Default);
             var child = new QueryEngine(childDb);
 
             child.ExecuteNonQuery("CREATE TABLE Parents (Id LONG PRIMARY KEY)");
@@ -242,7 +242,7 @@ public class ReaderWriterIsolationTests
             // Connected once the tables are there: a Jet user reads the catalog as it connects, and finds a table
             // created after that only once its poll has seen the creator's slot move, as ACE's does (measured, a
             // second connection of the process: 3078 until its poll).
-            using var parentDb = JetDatabase.Open(path, readOnly: false);
+            using var parentDb = JetDatabase.Open(path, JetOpenMode.Default);
             var parent = new QueryEngine(parentDb);
             child.ExecuteNonQuery("INSERT INTO Parents (Id) VALUES (1)");
             child.ExecuteNonQuery("INSERT INTO Parents (Id) VALUES (2)");
@@ -281,7 +281,7 @@ public class ReaderWriterIsolationTests
         string path = CreateDatabase("write-skew-renamed-");
         try
         {
-            using var childDb = JetDatabase.Open(path, readOnly: false);
+            using var childDb = JetDatabase.Open(path, JetOpenMode.Default);
             var child = new QueryEngine(childDb);
 
             child.ExecuteNonQuery("CREATE TABLE Parents (Id LONG PRIMARY KEY)");
@@ -290,7 +290,7 @@ public class ReaderWriterIsolationTests
             // Connected once the tables are there: a Jet user reads the catalog as it connects, and finds a table
             // created after that only once its poll has seen the creator's slot move, as ACE's does (measured, a
             // second connection of the process: 3078 until its poll).
-            using var parentDb = JetDatabase.Open(path, readOnly: false);
+            using var parentDb = JetDatabase.Open(path, JetOpenMode.Default);
             var parent = new QueryEngine(parentDb);
             child.ExecuteNonQuery("INSERT INTO Parents (Id) VALUES (1)");
 
@@ -352,13 +352,13 @@ public class ReaderWriterIsolationTests
         string path = CreateDatabase("write-skew-add-");
         try
         {
-            using var childDb = JetDatabase.Open(path, readOnly: false);
+            using var childDb = JetDatabase.Open(path, JetOpenMode.Default);
             var child = new QueryEngine(childDb);
 
             child.ExecuteNonQuery("CREATE TABLE Parents (Id LONG PRIMARY KEY)");
             child.ExecuteNonQuery("CREATE TABLE Children (Id LONG PRIMARY KEY, ParentId LONG)");
             // Connected once the tables are there, as in the tests above.
-            using var parentDb = JetDatabase.Open(path, readOnly: false);
+            using var parentDb = JetDatabase.Open(path, JetOpenMode.Default);
             var parent = new QueryEngine(parentDb);
             child.ExecuteNonQuery("INSERT INTO Parents (Id) VALUES (1)");
             child.ExecuteNonQuery("INSERT INTO Children (Id, ParentId) VALUES (10, 1)");
@@ -399,12 +399,12 @@ public class ReaderWriterIsolationTests
         {
             if (password is not null)
             {
-                using var encrypt = JetDatabase.Open(path, readOnly: false, exclusive: true);
+                using var encrypt = JetDatabase.Open(path, JetOpenMode.ShareExclusive);
                 DatabaseEncryption.SetPassword(encrypt, password, AccessEncryption.Agile);
             }
 
-            using var writerDb = JetDatabase.Open(path, readOnly: false, password: password);
-            using var readerDb = JetDatabase.Open(path, readOnly: false, password: password);
+            using var writerDb = JetDatabase.Open(path, JetOpenMode.Default, password: password);
+            using var readerDb = JetDatabase.Open(path, JetOpenMode.Default, password: password);
             var writer = new QueryEngine(writerDb);
             var reader = new QueryEngine(readerDb);
 
@@ -434,7 +434,7 @@ public class ReaderWriterIsolationTests
     {
         string path = TemporaryDatabase.CopyPath(
             Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), prefix);
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         var engine = new QueryEngine(db);
         engine.ExecuteNonQuery("CREATE TABLE IsolationRows (Id LONG PRIMARY KEY, ValueText TEXT(200))");
         for (int i = 1; i <= 240; i++)

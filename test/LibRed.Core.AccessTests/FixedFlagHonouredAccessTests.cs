@@ -70,7 +70,7 @@ public class FixedFlagHonouredAccessTests : TempDatabaseTest
         string path = TemporaryDatabase.CreatePath("fixedflag-");
         LibRed.JetDatabase.Create(
             path, version: type == JetDataType.Int64 ? (byte)0x05 : (byte)0x02);
-        using (var database = JetDatabase.Open(path, readOnly: false))
+        using (var database = JetDatabase.Open(path, JetOpenMode.Default))
         {
             // Neighbours either side: had the value landed in the wrong region, these would shift.
             database.CreateTable("W",

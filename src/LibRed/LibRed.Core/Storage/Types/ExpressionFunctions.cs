@@ -22,7 +22,7 @@ internal abstract partial class ExpressionFunctions<TExpression>
     protected abstract JetTextComparer Text { get; }
 
     /// <summary>Whether an argument is a Currency.</summary>
-    protected abstract bool IsCurrency(TExpression expression);
+    internal abstract bool IsCurrency(TExpression expression);
 
     /// <summary><paramref name="left"/> <c>^</c> <paramref name="right"/>, as the operator evaluates it.</summary>
     protected abstract object? EvaluatePower(TExpression left, TExpression right);
@@ -50,50 +50,65 @@ internal abstract partial class ExpressionFunctions<TExpression>
     /// it cannot hold Null: where the plain name gives Null, the '$' form raises (verified vs ACE 2010 and Microsoft 365,
     /// in a query and a calculated column alike: "Invalid use of Null" for Hex$, Oct$, Str$ and String$, "Data type
     /// mismatch" for the text functions; Format$ gives "" as Format does).</summary>
-    internal object? Function(string name, Call f)
+    internal object? Function(string name, Call f, Implementation implementation)
     {
-        bool dollar = f.Name.EndsWith('$');
-        object? result = name switch
+        object? result = implementation(this, f);
+        if (result is null && f.Name.EndsWith('$'))
+            throw name is "HEX" or "OCT" or "STR" or "STRING"
+                ? new InvalidOperationException($"Invalid use of Null: {f.Name} cannot return Null.")
+                : new InvalidCastException($"Data type mismatch in criteria expression: {f.Name} cannot return Null.");
+        return result;
+    }
+
+    /// <summary>A function as <see cref="Implemented"/> gives it: what it makes of a call's arguments, evaluated by
+    /// <paramref name="functions"/>.</summary>
+    internal delegate object? Implementation(ExpressionFunctions<TExpression> functions, Call f);
+
+    /// <summary>The function <paramref name="name"/> (upper case, any trailing '$' stripped). An evaluator asks once
+    /// for each call it meets and keeps the answer, so that a row pays for the one function it calls: every function
+    /// is its own method here, where one method holding them all cleared the working space of all of them on each
+    /// call.</summary>
+    internal static Implementation Implemented(string name) => name switch
         {
-            "IIF" => IifArm(f.Arguments) is { } arm ? Evaluate(arm) : null,
-            "CHOOSE" => Choose(f),
-            "SWITCH" => Switch(f),
-            "NULLIF" => NullIf(f),
-            "COALESCE" => Coalesce(f),
-            "NZ" => Nz(f),
-            "GREATEST" => Extreme(f, greatest: true),
-            "LEAST" => Extreme(f, greatest: false),
-            "DATEPART" => DatePart(f),
-            "ROUND" => Round(f),
-            "FIX" => Numeric1(f, Math.Truncate, Math.Truncate, keepsDate: true),  // toward zero
-            "INT" => Numeric1(f, Math.Floor, Math.Floor, keepsDate: true),        // toward -infinity
-            "ABS" => Numeric1(f, Math.Abs, Math.Abs, keepsDate: false),
+            "IIF" => static (x, f) => x.IifArm(f.Arguments) is { } arm ? x.Evaluate(arm) : null,
+            "CHOOSE" => static (x, f) => x.Choose(f),
+            "SWITCH" => static (x, f) => x.Switch(f),
+            "NULLIF" => static (x, f) => x.NullIf(f),
+            "COALESCE" => static (x, f) => x.Coalesce(f),
+            "NZ" => static (x, f) => x.Nz(f),
+            "GREATEST" => static (x, f) => x.Extreme(f, greatest: true),
+            "LEAST" => static (x, f) => x.Extreme(f, greatest: false),
+            "DATEPART" => static (x, f) => x.DatePart(f),
+            "ROUND" => static (x, f) => x.Round(f),
+            "FIX" => static (x, f) => x.Numeric1(f, Math.Truncate, Math.Truncate, keepsDate: true),  // toward zero
+            "INT" => static (x, f) => x.Numeric1(f, Math.Floor, Math.Floor, keepsDate: true),        // toward -infinity
+            "ABS" => static (x, f) => x.Numeric1(f, Math.Abs, Math.Abs, keepsDate: false),
             // VBA/Access type-conversion functions (verified vs ACE). Each reads its argument as ConversionNumber
             // does: text as a number, a date as its serial, True as -1 — so CByte(True) overflows. CInt/CLng/CByte
             // round half to even, as Convert.ToInt16/Int32/Byte do, and a value past the type is an overflow. ACE
             // raises "Invalid use of Null" for a Null argument; LibRed returns Null. CVar passes its argument
             // through: a Variant keeps its own type while an expression uses it, and the executor writes it out as
             // text where ACE does (QueryExecutor.Variance).
-            "CCUR" => DecimalArgument(f, ToCurrency),
-            "CBOOL" => Convert1(f, v => VbaBoolean.Of(VbaBool(v))),
+            "CCUR" => static (x, f) => x.DecimalArgument(f, ToCurrency),
+            "CBOOL" => static (x, f) => x.Convert1(f, v => VbaBoolean.Of(VbaBool(v))),
             // A Byte's range, an Integer's type (verified vs ACE: VarType(CByte(1)) is 2, and CByte(1) stores 01 00 in a
             // binary column and is a type mismatch in a GUID one).
-            "CBYTE" => Convert1(f, v => VbaByte.Of(AsByte(v))),
-            "CINT" => Convert1(f, v => (short)AsInteger(v)),
-            "CLNG" => Convert1(f, v => AsLong(v)),
+            "CBYTE" => static (x, f) => x.Convert1(f, v => VbaByte.Of(AsByte(v))),
+            "CINT" => static (x, f) => x.Convert1(f, v => (short)AsInteger(v)),
+            "CLNG" => static (x, f) => x.Convert1(f, v => AsLong(v)),
             // CLngLng is VBA's LongLong conversion, which the Jet Expression Service does not have (verified: ACE
             // reports it undefined), so a LibRed extension. It reads its argument as CLng does, into an Int64.
-            "CLNGLNG" => Convert1(f, v => AsLongLong(v)),
-            "CSNG" => Convert1(f, v => Finite(Sng(ConversionNumber(v)))),
-            "CDBL" => Convert1(f, v => Dbl(ConversionNumber(v))),
+            "CLNGLNG" => static (x, f) => x.Convert1(f, v => AsLongLong(v)),
+            "CSNG" => static (x, f) => x.Convert1(f, v => Finite(Sng(ConversionNumber(v)))),
+            "CDBL" => static (x, f) => x.Convert1(f, v => Dbl(ConversionNumber(v))),
             // CDec has no working ACE equivalent — the Jet Expression Service's takes exactly two arguments and gives a
             // Long 0 whatever they are (verified) — so this is a LibRed extension with no parity contract to honour.
             // CCur is ACE's route to a decimal.
-            "CDEC" => DecimalArgument(f, ArithmeticDecimal),
-            "CSTR" => Convert1(f, ConcatText),
+            "CDEC" => static (x, f) => x.DecimalArgument(f, ArithmeticDecimal),
+            "CSTR" => static (x, f) => x.Convert1(f, ConcatText),
             // CVDate is VBA's older name for CDate, and in ACE it is CDate: a Date, not a Variant (verified).
-            "CDATE" or "CVDATE" => Convert1(f, v => ToDate(v)),
-            "CVAR" => Evaluate(f.Arguments[0]),
+            "CDATE" or "CVDATE" => static (x, f) => x.Convert1(f, v => ToDate(v)),
+            "CVAR" => static (x, f) => x.Evaluate(f.Arguments[0]),
 
             // VBA/Access string functions (verified vs ACE). A value that is not text is read as CStr writes it
             // (ConcatText): True is "-1" and a VBA Boolean "True", a date in the regional format, a GUID braced, and a binary value as
@@ -101,86 +116,88 @@ internal abstract partial class ExpressionFunctions<TExpression>
             // functions read numbers; a Null argument gives Null. StrComp compares in the database sort order unless
             // a compare argument of 0 asks for a binary comparison; InStr, InStrRev and Replace search as TextFold
             // searches, in no sort order.
-            "LEN" => Convert1(f, v => ConcatText(v).Length),
+            "LEN" => static (x, f) => x.Convert1(f, v => ConcatText(v).Length),
             // By ACE's own case table, not the runtime's (TextFold).
-            "LCASE" => Convert1(f, v => TextFold.Lower(ConcatText(v))),
-            "UCASE" => Convert1(f, v => TextFold.Fold(ConcatText(v), TextFold.Letters.None, out _)),
-            "TRIM" => Convert1(f, v => ConcatText(v).Trim(TrimmedSpaces)),
-            "LTRIM" => Trim(f, static (s, chars) => s.TrimStart(chars)),
-            "RTRIM" => Trim(f, static (s, chars) => s.TrimEnd(chars)),
-            "LEFT" => StringInt(f, static (s, n) => n <= 0 ? "" : n >= s.Length ? s : s[..n]),
-            "RIGHT" => StringInt(f, static (s, n) => n <= 0 ? "" : n >= s.Length ? s : s[^n..]),
-            "MID" => Mid(f),
-            "INSTR" => Instr(f),
-            "REPLACE" => Replace(f),
-            "CONCAT_WS" => ConcatWs(f),
-            "TRANSLATE" => Translate(f),
+            "LCASE" => static (x, f) => x.Convert1(f, v => TextFold.Lower(ConcatText(v))),
+            "UCASE" => static (x, f) => x.Convert1(f, v => TextFold.Fold(ConcatText(v), TextFold.Letters.None, out _)),
+            "TRIM" => static (x, f) => x.Convert1(f, v => ConcatText(v).Trim(TrimmedSpaces)),
+            "LTRIM" => static (x, f) => x.Trim(f, static (s, chars) => s.TrimStart(chars)),
+            "RTRIM" => static (x, f) => x.Trim(f, static (s, chars) => s.TrimEnd(chars)),
+            "LEFT" => static (x, f) => x.StringInt(f, static (s, n) => n <= 0 ? "" : n >= s.Length ? s : s[..n]),
+            "RIGHT" => static (x, f) => x.StringInt(f, static (s, n) => n <= 0 ? "" : n >= s.Length ? s : s[^n..]),
+            "MID" => static (x, f) => x.Mid(f),
+            "INSTR" => static (x, f) => x.Instr(f),
+            "REPLACE" => static (x, f) => x.Replace(f),
+            "CONCAT_WS" => static (x, f) => x.ConcatWs(f),
+            "TRANSLATE" => static (x, f) => x.Translate(f),
 
             // Date/time functions (verified vs ACE). A date argument is read as CDate reads it: text as a date in
             // the regional format, otherwise as a number, and a number as the date at that serial. Settings and
             // counts are read as CInt reads them. A Null argument gives Null. LibRed keeps milliseconds where ACE
             // rounds to the second, so Second(0.00001) is 0 here and 1 in ACE.
-            "DATEADD" => DateAdd(f),
-            "DATEDIFF" => DateDiff(f),
-            "DATEDIFF_BIG" => DateDiffBig(f),
-            "DATESERIAL" => DateParts(f, DateSerial),
-            "TIMESERIAL" => DateParts(f, static (h, m, s) => OaDate((h * 3600 + m * 60 + s) / 86400.0)),
-            "NOW" => Clock,
+            "DATEADD" => static (x, f) => x.DateAdd(f),
+            "DATEDIFF" => static (x, f) => x.DateDiff(f),
+            "DATEDIFF_BIG" => static (x, f) => x.DateDiffBig(f),
+            "DATESERIAL" => static (x, f) => x.DateParts(f, DateSerial),
+            "TIMESERIAL" => static (x, f) => x.DateParts(f, static (h, m, s) => OaDate((h * 3600 + m * 60 + s) / 86400.0)),
+            "NOW" => static (x, f) => Clock,
             // SQL Server's: GetUtcDate is a datetime (whole ms), the Sys ones datetime2 (100 ns).
-            "GETUTCDATE" => OaDate(DateTime.UtcNow.ToOADate()),
-            "SYSDATETIME" => DateTime.Now,
-            "SYSUTCDATETIME" => DateTime.UtcNow,
+            "GETUTCDATE" => static (x, f) => OaDate(DateTime.UtcNow.ToOADate()),
+            "SYSDATETIME" => static (x, f) => DateTime.Now,
+            "SYSUTCDATETIME" => static (x, f) => DateTime.UtcNow,
             // Date$ and Time$ are text, in a fixed form whatever the locale (verified vs ACE: "11-25-2026", "20:00:36").
-            "DATE" => dollar ? DateTime.Today.ToString("MM-dd-yyyy", CultureInfo.InvariantCulture) : DateTime.Today,
-            "TIME" => dollar ? Clock.ToString("HH:mm:ss", CultureInfo.InvariantCulture) : DateTime.FromOADate(0).Add(Clock.TimeOfDay),
+            "DATE" => static (x, f) => f.Name.EndsWith('$')
+                ? DateTime.Today.ToString("MM-dd-yyyy", CultureInfo.InvariantCulture) : DateTime.Today,
+            "TIME" => static (x, f) => f.Name.EndsWith('$')
+                ? Clock.ToString("HH:mm:ss", CultureInfo.InvariantCulture) : DateTime.FromOADate(0).Add(Clock.TimeOfDay),
             // Each date part, Weekday among them, is an Integer (verified vs ACE: VarType 2, an Int16 result column).
-            "YEAR" => Convert1(f, v => (short)ToDate(v).Year),
-            "MONTH" => Convert1(f, v => (short)ToDate(v).Month),
-            "DAY" => Convert1(f, v => (short)ToDate(v).Day),
-            "HOUR" => Convert1(f, v => (short)ToDate(v).Hour),
-            "MINUTE" => Convert1(f, v => (short)ToDate(v).Minute),
-            "SECOND" => Convert1(f, v => (short)ToDate(v).Second),
-            "WEEKDAY" => Weekday(f),
+            "YEAR" => static (x, f) => x.Convert1(f, v => (short)ToDate(v).Year),
+            "MONTH" => static (x, f) => x.Convert1(f, v => (short)ToDate(v).Month),
+            "DAY" => static (x, f) => x.Convert1(f, v => (short)ToDate(v).Day),
+            "HOUR" => static (x, f) => x.Convert1(f, v => (short)ToDate(v).Hour),
+            "MINUTE" => static (x, f) => x.Convert1(f, v => (short)ToDate(v).Minute),
+            "SECOND" => static (x, f) => x.Convert1(f, v => (short)ToDate(v).Second),
+            "WEEKDAY" => static (x, f) => x.Weekday(f),
             // DateValue is the date at midnight and TimeValue the time on 1899-12-30. Unlike CDate they take only a
             // date or text that reads as one; a number is a type mismatch. IsDate is true for exactly those.
-            "DATEVALUE" => Convert1(f, v => DateValueArgument(v).Date),
-            "TIMEVALUE" => Convert1(f, v => DateTime.FromOADate(0).Add(DateValueArgument(v).TimeOfDay)),
-            "ISDATE" => VbaBoolean.Of(TryDateText(Evaluate(f.Arguments[0]), out _)),
+            "DATEVALUE" => static (x, f) => x.Convert1(f, v => DateValueArgument(v).Date),
+            "TIMEVALUE" => static (x, f) => x.Convert1(f, v => DateTime.FromOADate(0).Add(DateValueArgument(v).TimeOfDay)),
+            "ISDATE" => static (x, f) => VbaBoolean.Of(TryDateText(x.Evaluate(f.Arguments[0]), out _)),
             // Jet VBA math functions (double precision). SQR = sqrt, ATN = atan, LOG = natural log.
             // ACE's Tan is its Sin over its Cos, which differs from a direct tangent in the last digit.
-            "SIN" => UnaryDouble(f, Trigonometric(Math.Sin)),
-            "COS" => UnaryDouble(f, Trigonometric(Math.Cos)),
-            "TAN" => UnaryDouble(f, Trigonometric(x => Math.Sin(x) / Math.Cos(x))),
-            "ATN" => UnaryDouble(f, Math.Atan),
-            "EXP" => UnaryDouble(f, Math.Exp),
+            "SIN" => static (x, f) => x.UnaryDouble(f, Trigonometric(Math.Sin)),
+            "COS" => static (x, f) => x.UnaryDouble(f, Trigonometric(Math.Cos)),
+            "TAN" => static (x, f) => x.UnaryDouble(f, Trigonometric(a => Math.Sin(a) / Math.Cos(a))),
+            "ATN" => static (x, f) => x.UnaryDouble(f, Math.Atan),
+            "EXP" => static (x, f) => x.UnaryDouble(f, Math.Exp),
             // Log(base, x), the standard's two-argument form, is a LibRed extension beside Access's natural log.
-            "LOG" => f.Arguments.Count == 2
-                ? BinaryDouble(f, static (b, x) => b <= 0 || b == 1 || x <= 0 ? double.NaN : Math.Log(x, b))
-                : UnaryDouble(f, Math.Log),
-            "SQR" => UnaryDouble(f, Math.Sqrt),
+            "LOG" => static (x, f) => f.Arguments.Count == 2
+                ? x.BinaryDouble(f, static (b, a) => b <= 0 || b == 1 || a <= 0 ? double.NaN : Math.Log(a, b))
+                : x.UnaryDouble(f, Math.Log),
+            "SQR" => static (x, f) => x.UnaryDouble(f, Math.Sqrt),
             // SGN sits apart from the group above: it takes a double but yields an Integer, whatever the operand
             // (verified vs ACE: VarType 2 and an Int16 result column, from a Byte to a Decimal, text or a date).
-            "SGN" => Convert1(f, v => (short)Math.Sign(Dbl(ConversionNumber(v)))),
+            "SGN" => static (x, f) => x.Convert1(f, v => (short)Math.Sign(Dbl(ConversionNumber(v)))),
             // The standard SQL math functions, LibRed extensions (ACE has none of them). The ones Access has under
             // another name are that function - Floor is Int, Sqrt is Sqr, Ln is Log, Atan is Atn, Sign is Sgn, and
             // Power is the ^ operator - so they read their arguments and fail as it does.
-            "FLOOR" => Numeric1(f, Math.Floor, Math.Floor, keepsDate: true),
-            "CEILING" or "CEIL" => Numeric1(f, Math.Ceiling, Math.Ceiling, keepsDate: true),
-            "SIGN" => Convert1(f, v => Math.Sign(Dbl(ConversionNumber(v)))),
-            "SQRT" => UnaryDouble(f, Math.Sqrt),
-            "LN" => UnaryDouble(f, Math.Log),
-            "LOG10" => UnaryDouble(f, Math.Log10),
-            "POWER" => EvaluatePower(f.Arguments[0], f.Arguments[1]),
-            "ASIN" => UnaryDouble(f, Math.Asin),
-            "ACOS" => UnaryDouble(f, Math.Acos),
-            "ATAN" => UnaryDouble(f, Math.Atan),
-            "ATAN2" => BinaryDouble(f, Math.Atan2),
-            "SINH" => UnaryDouble(f, Math.Sinh),
-            "COSH" => UnaryDouble(f, Math.Cosh),
-            "TANH" => UnaryDouble(f, Math.Tanh),
-            "DEGREES" => UnaryDouble(f, x => x * 180 / Math.PI),
-            "RADIANS" => UnaryDouble(f, x => x * Math.PI / 180),
-            "PI" => Math.PI,
+            "FLOOR" => static (x, f) => x.Numeric1(f, Math.Floor, Math.Floor, keepsDate: true),
+            "CEILING" or "CEIL" => static (x, f) => x.Numeric1(f, Math.Ceiling, Math.Ceiling, keepsDate: true),
+            "SIGN" => static (x, f) => x.Convert1(f, v => Math.Sign(Dbl(ConversionNumber(v)))),
+            "SQRT" => static (x, f) => x.UnaryDouble(f, Math.Sqrt),
+            "LN" => static (x, f) => x.UnaryDouble(f, Math.Log),
+            "LOG10" => static (x, f) => x.UnaryDouble(f, Math.Log10),
+            "POWER" => static (x, f) => x.EvaluatePower(f.Arguments[0], f.Arguments[1]),
+            "ASIN" => static (x, f) => x.UnaryDouble(f, Math.Asin),
+            "ACOS" => static (x, f) => x.UnaryDouble(f, Math.Acos),
+            "ATAN" => static (x, f) => x.UnaryDouble(f, Math.Atan),
+            "ATAN2" => static (x, f) => x.BinaryDouble(f, Math.Atan2),
+            "SINH" => static (x, f) => x.UnaryDouble(f, Math.Sinh),
+            "COSH" => static (x, f) => x.UnaryDouble(f, Math.Cosh),
+            "TANH" => static (x, f) => x.UnaryDouble(f, Math.Tanh),
+            "DEGREES" => static (x, f) => x.UnaryDouble(f, a => a * 180 / Math.PI),
+            "RADIANS" => static (x, f) => x.UnaryDouble(f, a => a * Math.PI / 180),
+            "PI" => static (x, f) => Math.PI,
 
             // More VBA/Access built-ins (verified vs ACE via the function-whitelist sweep). All NULL-propagating
             // via Convert1 unless noted; positions are 1-based.
@@ -188,98 +205,93 @@ internal abstract partial class ExpressionFunctions<TExpression>
             // best fit); AscW and ChrW in UTF-16 code units, AscW signed and ChrW taking -32768 to 65535. The
             // machine's code page, NOT the database's: in a 1251, 1253 or 932 database ACE on a 1252 machine still
             // gives Chr(192) = 'À', and Asc of a Cyrillic or Greek letter is 63. Asc and AscW are Integers (verified vs ACE).
-            "ASC" => Convert1(f, v => (short)Ansi.GetBytes(FirstCharacter(v))[0]),
-            "CHR" => Convert1(f, v => AnsiCharacter(InRange(AsLong(v), 0, 255)).ToString()),
-            "SPACE" => Convert1(f, v => new string(' ', Count(v))),
-            "STRING" => StringOf(f),                         // String(count, char) → char repeated count times
-            "STRREVERSE" => Convert1(f, v => new string(StringArgument(v).Reverse().ToArray())),
-            "STRCOMP" => StrComp(f),                         // -1/0/1 (case-insensitive, Access "Compare Database")
-            "STR" => Convert1(f, VbaStr),                    // number → text with a leading space when non-negative
-            "VAL" => Convert1(f, v => VbaVal(StringArgument(v))),
-            "HEX" => Convert1(f, v => RadixText(v, 16)),
-            "OCT" => Convert1(f, v => RadixText(v, 8)),
-            "INSTRREV" => InstrRev(f),                       // last occurrence, 1-based (0 if none)
+            "ASC" => static (x, f) => x.Convert1(f, v => (short)Ansi.GetBytes(FirstCharacter(v))[0]),
+            "CHR" => static (x, f) => x.Convert1(f, v => AnsiCharacter(InRange(AsLong(v), 0, 255)).ToString()),
+            "SPACE" => static (x, f) => x.Convert1(f, v => new string(' ', InRange(AsLong(v), 0, MostCharacters))),
+            "STRING" => static (x, f) => x.StringOf(f),                         // String(count, char) → char repeated count times
+            "STRREVERSE" => static (x, f) => x.Convert1(f, v => new string(StringArgument(v).Reverse().ToArray())),
+            "STRCOMP" => static (x, f) => x.StrComp(f),                         // -1/0/1 (case-insensitive, Access "Compare Database")
+            "STR" => static (x, f) => x.Convert1(f, VbaStr),                    // number → text with a leading space when non-negative
+            "VAL" => static (x, f) => x.Convert1(f, v => VbaVal(StringArgument(v))),
+            "HEX" => static (x, f) => x.Convert1(f, v => RadixText(v, 16)),
+            "OCT" => static (x, f) => x.Convert1(f, v => RadixText(v, 8)),
+            "INSTRREV" => static (x, f) => x.InstrRev(f),                       // last occurrence, 1-based (0 if none)
             // MonthName(month, [abbreviate]). The second argument was accepted by the arity table and then
             // ignored by Convert1, so MonthName(1, True) returned "January" where ACE returns "Jan" — a
             // silently wrong value, and the arity check that would have caught a stray argument is what let
             // it through. WeekdayName next to it always honoured its own.
-            "MONTHNAME" => MonthNameOf(f),
-            "TIMER" => (float)(DateTime.Now - DateTime.Today).TotalSeconds,
-            "RND" => Rnd(f),
+            "MONTHNAME" => static (x, f) => x.MonthNameOf(f),
+            "TIMER" => static (x, f) => (float)(DateTime.Now - DateTime.Today).TotalSeconds,
+            "RND" => static (x, f) => x.Rnd(f),
             // Predicates / type inspection. IsError is always false — LibRed has no error-value type — but its argument
             // is still evaluated, so an error in it is raised (verified vs ACE: IsError(1/0) fails). IsEmpty, IsMissing
             // and IsObject are always false too, Null included: no query value is Empty, a missing argument or an
             // object (verified vs ACE). Each is a VBA Boolean (VbaBoolean), as ACE gives it.
-            "ISNULL" => VbaBoolean.Of(Evaluate(f.Arguments[0]) is null),
-            "ISNUMERIC" => VbaBoolean.Of(IsNumericValue(Evaluate(f.Arguments[0]))),
-            "ISERROR" or "ISEMPTY" or "ISMISSING" or "ISOBJECT" => VbaBoolean.Of(IsError(f)),
+            "ISNULL" => static (x, f) => VbaBoolean.Of(x.Evaluate(f.Arguments[0]) is null),
+            "ISNUMERIC" => static (x, f) => VbaBoolean.Of(IsNumericValue(x.Evaluate(f.Arguments[0]))),
+            "ISERROR" or "ISEMPTY" or "ISMISSING" or "ISOBJECT" => static (x, f) => VbaBoolean.Of(x.IsError(f)),
             // IMEStatus() is the input-method mode, and ACE answers 0 (vbIMENoOp), a Long (verified).
-            "IMESTATUS" => 0,
-            "TYPENAME" => TypeNameOf(Evaluate(f.Arguments[0]), f.Arguments[0]),
-            "VARTYPE" => VarTypeOf(Evaluate(f.Arguments[0]), f.Arguments[0]),
-            "STRCONV" => StrConv(f),
-            "WEEKDAYNAME" => WeekdayNameOf(f),
-            "PARTITION" => PartitionOf(f),
-            "FORMAT" => FormatValue(f),
-            "FORMATCURRENCY" => FormatStyled(f, NumberStyle.Currency),
-            "FORMATNUMBER" => FormatStyled(f, NumberStyle.Number),
-            "FORMATPERCENT" => FormatStyled(f, NumberStyle.Percent),
-            "FORMATDATETIME" => FormatDateTime(f),
-            "RGB" => Rgb(f),
-            "QBCOLOR" => Convert1(f, v => QbColors[Setting(v, 0, 15)]),
+            "IMESTATUS" => static (x, f) => 0,
+            "TYPENAME" => static (x, f) => x.TypeNameOf(x.Evaluate(f.Arguments[0]), f.Arguments[0]),
+            "VARTYPE" => static (x, f) => x.VarTypeOf(x.Evaluate(f.Arguments[0]), f.Arguments[0]),
+            "STRCONV" => static (x, f) => x.StrConv(f),
+            "WEEKDAYNAME" => static (x, f) => x.WeekdayNameOf(f),
+            "PARTITION" => static (x, f) => x.PartitionOf(f),
+            "FORMAT" => static (x, f) => x.FormatValue(f),
+            "FORMATCURRENCY" => static (x, f) => x.FormatStyled(f, NumberStyle.Currency),
+            "FORMATNUMBER" => static (x, f) => x.FormatStyled(f, NumberStyle.Number),
+            "FORMATPERCENT" => static (x, f) => x.FormatStyled(f, NumberStyle.Percent),
+            "FORMATDATETIME" => static (x, f) => x.FormatDateTime(f),
+            "RGB" => static (x, f) => x.Rgb(f),
+            "QBCOLOR" => static (x, f) => x.Convert1(f, v => QbColors[Setting(v, 0, 15)]),
             // Financial functions (verified vs ACE). rate is per period; pv/fv/pmt sign conventions follow VBA.
-            "PMT" => Financial(f, a => Pmt(a[0], a[1], a[2], a[3], Due(a[4]))),
-            "FV" => Financial(f, a => Fv(a[0], a[1], a[2], a[3], Due(a[4]))),
-            "PV" => Financial(f, a => Pv(a[0], a[1], a[2], a[3], Due(a[4]))),
-            "NPER" => Financial(f, a => NPer(a[0], a[1], a[2], a[3], Due(a[4]))),
-            "IPMT" => Financial(f, a => IPmt(a[0], a[1], a[2], a[3], a[4], Due(a[5]))),
-            "PPMT" => Financial(f, a => PPmt(a[0], a[1], a[2], a[3], a[4], Due(a[5]))),
-            "RATE" => Financial(f, a => Rate(a[0], a[1], a[2], a[3], Due(a[4]), f.Arguments.Count > 5 ? a[5] : 0.1)),
-            "SLN" => Financial(f, a => Sln(a[0], a[1], a[2])),
-            "SYD" => Financial(f, a => Syd(a[0], a[1], a[2], a[3])),
-            "DDB" => Financial(f, a => Ddb(a[0], a[1], a[2], a[3], f.Arguments.Count > 4 ? a[4] : 2)),
+            "PMT" => static (x, f) => x.Financial(f, a => Pmt(a[0], a[1], a[2], a[3], Due(a[4]))),
+            "FV" => static (x, f) => x.Financial(f, a => Fv(a[0], a[1], a[2], a[3], Due(a[4]))),
+            "PV" => static (x, f) => x.Financial(f, a => Pv(a[0], a[1], a[2], a[3], Due(a[4]))),
+            "NPER" => static (x, f) => x.Financial(f, a => NPer(a[0], a[1], a[2], a[3], Due(a[4]))),
+            "IPMT" => static (x, f) => x.Financial(f, a => IPmt(a[0], a[1], a[2], a[3], a[4], Due(a[5]))),
+            "PPMT" => static (x, f) => x.Financial(f, a => PPmt(a[0], a[1], a[2], a[3], a[4], Due(a[5]))),
+            "RATE" => static (x, f) => x.Financial(f, a => Rate(a[0], a[1], a[2], a[3], Due(a[4]), f.Arguments.Count > 5 ? a[5] : 0.1)),
+            "SLN" => static (x, f) => x.Financial(f, a => Sln(a[0], a[1], a[2])),
+            "SYD" => static (x, f) => x.Financial(f, a => Syd(a[0], a[1], a[2], a[3])),
+            "DDB" => static (x, f) => x.Financial(f, a => Ddb(a[0], a[1], a[2], a[3], f.Arguments.Count > 4 ? a[4] : 2)),
 
-            "ASCW" => Convert1(f, v => (short)FirstCharacter(v)[0]),
-            "CHRW" => Convert1(f, v => ((char)(InRange(AsLong(v), -32768, 65535) & 0xFFFF)).ToString()),
+            "ASCW" => static (x, f) => x.Convert1(f, v => (short)FirstCharacter(v)[0]),
+            "CHRW" => static (x, f) => x.Convert1(f, v => ((char)(InRange(AsLong(v), -32768, 65535) & 0xFFFF)).ToString()),
             // Byte variants operate on the UTF-16 byte layout (2 bytes/char): LenB = 2×length, AscB = the low
             // byte of the first char, and Left/Right/Mid/InStr count bytes. Verified vs ACE (LenB('abc')=6,
             // InStrB(1,'abc','b')=3). ChrB is intentionally absent — ACE's expression service has no ChrB.
-            "ASCB" => Convert1(f, v => (int)ToBytes(FirstCharacter(v))[0]),
-            "LENB" => Convert1(f, v => ToBytes(v).Length),
-            "DATALENGTH" => Convert1(f, v => DataLength(v, IsCurrency(f.Arguments[0]))),
-            "LEFTB" => ByteLeft(f),
-            "RIGHTB" => ByteRight(f),
-            "MIDB" => ByteMid(f),
-            "INSTRB" => InstrB(f),
+            "ASCB" => static (x, f) => x.Convert1(f, v => (int)ToBytes(FirstCharacter(v))[0]),
+            "LENB" => static (x, f) => x.Convert1(f, v => ToBytes(v).Length),
+            "DATALENGTH" => static (x, f) => x.Convert1(f, v => DataLength(v, x.IsCurrency(f.Arguments[0]))),
+            "LEFTB" => static (x, f) => x.ByteLeft(f),
+            "RIGHTB" => static (x, f) => x.ByteRight(f),
+            "MIDB" => static (x, f) => x.ByteMid(f),
+            "INSTRB" => static (x, f) => x.InstrB(f),
 
             // GenUniqueID(): Access's random-Long generator. Not callable in a SELECT (ACE errors "Undefined
             // function") but valid as a LONG column's DEFAULT, where it yields a random signed Int32 per row —
             // the mechanism behind a "Random" AutoNumber. Accepted on a plain LONG default too (ACE allows it
             // only on a LONG column). AutoNumber columns take their random value in the row inserter instead.
-            "GENUNIQUEID" => RandomLong(),
+            "GENUNIQUEID" => static (x, f) => RandomLong(),
             // GenGUID(): Access's GUID generator, the sibling of GenUniqueID(). Same shape — ACE errors
             // "Undefined function 'GenGUID' in expression" in a SELECT, but it is valid as a GUID column's
             // DEFAULT, where it yields a fresh Guid per row (verified vs ACE). EF Core models it as
             // HasDefaultValueSql("GenGUID()") for store-generated Guid keys.
-            "GENGUID" => Guid.NewGuid(),
-            _ => throw new NotSupportedException($"Function {f.Name} is not supported."),
+            "GENGUID" => static (x, f) => Guid.NewGuid(),
+            _ => static (x, f) => throw new NotSupportedException($"Function {f.Name} is not supported."),
         };
-        if (result is null && dollar)
-            throw name is "HEX" or "OCT" or "STR" or "STRING"
-                ? new InvalidOperationException($"Invalid use of Null: {f.Name} cannot return Null.")
-                : new InvalidCastException($"Data type mismatch in criteria expression: {f.Name} cannot return Null.");
-        return result;
-    }
 
     /// <summary>Access <c>Choose(index, choice-1, choice-2, …)</c> (verified vs ACE): the choice at the index, read as
-    /// a number and truncated (1.5 and 1.9 are 1, True is -1), or Null when there is no such choice. Every choice is
-    /// evaluated, so an error in any of them is raised. A Null index is a type mismatch.</summary>
+    /// CSng reads it and truncated (1.5 and 1.9 are 1, True is -1; 1.99999999 and 0.99999999 are the whole number a
+    /// Single makes of them, where 1.99999 stays 1; past a Single's range is an overflow), or Null when there is no
+    /// such choice. Every choice is evaluated, so an error in any of them is raised. A Null index is a type mismatch.</summary>
     private object? Choose(Call f)
     {
         object? indexValue = Evaluate(f.Arguments[0]);
         if (indexValue is null)
             throw new InvalidOperationException("Data type mismatch in criteria expression: Choose() index is null.");
-        double index = Math.Truncate(Dbl(ConversionNumber(indexValue)));
+        double index = Math.Truncate(Finite(Sng(ConversionNumber(indexValue))));
         object?[] choices = f.Arguments.Skip(1).Select(Evaluate).ToArray();
         return index < 1 || index > choices.Length ? null : choices[(int)index - 1];
     }
@@ -436,6 +448,10 @@ internal abstract partial class ExpressionFunctions<TExpression>
     private static int InRange(int n, int least, int most = int.MaxValue) =>
         n >= least && n <= most ? n : throw new ArgumentException($"Invalid procedure call: {n} is out of range.");
 
+    /// <summary>The longest count Left, Right, Mid, Space and String take; Mid's start may be one more (verified vs
+    /// ACE).</summary>
+    private const int MostCharacters = 1073741823;
+
     /// <summary>A count, length or position read as CLng reads it; below <paramref name="least"/> is an invalid
     /// procedure call.</summary>
     private static int Count(object v, int least = 0) => InRange(AsLong(v), least);
@@ -495,12 +511,13 @@ internal abstract partial class ExpressionFunctions<TExpression>
     /// <summary>
     /// Access <c>String(count, character)</c>: the character repeated. A text gives its first character (an empty
     /// one is an invalid procedure call); a number is a character code in the ANSI code page, taken modulo 256 (verified
-    /// vs ACE: String(3, 321) is 'AAA', String(3, True) 'ÿÿÿ').
+    /// vs ACE: String(3, 321) is 'AAA', String(3, True) 'ÿÿÿ'). A Null character is Null whatever the count (verified).
     /// </summary>
     private string? StringOf(Call f)
     {
-        if (CountArgument(f, 0) is not { } count || Evaluate(f.Arguments[1]) is not { } charValue)
+        if (Evaluate(f.Arguments[0]) is not { } countValue || Evaluate(f.Arguments[1]) is not { } charValue)
             return null;
+        int count = InRange(AsLong(countValue), 0, MostCharacters);
         char ch = charValue is string or Guid or byte[]? FirstCharacter(charValue)[0]
             : AnsiCharacter(AsLong(charValue) & 0xFF);
         return new string(ch, count);
@@ -720,7 +737,7 @@ internal abstract partial class ExpressionFunctions<TExpression>
             1 => TextFold.Fold(ansi.GetString(ansi.GetBytes(s)), TextFold.Letters.None, out _),
             2 => TextFold.Lower(ansi.GetString(ansi.GetBytes(s))),
             3 => ProperCase(ansi.GetString(ansi.GetBytes(s))),
-            64 => ansi.GetString(Encoding.Unicode.GetBytes(s)),
+            64 => ansi.GetString(JetTypeCodec.EncodeUtf16(s)),
             _ => FromBytes(ansi.GetBytes(s)),
         };
     }
@@ -874,7 +891,7 @@ internal abstract partial class ExpressionFunctions<TExpression>
     /// <summary>The UTF-16LE **byte** representation a byte function operates on: a string's encoded bytes, or a
     /// binary value's bytes laid out as UTF-16 (<see cref="VbaText.Utf16Layout"/>).</summary>
     private static byte[] ToBytes(object v) =>
-        v is byte[] bytes ? VbaText.Utf16Layout(bytes) : Encoding.Unicode.GetBytes(ConcatText(v));
+        v is byte[] bytes ? VbaText.Utf16Layout(bytes) : JetTypeCodec.EncodeUtf16(ConcatText(v));
 
     /// <summary>
     /// SQL Server's <c>DATALENGTH</c>, a LibRed extension (Access has none): the bytes a value takes as Access stores
@@ -899,14 +916,8 @@ internal abstract partial class ExpressionFunctions<TExpression>
     };
 
     /// <summary>Successive byte pairs as UTF-16 code units (low byte first), dropping a trailing odd byte — matching
-    /// ACE (MidB(x, 1, 3) yields one character from three bytes). A lone surrogate is kept as it is.</summary>
-    private static string FromBytes(byte[] bytes)
-    {
-        var chars = new char[bytes.Length / 2];
-        for (int i = 0; i < chars.Length; i++)
-            chars[i] = (char)(bytes[2 * i] | (bytes[2 * i + 1] << 8));
-        return new string(chars);
-    }
+    /// ACE (MidB(x, 1, 3) yields one character from three bytes).</summary>
+    private static string FromBytes(byte[] bytes) => JetTypeCodec.DecodeUtf16(bytes.AsSpan(0, bytes.Length & ~1));
 
     // --- Colour functions ---
 
@@ -1257,6 +1268,23 @@ internal abstract partial class ExpressionFunctions<TExpression>
         _ => OaDate(Dbl(ConversionNumber(v))),
     };
 
+    /// <summary>A value as a DATETIME2 (verified vs ACE, as a calculated column's result): a date, or a stored field, as it
+    /// is; text as the date it reads as in the regional settings, a year under 100 being that year and the digits after a
+    /// time's point its fraction. Anything else is a type mismatch, text with a point anywhere else included, which ACE
+    /// reads in its own way (3.4.2021 as 03:04:00.2021).</summary>
+    internal static object ToExtendedDateTime(object v)
+    {
+        if (v is DateTime or byte[]) return v;
+        var culture = (CultureInfo)CultureInfo.CurrentCulture.Clone();
+        culture.Calendar.TwoDigitYearMax = 99;
+        if (v is string text && text.Split('.') is { Length: <= 2 } parts
+            && (parts.Length == 1 || parts[0].Contains(':') && parts[1].Length > 0 && parts[1].All(char.IsAsciiDigit))
+            && VbaDateText.TryParse(parts[0], culture, out DateTime date))
+            return parts.Length == 1 ? date
+                : JetTypeCodec.EncodeExtendedDateTime($"{date.ToString("s", CultureInfo.InvariantCulture)}.{parts[1]}");
+        throw new InvalidCastException($"Type mismatch: '{ConcatText(v)}' is not a date.");
+    }
+
     /// <summary>A conversion function's argument as a number: text read as one (<see cref="VbaText.TextAsNumber"/>), a date
     /// as its serial and a Boolean as -1 or 0; a GUID or binary value is a type mismatch.</summary>
     internal static object ConversionNumber(object v) => Numeric(Serial(NumericOperand(v)!));
@@ -1295,7 +1323,7 @@ internal abstract partial class ExpressionFunctions<TExpression>
         TryDateText(v, out DateTime value) ? value : throw new InvalidCastException($"Type mismatch: '{ConcatText(v)}' is not a date.");
 
     /// <summary>Left and Right: the text's first or last characters. A Null length raises "Data type mismatch" as
-    /// ACE does, and a negative one is an invalid procedure call.</summary>
+    /// ACE does, and one outside 0 to <see cref="MostCharacters"/> is an invalid procedure call.</summary>
     private string? StringInt(Call f, Func<string, int, string> op)
     {
         object? s = Evaluate(f.Arguments[0]);
@@ -1303,16 +1331,16 @@ internal abstract partial class ExpressionFunctions<TExpression>
         object? nv = Evaluate(f.Arguments[1]);
         if (nv is null)
             throw new InvalidOperationException("Data type mismatch in criteria expression: length argument is null.");
-        return op(ConcatText(s), Count(nv));
+        return op(ConcatText(s), InRange(AsLong(nv), 0, MostCharacters));
     }
 
     /// <summary>Access MID(string, start[, length]) — a 1-based substring; length omitted means to the end. A start
-    /// below 1 or a negative length is an invalid procedure call.</summary>
+    /// outside 1 to <see cref="MostCharacters"/> + 1, or a length outside 0 to it, is an invalid procedure call.</summary>
     private string? Mid(Call f)
     {
         object? sv = Evaluate(f.Arguments[0]);
-        if (sv is null || CountArgument(f, 1, least: 1) is not { } start
-            || CountArgument(f, 2, absent: int.MaxValue) is not { } length)
+        if (sv is null || Optional(f, 1, 1, v => InRange(AsLong(v), 1, MostCharacters + 1)) is not { } start
+            || Optional(f, 2, MostCharacters, v => InRange(AsLong(v), 0, MostCharacters)) is not { } length)
             return null;
         string s = ConcatText(sv);
         int from = start - 1;
@@ -1878,17 +1906,21 @@ internal abstract partial class ExpressionFunctions<TExpression>
                 ? (left, right)
                 : throw new InvalidCastException("Type mismatch: a GUID or binary value cannot be compared with a number or date.");
         if (leftText == rightText)
-            return left is DateTime ^ right is DateTime ? (Serial(left), Serial(right)) : (left, right);
+            return DatesAsSerials(left, right);
         return (leftText ? JetTypeCodec.NumberFromText(right is decimal ? JetDataType.FixedPoint : JetDataType.Double, left) : Serial(left),
             rightText ? JetTypeCodec.NumberFromText(left is decimal ? JetDataType.FixedPoint : JetDataType.Double, right) : Serial(right));
     }
+
+    /// <summary>The two sides of a comparison with a date beside anything but a date as its serial.</summary>
+    protected static (object Left, object Right) DatesAsSerials(object left, object right) =>
+        left is DateTime ^ right is DateTime ? (Serial(left), Serial(right)) : (left, right);
 
     /// <summary>The order of two values once <see cref="Comparable"/> has brought them to a common kind, text in
     /// <paramref name="text"/>'s collation.</summary>
     internal static int CompareValues(object left, object right, JetTextComparer text)
     {
         (object l, object r) = Comparable(left, right);
-        return Compare(l, r, text);
+        return Ordered(l, r, text);
     }
 
     /// <summary>The order of two sides of a comparison as ACE's expression service orders them, where a calculated
@@ -2173,8 +2205,14 @@ internal abstract partial class ExpressionFunctions<TExpression>
 
     internal static int Compare(object left, object right, JetTextComparer text)
     {
-        // Already done where Comparable came first; NullIf, Greatest and Least compare here directly.
         (left, right) = ComparedBooleans(left, right);
+        return Ordered(left, right, text);
+    }
+
+    // The order of two values with no VBA Boolean among them: Compare's, and CompareValues' once Comparable has
+    // taken the Booleans out.
+    private static int Ordered(object left, object right, JetTextComparer text)
+    {
         // Empty is "" beside text and 0 beside anything else, as VBA compares it.
         if (left is VbaEmpty) left = right is string ? "" : (short)0;
         if (right is VbaEmpty) right = left is string ? "" : (short)0;

@@ -26,7 +26,8 @@ public class BitwiseOperatorAccessTests
             int Ace(string expr)
             {
                 using var c = conn.CreateCommand();
-                c.CommandText = $"SELECT ({expr}) FROM B";
+                // Id is there because ACE 2016 can crash selecting only constants (see CollationQueryProbeTests).
+                c.CommandText = $"SELECT ({expr}), Id FROM B";
                 return Convert.ToInt32(c.ExecuteScalar());
             }
 

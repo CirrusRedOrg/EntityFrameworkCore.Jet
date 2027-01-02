@@ -101,7 +101,7 @@ public static class Corpus
         var sw = Stopwatch.StartNew();
         JetDatabase.Create(path);
 
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         var engine = new QueryEngine(db);
 
         // Tables first, indexes last — see the remarks above.

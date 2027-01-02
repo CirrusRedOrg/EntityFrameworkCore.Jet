@@ -42,11 +42,17 @@ internal readonly record struct OutputColumn(
     ColumnOrigin Origin = ColumnOrigin.Expression, bool Variant = false,
     Expression? Projected = null, bool Padded = false)
 {
-    /// <summary>The output of <paramref name="table"/>'s stored <paramref name="column"/>.</summary>
-    public static OutputColumn Of(string? qualifier, LibRed.Catalog.TableDefinition table, LibRed.Catalog.ColumnDef column)
+    /// <summary>The output of each of <paramref name="table"/>'s stored columns, in order, reached through
+    /// <paramref name="qualifier"/>.</summary>
+    public static List<OutputColumn> Of(string? qualifier, LibRed.Catalog.TableDefinition table)
     {
-        (Type clrType, bool currency, int? scale, int? precision) = LibRed.Catalog.JetClrTypeMap.ValueType(column);
-        return new(qualifier, column.Name, clrType, currency, scale, precision, Source: (table, column));
+        var columns = new List<OutputColumn>(table.Columns.Count);
+        foreach (LibRed.Catalog.ColumnDef column in table.Columns)
+        {
+            (Type clrType, bool currency, int? scale, int? precision) = LibRed.Catalog.JetClrTypeMap.ValueType(column);
+            columns.Add(new(qualifier, column.Name, clrType, currency, scale, precision, Source: (table, column)));
+        }
+        return columns;
     }
 
     /// <summary>A computed column of <paramref name="type"/>, computed by <paramref name="expression"/>.
@@ -106,9 +112,13 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
     private Dictionary<SqlStatement, PlanNode> LookupPlans => field ??= new(ReferenceEqualityComparer.Instance);
 
     // A correlated plan is executed once per outer row. Its opened sources belong to this executor just
-    // as its plan and projection schema do: reopening a source re-read its catalog row and TDEF each time.
-    // These are statement-owned table handles, never shared with another execution.
-    private Dictionary<PlanNode, LibRed.Storage.Table> SourceTables => field ??= new(ReferenceEqualityComparer.Instance);
+    // as its plan and projection schema do: reopening a source re-read its catalog row and TDEF each time, and
+    // described its columns again. These are statement-owned table handles, never shared with another execution.
+    private Dictionary<PlanNode, (LibRed.Storage.Table Table, List<OutputColumn> Columns)> SourceTables => field ??= new(ReferenceEqualityComparer.Instance);
+
+    // The scope a correlated plan's filter was first tested in, which holds where each column it names is: the columns
+    // are the same for every outer row (FilterOver).
+    private Dictionary<FilterNode, EvalScope> FilterScopes => field ??= new(ReferenceEqualityComparer.Instance);
 
     // Flattened projection schema (output columns + per-item source), keyed by the ProjectNode. Depends only on
     // the node and its input column structure — both invariant across outer rows — so, like the subquery plans,
@@ -210,10 +220,12 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
         var (columns, rows) = ExecuteOutput(plan);
         // A Byte leaves the engine as the plain byte its VbaByte holds, from any computed column that can hold one: a
         // Byte's, a VbaByte's or an untyped one. A stored column holds what storage reads.
-        int[] bytes = [.. Enumerable.Range(0, columns.Count).Where(i => columns[i].Source is null && (columns[i].ClrType is null
-            || columns[i].ClrType == typeof(byte) || columns[i].ClrType == typeof(VbaByte)))];
-        if (bytes.Length > 0)
-            rows = rows.Select(row => Array.Exists(bytes, i => i < row.Length && row[i] is VbaByte)
+        List<int>? bytes = null;
+        for (int i = 0; i < columns.Count; i++)
+            if (columns[i] is { Source: null, ClrType: var type } && (type is null || type == typeof(byte) || type == typeof(VbaByte)))
+                (bytes ??= []).Add(i);
+        if (bytes is not null)
+            rows = rows.Select(row => bytes.Exists(i => i < row.Length && row[i] is VbaByte)
                 ? Array.ConvertAll(row, v => v is VbaByte b ? b.Value : v) : row);
         columns = HandedOut(columns);
         return new ResultSet(
@@ -410,23 +422,26 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
     /// <c>EXISTS (… WHERE SI.Y = D.L AND SI.ID &gt; 0)</c> over <c>1 AS L</c> finds the True row as <c>SI.Y = 1</c>
     /// does, and so does <c>L + 0</c>; unqualified and in a HAVING alike). Every reading of the subquery — hoisted,
     /// decorrelated or row by row — starts from this.</summary>
-    private SqlStatement Merged(SqlStatement query, EvalScope outerScope)
+    private SqlStatement Merged(SqlStatement query, EvalScope outerScope) =>
+        Merges.TryGetValue(query, out SqlStatement? merged) ? merged
+        : Merges[query] = query is SelectStatement select && (select.Where is not null || select.Having is not null)
+            ? MergedInto(select, outerScope) : query;
+
+    // Merged's work, in a method of its own: Outer captures, and inside Merged the closure that holds what it captures
+    // would be made on every call, a subquery read row by row one per row.
+    private SelectStatement MergedInto(SelectStatement select, EvalScope outerScope)
     {
-        if (Merges.TryGetValue(query, out SqlStatement? merged))
-            return merged;
-        if (query is not SelectStatement select || select.Where is null && select.Having is null)
-            return Merges[query] = query;
         PlanNode? body = null;
         bool changed = false;
         Expression? where = select.Where is { } w ? Replaced(w, Outer) : null, having = select.Having is { } h ? Replaced(h, Outer) : null;
-        return Merges[query] = changed ? select with { Where = where, Having = having } : query;
+        return changed ? select with { Where = where, Having = having } : select;
 
         // An enclosing column, qualified as the enclosing query names it, and a written value where it projects one.
         Expression? Outer(ColumnReference reference)
         {
             Expression? merged = OutputColumn.Find(outerScope.AllColumns(), reference, _database.Catalog.Names) is { } column
                 // A name the subquery's own FROM has is its own column.
-                && Planning.IndexSelection.ResolveColumn(reference, body ??= QueryPlanner.PlanStatement(query, _database), _database) is null
+                && Planning.IndexSelection.ResolveColumn(reference, body ??= QueryPlanner.PlanStatement(select, _database), _database) is null
                     ? column.Projected is { } projected && Planning.IndexSelection.IsWritten(projected) ? projected
                         : reference.Table is null && column.Qualifier is { } qualifier ? reference with { Table = qualifier } : null
                     : null;
@@ -701,12 +716,11 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
     (bool Found, bool HasNull)? IScalarSubqueryRunner.ExecuteInSubquery(
         SqlStatement query, Expression value, object? evaluated, EvalScope outerScope)
     {
-        query = Merged(query, outerScope);
         // An uncorrelated IN needs nothing from here: ExecuteColumn hoists it, so the body already runs once and
         // the caller's loop walks a cached list. TryBuildForIn declines it too (there are no correlation keys).
         if (!InSemiJoins.TryGetValue(query, out ExistsSemiJoin? semi))
         {
-            InSemiJoins[query] = semi = query is SelectStatement inBody
+            InSemiJoins[query] = semi = Merged(query, outerScope) is SelectStatement inBody
                 ? ExistsSemiJoin.TryBuildForIn(
                     inBody, value, outerScope.AllColumns(),
                     outerScope.VisibleAliases().ToHashSet(_database.Catalog.Names), _database)
@@ -720,7 +734,7 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
     }
 
     (bool Found, bool HasNull)? IScalarSubqueryRunner.LookupHoistedIn(SqlStatement query, object value) =>
-        HoistedInSets.TryGetValue(Merges.GetValueOrDefault(query, query), out HoistedInSet? set) ? set?.Lookup(value) : null;
+        HoistedInSets.TryGetValue(query, out HoistedInSet? set) ? set?.Lookup(value) : null;
 
     // A SELECT of one table or derived table, DISTINCT or not, is a lookup; one with TOP or a join is not, and a grouped
     // one is for a written value only (verified vs ACE: 1 and T.V * 1 IN (SELECT DISTINCT Y …) and (SELECT Q.Y FROM
@@ -738,17 +752,18 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
         return joined ? reads.Joined : reads.Written;
     }
 
-    IEnumerable<object?> IScalarSubqueryRunner.ExecuteColumn(SqlStatement query, EvalScope outerScope)
+    List<object?> IScalarSubqueryRunner.ExecuteColumn(SqlStatement query, EvalScope outerScope)
     {
-        query = Merged(query, outerScope);
+        // What is kept per subquery is kept by the one written, so only a row that finds nothing kept merges it.
         if (HoistedColumn.TryGetValue(query, out List<object?>? hoisted))
             return hoisted;
 
-        if (TryHoist(query, outerScope, ColumnOf, out List<object?>? once))
+        SqlStatement merged = Merged(query, outerScope);
+        if (TryHoist(merged, outerScope, ColumnOf, out List<object?>? once))
         {
             // Built here rather than lazily on first probe: this is the one place that knows the body was
             // hoisted, and the set is only ever worth building for a body that runs once.
-            HoistedInSets[query] = HoistedInSet.TryBuild(once!, TextComparer, SeeksDoubleIndex(query));
+            HoistedInSets[query] = HoistedInSet.TryBuild(once!, TextComparer, SeeksDoubleIndex(merged));
             return HoistedColumn[query] = once!;
         }
 
@@ -761,7 +776,7 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
 
         List<object?> ColumnOf(EvalScope? scope)
         {
-            var (_, rows) = Execute(SubqueryPlan(query, outerScope), scope);
+            var (_, rows) = Execute(SubqueryPlan(merged, outerScope), scope);
             // Materialize: the outer scope is reused across the enclosing row loop, so don't defer.
             return rows.Select(r => r.Length > 0 ? r[0] : null).ToList();
         }
@@ -895,14 +910,119 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
         return plan;
     }
 
-    private LibRed.Storage.Table SourceTable(PlanNode source, string name, ExternalDatabase? database, EvalScope? outer)
+    private (LibRed.Storage.Table Table, List<OutputColumn> Columns) SourceTable(
+        PlanNode source, string name, string alias, ExternalDatabase? database, EvalScope? outer)
     {
         // An uncorrelated source is opened once, so it needs no table-handle dictionary. The cache serves
         // the same plan re-entered for successive outer rows (correlated subqueries and APPLY).
-        if (outer is null) return ExternalDatabases.Open(_database, database).OpenTable(name);
-        if (!SourceTables.TryGetValue(source, out LibRed.Storage.Table? table))
-            SourceTables[source] = table = ExternalDatabases.Open(_database, database).OpenTable(name);
-        return table;
+        if (outer is not null && SourceTables.TryGetValue(source, out var opened)) return opened;
+        LibRed.Storage.Table table = ExternalDatabases.Open(_database, database).OpenTable(name);
+        opened = (table, OutputColumn.Of(alias, table.Definition));
+        if (outer is not null) SourceTables[source] = opened;
+        return opened;
+    }
+
+    /// <summary>The rows <paramref name="read"/>, a scan or an index seek of <paramref name="table"/>, gives, each with its
+    /// record's id: what a read with <see cref="ScanNode.RowIds"/> carries in its rows, and what UPDATE and DELETE, which
+    /// hold the table already and need none of its columns described, take as it is.</summary>
+    internal IEnumerable<(LibRed.Storage.RowId Id, object?[] Values)> RowsWithIds(PlanNode read, LibRed.Storage.Table table, EvalScope? outer)
+    {
+        switch (read)
+        {
+            case ScanNode scan:
+                return table.Rows(ColumnPruning.Mask(table.Definition, scan.Decode)).WithIds();
+            case IndexSeekNode seek:
+                bool[]? decode = ColumnPruning.Mask(table.Definition, seek.Decode);
+                return SeekKeys(seek, table, outer, out object?[] keyValues) switch
+                {
+                    ExpressionEvaluator.SeekKey.Key => table.SeekRowsWithIds(seek.Index, keyValues, decode),
+                    ExpressionEvaluator.SeekKey.OtherKind => table.Rows(decode).WithIds(),
+                    _ => [],
+                };
+            case IndexRangeSeekNode range:
+                bool[]? rangeDecode = ColumnPruning.Mask(table.Definition, range.Decode);
+                return SeekBounds(range, table, outer, out object?[]? low, out object?[]? high)
+                    ? table.SeekRangeRowsWithIds(range.Index, low, high, rangeDecode)
+                    : table.Rows(rangeDecode).WithIds();
+            default:
+                throw new NotSupportedException($"{read.GetType().Name} reads no records.");
+        }
+    }
+
+    /// <summary>An evaluator to test <paramref name="filter"/>'s predicate with, rebound to each row of
+    /// <paramref name="columns"/> it reads.</summary>
+    internal ExpressionEvaluator FilterOver(IReadOnlyList<OutputColumn> columns, FilterNode filter, EvalScope? outer)
+    {
+        EvalScope scope;
+        if (outer is not null && FilterScopes.TryGetValue(filter, out EvalScope? first))
+        {
+            scope = first.Within(outer);
+        }
+        else
+        {
+            // A name two of the input's tables have is an error before any row is read, as ACE compiles
+            // it (verified: WHERE ID = 1 AND V = 2 over a join both of whose tables have ID errors with
+            // no row qualifying V = 2), not only once a row reaches it. The scope keeps where it found each.
+            scope = new EvalScope(columns, [], outer);
+            foreach (Expression reference in References(filter.Predicate))
+                if (reference is ColumnReference { Table: null } name)
+                    scope.Slot(name, _database.Catalog.Names);
+            if (outer is not null) FilterScopes[filter] = scope;
+        }
+        return new ExpressionEvaluator(scope, this, parameters: _parameters, session: _session);
+    }
+
+    /// <summary>The key <paramref name="seek"/> looks up, by column, evaluated in the outer scope (so an
+    /// index-nested-loop join can key off the outer row); a single-table seek's key is a constant or a parameter.</summary>
+    /// <remarks>A value of another kind is not a key this index can be searched by, so the rows are found
+    /// by scanning instead. The FilterNode this seek was planned under is kept whatever happens
+    /// (see IndexSelection), so it re-checks every row either way and the answer is the same one
+    /// the table would give with no index on it at all. A value its column cannot hold equals no row.</remarks>
+    private ExpressionEvaluator.SeekKey SeekKeys(IndexSeekNode seek, LibRed.Storage.Table table, EvalScope? outer, out object?[] keyValues)
+    {
+        var evaluator = new ExpressionEvaluator(new EvalScope([], [], outer), this, parameters: _parameters, session: _session);
+        keyValues = new object?[table.Definition.Columns.Count];
+        var found = ExpressionEvaluator.SeekKey.Key;
+        for (int i = 0; i < seek.Keys.Count && found == ExpressionEvaluator.SeekKey.Key; i++)
+        {
+            var keyColumn = seek.Index.Columns[i].Column;
+            found = ExpressionEvaluator.TryGetSeekKey(
+                keyColumn, seek.Keys[i], evaluator.Evaluate(seek.Keys[i]), bound: false,
+                out keyValues[keyColumn.Index]);
+        }
+        return found;
+    }
+
+    /// <summary>The bounds <paramref name="range"/> walks between, or false when the rows are to be scanned instead.</summary>
+    /// <remarks>Each bound is a key as an equality seek's value is (ExpressionEvaluator.TryGetSeekKey): one of
+    /// another kind has no key range, so the rows are scanned and the FilterNode above re-checks them;
+    /// one its column cannot hold is the error TryGetSeekKey raises for a bound.</remarks>
+    private bool SeekBounds(IndexRangeSeekNode range, LibRed.Storage.Table table, EvalScope? outer, out object?[]? low, out object?[]? high)
+    {
+        var evaluator = new ExpressionEvaluator(new EvalScope([], [], outer), this, parameters: _parameters, session: _session);
+        var rangeColumn = range.Index.Columns[0].Column;
+        bool seekable = true;
+        object?[]? Bound(Expression? e)
+        {
+            if (e is null || !seekable) return null;
+            var v = new object?[table.Definition.Columns.Count];
+            if (ExpressionEvaluator.TryGetSeekKey(rangeColumn, e, evaluator.Evaluate(e), bound: true,
+                    out v[rangeColumn.Index])
+                == ExpressionEvaluator.SeekKey.OtherKind)
+            {
+                seekable = false;
+                return null;
+            }
+            return v;
+        }
+        (low, high) = (Bound(range.Low), Bound(range.High));
+        // A BETWEEN's bounds come in either order: put the lower first, in the order the index walks.
+        if (range.Unordered && seekable
+            && low?[rangeColumn.Index] is { } lowValue && high?[rangeColumn.Index] is { } highValue
+            && ExpressionEvaluator.CompareForSort(
+                lowValue, highValue, LibRed.Storage.JetTextComparer.For(rangeColumn.Collation)) > 0)
+            (low, high) = (high, low);
+        return seekable;
     }
 
     private (IReadOnlyList<OutputColumn> Columns, IEnumerable<object?[]> Rows) Execute(PlanNode node, EvalScope? outer)
@@ -950,100 +1070,13 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
                 }
 
             case ScanNode scan:
-                {
-                    var table = SourceTable(scan, scan.Table, scan.Database, outer);
-                    string alias = scan.Alias ?? scan.Table;
-                    var columns = table.Definition.Columns.Select(c => OutputColumn.Of(alias, table.Definition, c)).ToList();
-                    var rows = table.Rows(ColumnPruning.Mask(table.Definition, scan.Decode));
-                    return scan.RowIds
-                        ? (WithRowIdColumn(columns, alias), _describing ? [] : WithRowIds(rows.WithIds()))
-                        : (columns, _describing ? [] : rows);
-                }
+                return Read(scan.Table, scan.Alias ?? scan.Table, scan.Database, scan.RowIds);
 
             case IndexSeekNode seek:
-                {
-                    var table = SourceTable(seek, seek.Table, seek.Database, outer);
-                    string alias = seek.Alias ?? seek.Table;
-                    var columns = table.Definition.Columns.Select(c => OutputColumn.Of(alias, table.Definition, c)).ToList();
-                    if (seek.RowIds) columns = WithRowIdColumn(columns, alias);
-                    if (_describing) return (columns, []);
-
-                    // Evaluate the key(s) in the outer scope (so an index-nested-loop join can key off the outer
-                    // row); a single-table seek's key is a constant/parameter.
-                    var evaluator = new ExpressionEvaluator(new EvalScope([], [], outer), this, parameters: _parameters, session: _session);
-                    var keyValues = new object?[table.Definition.Columns.Count];
-                    var found = ExpressionEvaluator.SeekKey.Key;
-                    for (int i = 0; i < seek.Keys.Count && found == ExpressionEvaluator.SeekKey.Key; i++)
-                    {
-                        var keyColumn = seek.Index.Columns[i].Column;
-                        found = ExpressionEvaluator.TryGetSeekKey(
-                            keyColumn, seek.Keys[i], evaluator.Evaluate(seek.Keys[i]), bound: false,
-                            out keyValues[keyColumn.Index]);
-                    }
-
-                    // A value of another kind is not a key this index can be searched by, so the rows are found
-                    // by scanning instead. The FilterNode this seek was planned under is kept whatever happens
-                    // (see IndexSelection), so it re-checks every row either way and the answer is the same one
-                    // the table would give with no index on it at all. A value its column cannot hold equals no row.
-                    bool[]? decode = ColumnPruning.Mask(table.Definition, seek.Decode);
-                    if (seek.RowIds)
-                        return (columns, WithRowIds(found switch
-                        {
-                            ExpressionEvaluator.SeekKey.Key => table.SeekRowsWithIds(seek.Index, keyValues, decode),
-                            ExpressionEvaluator.SeekKey.OtherKind => table.Rows(decode).WithIds(),
-                            _ => [],
-                        }));
-                    return (columns, found switch
-                    {
-                        ExpressionEvaluator.SeekKey.Key => table.SeekRows(seek.Index, keyValues, decode),
-                        ExpressionEvaluator.SeekKey.OtherKind => table.Rows(decode),
-                        _ => [],
-                    });
-                }
+                return Read(seek.Table, seek.Alias ?? seek.Table, seek.Database, seek.RowIds);
 
             case IndexRangeSeekNode range:
-                {
-                    var table = SourceTable(range, range.Table, range.Database, outer);
-                    string alias = range.Alias ?? range.Table;
-                    var columns = table.Definition.Columns.Select(c => OutputColumn.Of(alias, table.Definition, c)).ToList();
-                    if (range.RowIds) columns = WithRowIdColumn(columns, alias);
-                    if (_describing) return (columns, []);
-
-                    var evaluator = new ExpressionEvaluator(new EvalScope([], [], outer), this, parameters: _parameters, session: _session);
-                    var rangeColumn = range.Index.Columns[0].Column;
-                    bool seekable = true;
-                    // Each bound is a key as an equality seek's value is (ExpressionEvaluator.TryGetSeekKey): one of
-                    // another kind has no key range, so the rows are scanned and the FilterNode above re-checks them;
-                    // one its column cannot hold is the error TryGetSeekKey raises for a bound.
-                    object?[]? Bound(Expression? e)
-                    {
-                        if (e is null || !seekable) return null;
-                        var v = new object?[table.Definition.Columns.Count];
-                        if (ExpressionEvaluator.TryGetSeekKey(rangeColumn, e, evaluator.Evaluate(e), bound: true,
-                                out v[rangeColumn.Index])
-                            == ExpressionEvaluator.SeekKey.OtherKind)
-                        {
-                            seekable = false;
-                            return null;
-                        }
-                        return v;
-                    }
-                    object?[]? low = Bound(range.Low), high = Bound(range.High);
-                    // A BETWEEN's bounds come in either order: put the lower first, in the order the index walks.
-                    if (range.Unordered && seekable
-                        && low?[rangeColumn.Index] is { } lowValue && high?[rangeColumn.Index] is { } highValue
-                        && ExpressionEvaluator.CompareForSort(
-                            lowValue, highValue, LibRed.Storage.JetTextComparer.For(rangeColumn.Collation)) > 0)
-                        (low, high) = (high, low);
-                    bool[]? rangeDecode = ColumnPruning.Mask(table.Definition, range.Decode);
-                    if (range.RowIds)
-                        return (columns, WithRowIds(seekable
-                            ? table.SeekRangeRowsWithIds(range.Index, low, high, rangeDecode)
-                            : table.Rows(rangeDecode).WithIds()));
-                    return (columns, seekable
-                        ? table.SeekRangeRows(range.Index, low, high, rangeDecode)
-                        : table.Rows(rangeDecode));
-                }
+                return Read(range.Table, range.Alias ?? range.Table, range.Database, range.RowIds);
 
             case DerivedTableNode derived:
                 {
@@ -1060,13 +1093,7 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
                     // iterator so two enumerations of the result cannot move each other's row.
                     IEnumerable<object?[]> FilteredRows()
                     {
-                        // A name two of the input's tables have is an error before any row is read, as ACE compiles
-                        // it (verified: WHERE ID = 1 AND V = 2 over a join both of whose tables have ID errors with
-                        // no row qualifying V = 2), not only once a row reaches it.
-                        foreach (Expression reference in References(filter.Predicate))
-                            if (reference is ColumnReference { Table: null } name)
-                                EvalScope.Locate(columns, name, _database.Catalog.Names);
-                        ExpressionEvaluator eval = Eval(columns, [], outer);
+                        ExpressionEvaluator eval = FilterOver(columns, filter, outer);
                         foreach (object?[] row in rows)
                         {
                             if (eval.Rebind(row).IsTrue(filter.Predicate))
@@ -1241,6 +1268,16 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
 
             default:
                 throw new NotSupportedException($"Plan node {node.GetType().Name} is not supported yet.");
+        }
+
+        // node, a scan or a seek of a table, with the records' ids in a column of their own where it asks for them.
+        (IReadOnlyList<OutputColumn>, IEnumerable<object?[]>) Read(string name, string alias, ExternalDatabase? database, bool rowIds)
+        {
+            var (table, columns) = SourceTable(node, name, alias, database, outer);
+            if (rowIds) columns = WithRowIdColumn(columns, alias);
+            if (_describing) return (columns, []);
+            var rows = RowsWithIds(node, table, outer);
+            return (columns, rowIds ? WithRowIds(rows) : rows.Select(row => row.Values));
         }
     }
 
@@ -1438,7 +1475,6 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
             }
             else
             {
-                NumberType type = ExpressionEvaluator.NumberTypeOf(item.Value, columns, _database.Catalog.Names, e => DeclaredType(e, columns));
                 // A projection item that is just a column keeps what that column was: the stored column behind
                 // it, and where none stands behind it, what computed it — so a renamed union column still
                 // describes itself as one.
@@ -1447,8 +1483,11 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
                 int slot = item.Value is ColumnReference own ? EvalScope.Locate(columns, own, _database.Catalog.Names, throwIfAmbiguous: false) : -1;
                 OutputColumn? referenced = slot >= 0 ? columns[slot] : null;
                 outputs.Add(OutputNames.For(item, index, referenced?.Qualifier));
-                // A resolved column already carries its type/variance. Reading those fields avoids
-                // resolving the same reference again inside each expression-metadata walk.
+                // A resolved column already carries its type/variance, and what computed it. Reading those fields
+                // avoids resolving the same reference again inside each expression-metadata walk.
+                NumberType type = referenced is { } numbered
+                    ? ExpressionEvaluator.ColumnNumberType(numbered.Currency, numbered.Scale, numbered.Precision, numbered.ClrType)
+                    : ExpressionEvaluator.NumberTypeOf(item.Value, columns, _database.Catalog.Names, e => DeclaredType(e, columns));
                 (Type? convertTo, bool variant) = referenced is { } boundColumn
                     ? (null, boundColumn.Variant) : ItemConversion(item.Value, columns);
                 Type? declared = referenced is { ClrType: not null, Variant: false } typedColumn
@@ -1458,8 +1497,8 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
                         with
                     {
                         Origin = referenced?.Origin ?? ColumnOrigin.Expression, Variant = variant,
-                        Projected = Composed(item.Value, columns),
-                        Padded = ReadsPadded(item.Value, columns),
+                        Projected = referenced is { } composed ? composed.Projected ?? item.Value : Composed(item.Value, columns),
+                        Padded = referenced?.Padded ?? ReadsPadded(item.Value, columns),
                     });
                 // The existing pass-through instruction also covers a resolved column whose two
                 // conversions are identities. Numeric result classes keep their precision/coercion path.
@@ -1518,6 +1557,8 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
                 return typeof(bool);
             case ScalarSubquery subquery:
                 return ScalarSubqueryColumn(subquery.Query)?.ClrType;
+            case UnaryExpression { Operator: UnaryOperator.Plus } plus:
+                return DeclaredType(plus.Operand, columns);
             case UnaryExpression unary:
                 return unary.Operator is UnaryOperator.Not or UnaryOperator.IsNull or UnaryOperator.IsNotNull
                     or UnaryOperator.IsTrue or UnaryOperator.IsNotTrue or UnaryOperator.IsFalse or UnaryOperator.IsNotFalse
@@ -1595,8 +1636,8 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
                 return OutputColumn.Find(columns, reference, _database.Catalog.Names) is { Variant: true } ? Variance.Variant : Variance.None;
             case ScalarSubquery subquery:
                 return ScalarSubqueryColumn(subquery.Query) is { Variant: true } ? Variance.Variant : Variance.None;
-            case UnaryExpression { Operator: UnaryOperator.Negate } negation:
-                return VarianceOf(negation.Operand, columns);
+            case UnaryExpression { Operator: UnaryOperator.Negate or UnaryOperator.Plus } signed:
+                return VarianceOf(signed.Operand, columns);
             // Only + keeps a Variant, and only beside something that may concatenate; the other operators, and +
             // beside a number, make a number.
             case BinaryExpression { Operator: BinaryOperator.Add } add:
@@ -2072,10 +2113,8 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
             // Open the inner table, resolve its columns, and precompute the seek key-column positions ONCE —
             // not per left row. Per left row we only rebuild the tiny key-value array and seek; this is the
             // hot path of the join, so everything hoistable stays out of the loop.
-            var innerTable = SourceTable(seek, seek.Table, seek.Database, outer);
-            string innerAlias = seek.Alias ?? seek.Table;
+            var (innerTable, seekColumns) = SourceTable(seek, seek.Table, seek.Alias ?? seek.Table, seek.Database, outer);
             int innerWidth = innerTable.Definition.Columns.Count;
-            var seekColumns = innerTable.Definition.Columns.Select(c => OutputColumn.Of(innerAlias, innerTable.Definition, c)).ToList();
             var seekShape = new JoinShape(leftColumns.Concat(seekColumns).ToList(), leftColumns.Count, join.Keep);
             IReadOnlyList<OutputColumn> joinColumns = seekShape.Columns;
             int[] keyCols = seek.Index.Columns.Select(c => c.Column.Index).ToArray();

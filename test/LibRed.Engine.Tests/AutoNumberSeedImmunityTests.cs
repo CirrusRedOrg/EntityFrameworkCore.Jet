@@ -16,7 +16,7 @@ public class AutoNumberSeedImmunityTests
         string path = TemporaryDatabase.CopyPath(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "anl-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE Table1 (Field1 COUNTER CONSTRAINT PK_T1 PRIMARY KEY, Field2 TEXT(10))");
             for (char ch = 'A'; ch <= 'F'; ch++) e.ExecuteNonQuery($"INSERT INTO Table1 (Field2) VALUES ('{ch}')");   // 1..6

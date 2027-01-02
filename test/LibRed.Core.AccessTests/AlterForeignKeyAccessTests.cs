@@ -31,7 +31,7 @@ public class AlterForeignKeyAccessTests
                 c2.ExecuteNonQuery();
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.AddForeignKey("CustCustDemo", new RelationshipSpec(
                     "FK_CustCustDemo", "CustDemo",
                     [("CustomerTypeID", "CustomerTypeID")],

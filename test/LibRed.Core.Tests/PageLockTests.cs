@@ -27,7 +27,7 @@ public class PageLockTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-pagelock-");
 
-        using var channel = PageChannel.Open(copy.Path, readOnly: false);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.Default);
         using JetLockFile other = OtherUserOf(copy.Path);
         Assert.Equal(1, channel.UserNumber);
 
@@ -61,7 +61,7 @@ public class PageLockTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-pagelock-");
 
-        using var channel = PageChannel.Open(copy.Path, readOnly: false);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.Default);
         using JetLockFile other = OtherUserOf(copy.Path);
 
         channel.BeginTransaction();
@@ -79,7 +79,7 @@ public class PageLockTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-pagelock-");
 
-        using var channel = PageChannel.Open(copy.Path, readOnly: false);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.Default);
         using JetLockFile other = OtherUserOf(copy.Path);
 
         channel.BeginTransaction();
@@ -104,7 +104,7 @@ public class PageLockTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-pagelock-");
 
-        using var channel = PageChannel.Open(copy.Path, readOnly: false);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.Default);
         using JetLockFile other = OtherUserOf(copy.Path);
 
         channel.BeginTransaction();
@@ -128,7 +128,7 @@ public class PageLockTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-pagelock-");
 
-        using var channel = PageChannel.Open(copy.Path, readOnly: false);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.Default);
         using JetLockFile other = OtherUserOf(copy.Path);
 
         channel.BeginTransaction();
@@ -152,7 +152,7 @@ public class PageLockTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-pagelock-");
 
-        using var channel = PageChannel.Open(copy.Path, readOnly: false);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.Default);
         using JetLockFile other = OtherUserOf(copy.Path);
 
         WriteMarker(channel, 5, 0x51);
@@ -168,7 +168,7 @@ public class PageLockTests
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-pagelock-");
-        using JetDatabase database = JetDatabase.Open(copy.Path, readOnly: false);
+        using JetDatabase database = JetDatabase.Open(copy.Path, JetOpenMode.Default);
         CreateCountedTables(database);
         Table y = database.OpenTable("Y");
         (RowId id, object?[] values) = y.Rows().WithIds().Single();
@@ -205,7 +205,7 @@ public class PageLockTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-pagelock-");
 
-        using var channel = PageChannel.Open(copy.Path, readOnly: false);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.Default);
         using JetLockFile other = OtherUserOf(copy.Path);
 
         channel.BeginTransaction();
@@ -224,8 +224,8 @@ public class PageLockTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-pagelock-");
 
-        using var first = PageChannel.Open(copy.Path, readOnly: false);
-        using var second = PageChannel.Open(copy.Path, readOnly: false);
+        using var first = PageChannel.Open(copy.Path, JetOpenMode.Default);
+        using var second = PageChannel.Open(copy.Path, JetOpenMode.Default);
         Assert.Equal(1, first.UserNumber);
         Assert.Equal(2, second.UserNumber);
 
@@ -256,7 +256,7 @@ public class PageLockTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-pagelock-");
 
-        using var channel = PageChannel.Open(copy.Path, readOnly: false);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.Default);
         using JetLockFile other = OtherUserOf(copy.Path);
         HoldExclusive(other, 5);
 
@@ -281,7 +281,7 @@ public class PageLockTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-pagelock-");
 
-        using var channel = PageChannel.Open(copy.Path, readOnly: false);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.Default);
         using JetLockFile other = OtherUserOf(copy.Path);
         long shared = JetLockLayout.SharedByte(JetLockRegion.WriteRead, 5, OtherUser);
         Assert.True(other.TryLock(shared, 1));
@@ -297,7 +297,7 @@ public class PageLockTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-pagelock-");
 
-        using var channel = PageChannel.Open(copy.Path, readOnly: false);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.Default);
         using JetLockFile other = OtherUserOf(copy.Path);
         HoldExclusive(other, 5);
 
@@ -334,7 +334,7 @@ public class PageLockTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-pagelock-");
 
-        using var channel = PageChannel.Open(copy.Path, readOnly: false);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.Default);
         channel.BeginTransaction();
         int filler = channel.Allocator.Append();   // zeros, to keep the file contiguous below the page this user takes
         int mine = channel.Allocator.Append();
@@ -357,7 +357,7 @@ public class PageLockTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-pagelock-");
 
-        using var channel = PageChannel.Open(copy.Path, readOnly: false);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.Default);
         int end = channel.PageCount;
         channel.BeginTransaction();
         byte[] mine = new byte[Format.PageSize];
@@ -378,7 +378,7 @@ public class PageLockTests
     {
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-pagelock-");
 
-        using var channel = PageChannel.Open(copy.Path, readOnly: false, exclusive: true);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.ShareExclusive);
         Assert.Null(channel.UserNumber);
         channel.BeginTransaction();
         WriteMarker(channel, 5, 0x51);
@@ -394,7 +394,7 @@ public class PageLockTests
         // and opens the database read-only — and a file of any other extension, which ACE locks like any database.
         Assert.SkipWhen(OperatingSystem.IsWindows(), "On Windows a shared writable open always registers as a Jet user.");
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-pagelock-");
-        using var channel = PageChannel.Open(copy.Path, readOnly: false);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.Default);
         Assert.Null(channel.UserNumber);
         var wait = Stopwatch.StartNew();
         channel.BeginTransaction();
@@ -412,7 +412,7 @@ public class PageLockTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-pagelock-");
 
-        using var channel = PageChannel.Open(copy.Path, readOnly: false);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.Default);
         using JetLockFile other = OtherUserOf(copy.Path);
         var store = new LongValueStore(channel);
         (byte[] descriptor, IReadOnlyList<int> pages) = WriteLongValue(channel, store, Payload(10_000));
@@ -443,7 +443,7 @@ public class PageLockTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-pagelock-");
 
-        using var channel = PageChannel.Open(copy.Path, readOnly: true);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.Read);
         using JetLockFile other = OtherUserOf(copy.Path);
         (byte[] descriptor, IReadOnlyList<int> pages) = WriteLongValueAsOtherChannel(copy.Path, Payload(10_000));
         var store = new LongValueStore(channel);
@@ -472,7 +472,7 @@ public class PageLockTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-pagelock-");
 
-        using var channel = PageChannel.Open(copy.Path, readOnly: false);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.Default);
         using JetLockFile other = OtherUserOf(copy.Path);
         var store = new LongValueStore(channel);
         (byte[] descriptor, IReadOnlyList<int> pages) = WriteLongValue(channel, store, Payload(1_000));
@@ -499,7 +499,7 @@ public class PageLockTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), WindowsOnly);
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-pagelock-");
 
-        using var channel = PageChannel.Open(copy.Path, readOnly: false);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.Default);
         using JetLockFile other = OtherUserOf(copy.Path);
         var store = new LongValueStore(channel);
         byte[] payload = Payload(10_000);
@@ -531,7 +531,7 @@ public class PageLockTests
     {
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-pagelock-");
 
-        using var channel = PageChannel.Open(copy.Path, readOnly: false, exclusive: true);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.ShareExclusive);
         var store = new LongValueStore(channel);
         (byte[] descriptor, _) = WriteLongValue(channel, store, Payload(10_000));
         channel.ReadConsistent(() =>
@@ -554,7 +554,7 @@ public class PageLockTests
     // The same, written by a channel of its own — as another user's, before LibRed's read-only channel reads it.
     private static (byte[] Descriptor, IReadOnlyList<int> Pages) WriteLongValueAsOtherChannel(string path, byte[] payload)
     {
-        using var writer = PageChannel.Open(path, readOnly: false);
+        using var writer = PageChannel.Open(path, JetOpenMode.Default);
         return WriteLongValue(writer, new LongValueStore(writer), payload);
     }
 

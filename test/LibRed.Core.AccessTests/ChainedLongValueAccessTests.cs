@@ -29,7 +29,7 @@ public class ChainedLongValueAccessTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "chained-lval-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Big",
                     [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
@@ -67,7 +67,7 @@ public class ChainedLongValueAccessTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "chain-stamp-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Big",
                     [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
@@ -112,7 +112,7 @@ public class ChainedLongValueAccessTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "chain-stale-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Big",
                     [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
@@ -122,7 +122,7 @@ public class ChainedLongValueAccessTests
             }
 
             int firstChainPage;
-            using (var channel = LibRed.IO.PageChannel.Open(path, readOnly: false))
+            using (var channel = LibRed.IO.PageChannel.Open(path, JetOpenMode.Default))
             {
                 TableDefinition definition = new JetCatalog(channel).FindTable("Big")!;
                 int columnId = definition.Columns.First(c => c.Name == "M").ColumnId;

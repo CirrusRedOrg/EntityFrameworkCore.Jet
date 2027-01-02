@@ -19,12 +19,12 @@ public static class BenchmarkDatabase
 
     /// <summary>Opens <paramref name="path"/> in <paramref name="mode"/>.</summary>
     public static JetDatabase Open(string path, bool readOnly, OpenMode mode) =>
-        JetDatabase.Open(path, readOnly, exclusive: mode == OpenMode.Exclusive);
+        JetDatabase.Open(path, readOnly ? ((mode == OpenMode.Exclusive) ? JetOpenMode.ShareDenyWrite : JetOpenMode.Read) : ((mode == OpenMode.Exclusive) ? JetOpenMode.ShareExclusive : JetOpenMode.Default));
 
     /// <summary>Opens the Northwind sample read-only.</summary>
     public static JetDatabase OpenNorthwind() =>
         File.Exists(NorthwindPath)
-            ? JetDatabase.Open(NorthwindPath, readOnly: true)
+            ? JetDatabase.Open(NorthwindPath, JetOpenMode.Read)
             : throw new FileNotFoundException(
                 $"Northwind.accdb was not copied to the output directory ({NorthwindPath}). Rebuild the project.",
                 NorthwindPath);

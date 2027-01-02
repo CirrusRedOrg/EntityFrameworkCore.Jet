@@ -18,7 +18,7 @@ public class AceAlterColumnTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "alc-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("T",
                     [new ColumnSpec("K", JetDataType.Int32, 4, IsFixedLength: true),
@@ -47,7 +47,7 @@ public class AceAlterColumnTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "acd-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("T",
                     [new ColumnSpec("K", JetDataType.Int32, 4, IsFixedLength: true),
@@ -70,7 +70,7 @@ public class AceAlterColumnTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "add-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("T",
                     [new ColumnSpec("K", JetDataType.Int32, 4, IsFixedLength: true),
@@ -101,7 +101,7 @@ public class AceAlterColumnTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "gg-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("G",
                     [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
@@ -134,7 +134,7 @@ public class AceAlterColumnTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "areq-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("T",
                     [new ColumnSpec("K", JetDataType.Int32, 4, IsFixedLength: true),
@@ -152,7 +152,7 @@ public class AceAlterColumnTests
             }
 
             // LibRed clears it again, to Required 0 as DAO's Field.Required = False does; ACE then accepts an omitted V.
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.SetColumnRequired("T", "V", false);
             using (var conn = OpenOleDb(path))
             {
@@ -180,7 +180,7 @@ public class AceAlterColumnTests
             }
 
             // LibRed rewrites the PARENT's non-relationship column (drops+recreates P, re-adds the child's FK).
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.AlterColumn("P", "PData", new ColumnSpec("PData", JetDataType.Double, 8, IsFixedLength: true));
 
             using (var conn = OpenOleDb(path))
@@ -214,15 +214,15 @@ public class AceAlterColumnTests
             }
 
             byte[] before;
-            using (var db = JetDatabase.Open(path, readOnly: true))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Read))
                 before = (byte[])db.Catalog.FindTable("T")!.FindColumn("C")!.RawDescriptor!.Clone();
 
             // Retype A: LONG -> SINGLE (both 4-byte fixed → no row-layout shift, so C is wholly untouched).
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.AlterColumn("T", "A", new ColumnSpec("A", JetDataType.Single, 4, IsFixedLength: true));
 
             byte[] after;
-            using (var db = JetDatabase.Open(path, readOnly: true))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Read))
                 after = db.Catalog.FindTable("T")!.FindColumn("C")!.RawDescriptor!;
 
             Assert.Equal(before, after);   // C's descriptor bytes preserved verbatim
@@ -252,7 +252,7 @@ public class AceAlterColumnTests
             }
 
             // LibRed rewrites N: LONG -> DOUBLE (full column rewrite, converting values).
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.AlterColumn("T", "N", new ColumnSpec("N", JetDataType.Double, 8, IsFixedLength: true));
 
             // ACE reads the converted data and treats N as a real Double (a fractional insert round-trips).

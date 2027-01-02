@@ -31,7 +31,7 @@ public class IndexSplitTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 new QueryEngine(db).ExecuteNonQuery("CREATE TABLE `Big` (`Id` INTEGER PRIMARY KEY, `T` VARCHAR(20))");
                 var t = db.OpenTable("Big");
@@ -43,7 +43,7 @@ public class IndexSplitTests
                 var pk = db.OpenTable("Big").Definition.Indexes.Single(x => x.IsPrimaryKey);
 
                 // The root grew into a node — the tree is genuinely multi-level, not a single fat leaf.
-                using var ch = PageChannel.Open(path, readOnly: true);
+                using var ch = PageChannel.Open(path, JetOpenMode.Read);
                 Assert.Equal(PageType.IntermediateIndexPage, PageHeader.ReadType(ch.ReadPage(pk.RootPage).Span));
 
                 var cursor = new IndexCursor(ch, pk.RootPage);

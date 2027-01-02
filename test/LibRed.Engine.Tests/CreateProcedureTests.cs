@@ -20,7 +20,7 @@ public class CreateProcedureTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             new QueryEngine(db).ExecuteNonQuery(
                 "CREATE PROCEDURE `Orders in range` " +
                 "`Beginning Date` DateTime, `Ending Date` DateTime AS " +
@@ -38,7 +38,7 @@ public class CreateProcedureTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery(
                     "CREATE PROCEDURE `Orders in range` " +
                     "`Beginning Date` DateTime, `Ending Date` DateTime AS " +
@@ -90,7 +90,7 @@ public class CreateProcedureTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery(
                     "CREATE PROCEDURE `Priciest Ten` AS " +
                     "SELECT TOP 10 Products.ProductName, Products.UnitPrice " +
@@ -116,7 +116,7 @@ public class CreateProcedureTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery(
                     "CREATE PROCEDURE `Emp Sales Test` " +
                     "(@Beginning_Date DateTime, @Ending_Date DateTime) AS " +
@@ -156,7 +156,7 @@ public class CreateProcedureTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             new QueryEngine(db).ExecuteNonQuery(sql); // no throw
         }
         finally { TemporaryDatabase.Delete(path); }
@@ -170,7 +170,7 @@ public class CreateProcedureTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery("CREATE PROCEDURE MakeZ AS CREATE TABLE ZZLib (Id LONG, Nm TEXT(50))");
@@ -179,7 +179,7 @@ public class CreateProcedureTests
                     "INSERT INTO Shippers (CompanyName, Phone) VALUES ('LibRed Co', '555-0100')");
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: false)) // fresh open: read from the file
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default)) // fresh open: read from the file
             {
                 var e = new QueryEngine(db);
 
@@ -207,7 +207,7 @@ public class CreateProcedureTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
             engine.ExecuteNonQuery("CREATE PROCEDURE `AddNoCols` AS INSERT INTO Shippers VALUES ('ZZ Co')");
             Assert.Equal("INSERT INTO [Shippers] VALUES ('ZZ Co')", db.Catalog.FindQuery("AddNoCols")!.Sql);
@@ -250,10 +250,10 @@ public class CreateProcedureTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery($"CREATE PROCEDURE [P] AS {body}");
 
-            using (var db = JetDatabase.Open(path, readOnly: false)) // fresh open: read from the file
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default)) // fresh open: read from the file
             {
                 Assert.Equal(expected, db.Catalog.FindQuery("P")!.Sql);
                 Assert.Equal(affected, new QueryEngine(db).ExecuteNonQuery("EXECUTE [P]"));
@@ -268,12 +268,12 @@ public class CreateProcedureTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery(
                     "CREATE PROCEDURE [ByCountry] (pCity Text(50), pCountry Text(20)) AS " +
                     "UPDATE Customers SET City = pCity WHERE Country = pCountry");
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(db);
                 // Read back with the PARAMETERS clause that makes the body's references parameters, declared
@@ -300,7 +300,7 @@ public class CreateProcedureTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             Assert.Throws<SchemaObjectExistsException>(() =>
                 new QueryEngine(db).ExecuteNonQuery("CREATE PROCEDURE `Customers` AS SELECT `CustomerID` FROM `Customers`"));
         }

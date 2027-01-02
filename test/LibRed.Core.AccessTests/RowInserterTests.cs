@@ -42,7 +42,7 @@ public class RowInserterTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var table = db.OpenTable("Shippers");
                 table.Insert(BuildValues(table.Definition, new Dictionary<string, object?>
@@ -68,7 +68,7 @@ public class RowInserterTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var table = db.OpenTable("Shippers");
                 // Insert 5 (appends), then 4 (must slot between 3 and 5).
@@ -103,7 +103,7 @@ public class RowInserterTests
         try
         {
             // Our insert.
-            using (var db = JetDatabase.Open(ours, readOnly: false))
+            using (var db = JetDatabase.Open(ours, JetOpenMode.Default))
             {
                 var table = db.OpenTable("Shippers");
                 table.Insert(BuildValues(table.Definition, new Dictionary<string, object?>

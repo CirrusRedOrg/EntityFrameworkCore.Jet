@@ -38,7 +38,7 @@ public class AceDecimalDeclarationProbeTest(ITestOutputHelper output)
                 create.ExecuteNonQuery();
             }
 
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             TableDefinition table = db.Catalog.Tables.Single(t => t.Name == "DecDecl");
             foreach ((string column, string declared) in cases)
             {
@@ -82,7 +82,7 @@ public class AceDecimalDeclarationProbeTest(ITestOutputHelper output)
                 }
             }
 
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             ColumnDef def = db.Catalog.Tables.Single(t => t.Name == "DecRange").Columns.Single(c => c.Name == "V");
             output.WriteLine(
                 $"{declared,-15} -> ACE ACCEPTS, stamps precision {def.Precision}, scale {def.Scale}");
@@ -135,7 +135,7 @@ public class AceDecimalDeclarationProbeTest(ITestOutputHelper output)
         try
         {
             JetDatabase.Create(path);
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             db.CreateTable("D",
             [
                 new ColumnSpec("V", JetDataType.FixedPoint, 17, IsFixedLength: true, Precision: 28, Scale: 28),

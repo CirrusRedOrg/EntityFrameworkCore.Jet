@@ -29,7 +29,7 @@ public class AceDefaultExpressionLimitsTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "agg-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateTable("T",
                     [new ColumnSpec("K", JetDataType.Int32, 4, IsFixedLength: true),
                      new ColumnSpec("V", JetDataType.Int32, 4, IsFixedLength: true)],

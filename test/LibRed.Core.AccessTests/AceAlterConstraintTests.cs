@@ -19,7 +19,7 @@ public class AceAlterConstraintTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "chk-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("tblInvoices",
                     [new ColumnSpec("ID", JetDataType.Int32, 4, IsFixedLength: true),
@@ -43,7 +43,7 @@ public class AceAlterConstraintTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "dchk-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("tblInvoices",
                     [new ColumnSpec("ID", JetDataType.Int32, 4, IsFixedLength: true),
@@ -72,7 +72,7 @@ public class AceAlterConstraintTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "uq-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("tblCustomers",
                     [new ColumnSpec("CustomerID", JetDataType.Int32, 4, IsFixedLength: true),

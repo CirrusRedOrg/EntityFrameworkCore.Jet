@@ -1,6 +1,7 @@
 namespace LibRed.Catalog;
 
-/// <summary>A column to create: its name, type, and (for fixed/text) byte length.</summary>
+/// <summary>A column to create: its name, type, and (for fixed/text) byte length. An omitted scale
+/// selects seven places for Date/Time Extended and zero for other types.</summary>
 // AutoNumber (COUNTER) seed and increment — the first generated id is Seed, then +Increment each row.
 // Default 1/1 (a plain COUNTER). Stored in the TDEF header: last-value 0x14 = Seed-Increment, 0x18 = Increment.
 // An explicit column id, else the column's position is used. Access's own catalog tables declare their
@@ -26,7 +27,7 @@ public sealed record ColumnSpec(
     bool IsFixedLength,
     bool IsAutoNumber = false,
     byte Precision = 0,
-    byte Scale = 0,
+    byte? Scale = null,
     bool IsNullable = true,
     int Seed = 1,
     int Increment = 1,
@@ -45,10 +46,13 @@ public sealed record ColumnSpec(
     /// build one.</summary>
     // `Backtick` quoting is SQL's, not the expression service's, and ACE cannot read it — normalise
     // here so every route in (SQL, or a direct caller) stores something ACE can evaluate.
+    // A DATETIME2 one has no fractional precision and no LANGID, where an ordinary one has both (verified vs ACE).
     public static ColumnSpec Calculated(string name, JetDataType resultType, string expression) =>
         new(name, PromotedType(resultType), CalculatedLength(resultType), IsFixedLength: false,
+            Scale: resultType == JetDataType.DateTimeExtended ? (byte)0 : null,
             CalculatedExpression: Storage.Calculated.CalculatedExpression.NormaliseIdentifierQuoting(expression),
-            CalculatedResultType: resultType);
+            CalculatedResultType: resultType)
+        { Collation = resultType == JetDataType.DateTimeExtended ? default(Collation) : null };
 
     /// <summary>An attachment column.</summary>
     public static ColumnSpec Attachment(string name) => Complex(name, JetCatalog.AttachmentTemplate);
@@ -94,13 +98,13 @@ public sealed record ColumnSpec(
 
     /// <summary>ACE's constant declared length for a calculated column, measured across every type DAO will
     /// create: <b>0</b> for a Memo result, whose value lives on long-value pages; <b>509</b> for Text
-    /// whatever size was asked for; <b>510</b> for Binary; and <b>39</b> for everything else, GUID included.
+    /// whatever size was asked for, and DATETIME2; <b>510</b> for Binary; and <b>39</b> for everything else, GUID included.
     /// None is a payload ceiling — the requested size is discarded and ACE does not truncate — and nothing
     /// moves them: not the requested size, not the length of the expression.</summary>
     internal static int CalculatedLength(JetDataType resultType) => resultType switch
     {
         JetDataType.Memo => 0,
-        JetDataType.Text => 509,
+        JetDataType.Text or JetDataType.DateTimeExtended => 509,
         JetDataType.Binary => 510,
         _ => 39,
     };

@@ -164,7 +164,8 @@ normally, but a compact drops the column, every column after it and every row of
 > an `UPDATE` stores the value in (§6): an `INSERT` stores seven whatever it holds, an `UPDATE` truncates to
 > this. **Access's table designer writes 7; ACE's SQL DDL writes 0**, and DAO's `CreateField` writes `00 00` at
 > `0x0B`/`0x0C` (verified, each read off the file it made; ACE's `UPDATE` then honoured 0, 3 and 7 poked into a
-> DDL-made column). LibRed writes Access's 7 on every column it creates and keeps the byte it reads.
+> DDL-made column). LibRed defaults this byte to Access's 7 and preserves an explicitly supplied scale,
+> including zero. An assigned `UPDATE` stores at this precision for every value from 0 through 7.
 >
 > `0x0B` verified across collating orders on DDL-made columns, with a `TEXT` column in the same table for
 > comparison:
@@ -290,7 +291,7 @@ as 20 bytes of raw UTF-16LE.
 >
 > **The declared length at `0x17` is a constant per result-type family, not a payload size.** Across
 > every type DAO will create: `0` for a Memo result, `509` for Text at *any* requested size (10, 60 and 255
-> all give 509), `510` for Binary, and `39` for everything else including GUID — which, like Memo and Binary,
+> all give 509) and for `DATETIME2`, `510` for Binary, and `39` for everything else including GUID — which, like Memo and Binary,
 > takes descriptor type `0x0A` Text, so only the length tells the three apart. Nothing moves these: not the
 > size requested, not the length of the expression. The requested size is discarded — a `Text(5)` calculated
 > column stores a much longer result — but a Text result is cut to the 243 characters 509 bytes hold as UTF-16
@@ -514,10 +515,17 @@ its old record, as an UPDATE writes one (page-01 §5):
   that is longer, holding the **old record's bytes position for position** — past its own fixed region too, so
   a row predating a fixed ADD COLUMN gets its old variable data or null bitmap in the slots it never had. It
   grows even when the target becomes variable, to the old live end. Past the end of a short old record the
-  bytes are what the re-lay left there: ACE builds every row, in table order, in one buffer it never clears —
+  bytes are what the re-lay left there: ACE builds every row in one buffer it never clears —
   the old record copied in, the new one written over it — so a byte holds the last record that reached it, not
-  necessarily the one just before, and zero until one has (verified). The target is then written into its new slot; a NULL target writes nothing, so
-  its slot keeps the old bytes, and the dead old-target slot keeps its stale bytes.
+  necessarily the one just before, and zero until one has (verified). The rows are built **in the order of the
+  index ACE scans the table by**, and in table order when it scans none: the table's **unique** index if it has
+  one, else the one with the most distinct keys (its unique entry count), else — on a tie — the one named last,
+  never an IGNORE NULL index (it holds no row whose key is Null), and whether or not the index holds the retyped
+  column (verified: an index on another column orders the rows; a table with several indexes scans by one of them).
+  So a NULL target, which writes nothing, has zeros in its new slot when the scan visits it before any
+  value — the Null keys of an ascending index come first, those of a descending one last — and otherwise the
+  bytes of the row visited before it. The target is written into its new slot; its dead old slot keeps its
+  stale bytes.
 - **Variable chunks** — the old row's, verbatim, in their slots (a dead old-target chunk, or a dropped column's,
   included), padded with empty chunks to the `0x2B` count; a variable target goes at variable-index = the old var
   count. The old row's trailer is located by page-01 §5's rule, which can read a real trailer as fixed data

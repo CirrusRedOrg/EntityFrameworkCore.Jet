@@ -33,7 +33,7 @@ public class HavingViewAccessTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "having-view-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateView("BigSubtotals", new ViewSpec(
                     Distinct: false,
                     Columns:
@@ -71,7 +71,7 @@ public class HavingViewAccessTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "having-key-view-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateView("OneSubtotal", new ViewSpec(
                     Distinct: false,
                     Columns:

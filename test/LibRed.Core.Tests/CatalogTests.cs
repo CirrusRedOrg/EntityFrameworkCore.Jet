@@ -86,7 +86,7 @@ public class CatalogTests
         try
         {
             int page;
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Wide",
                     [.. Enumerable.Range(0, 6).Select(i => new Catalog.ColumnSpec($"c{i}", Catalog.JetDataType.Int32, 4, IsFixedLength: true))]);
@@ -101,7 +101,7 @@ public class CatalogTests
             file[page * pageSize + at + 4] = (byte)'3';
             File.WriteAllBytes(path, file);
 
-            using var damaged = JetDatabase.Open(path, readOnly: false);
+            using var damaged = JetDatabase.Open(path, JetOpenMode.Default);
             Assert.Equal(["c0", "c1", "c2", "c3", "c3", "c5"], damaged.Catalog.FindTable("Wide")!.Columns.Select(c => c.Name));
             damaged.CreateIndex("Wide", "I0", [("c0", false)]);
             Assert.Equal(0, damaged.Catalog.FindTable("Wide")!.FindIndex("I0")!.Columns.Single().Column.ColumnId);

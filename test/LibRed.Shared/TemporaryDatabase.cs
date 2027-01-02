@@ -85,7 +85,7 @@ public sealed class TemporaryDatabase : IDisposable
     /// the length of the run rather than forever.</summary>
     public static JetDatabase OpenTracked(string path, bool readOnly = false, string? password = null)
     {
-        JetDatabase database = JetDatabase.Open(path, readOnly, password);
+        JetDatabase database = JetDatabase.Open(path, readOnly ? JetOpenMode.Read : JetOpenMode.Default, password);
         Track(path);
         // Per-test bucket AND the process-wide bag, exactly as Track does for paths: the bucket closes the
         // handle when the test ends, the bag is the backstop for a class that has not opted into
@@ -138,7 +138,7 @@ public sealed class TemporaryDatabase : IDisposable
     public JetDatabase Open(bool readOnly = false, string? password = null)
     {
         if (_database is not null) throw new InvalidOperationException("The temporary database is already open.");
-        return _database = JetDatabase.Open(Path, readOnly, password);
+        return _database = JetDatabase.Open(Path, readOnly ? JetOpenMode.Read : JetOpenMode.Default, password);
     }
 
     /// <summary>Leaves the file behind for post-failure inspection and returns its path.</summary>

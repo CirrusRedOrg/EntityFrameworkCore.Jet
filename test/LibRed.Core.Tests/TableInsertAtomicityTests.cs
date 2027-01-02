@@ -21,7 +21,7 @@ public class TableInsertAtomicityTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "insert-atomic-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var irish = new Collation((CollatingOrder)1084, 0);
                 db.CreateTable("T",

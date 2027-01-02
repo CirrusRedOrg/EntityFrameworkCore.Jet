@@ -171,7 +171,7 @@ public class GlobalMapPointerAccessTests : TempDatabaseTest
 
     private static void FillWithLibRed(string path, int rows)
     {
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         db.CreateTable("Filled", [
             new ColumnSpec("K", JetDataType.Int32, 4, IsFixedLength: true),
             new ColumnSpec("V", JetDataType.Text, 510, IsFixedLength: false),   // TEXT(255): the length is in bytes

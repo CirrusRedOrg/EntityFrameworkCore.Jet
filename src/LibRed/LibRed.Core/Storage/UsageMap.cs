@@ -118,33 +118,20 @@ internal sealed class UsageMap(PageChannel channel, TableDefinition? table = nul
     internal static List<int> PagesInRecord(PageChannel channel, ReadOnlySpan<byte> record, int? rejectBeyond, string what,
         Dictionary<int, ReadOnlyMemory<byte>>? images = null)
     {
-        JetFormatBase format = channel.Format;
         var pages = new List<int>();
-        if (RecordType(record) == UsageMapType.Inline)
-        {
-            BitmapBits.AppendPages(pages, record[format.UsageMapInlineHeaderSize..], StartPage(record, format),
-                rejectBeyond, what);
-            return pages;
-        }
-
-        var bitmapPages = new HashSet<int>();
-        for (int e = 0; e < format.UsageMapReferenceSlots; e++)
-        {
-            int bitmapPage = ReferencePointer(record, e, format);
-            if (bitmapPage == 0) continue;
-            if (!bitmapPages.Add(bitmapPage))
-                throw new InvalidDataException($"{what} repeats bitmap page {bitmapPage}.");
-            PageBuffer bitmap = ReadBitmapPage(channel, bitmapPage);
-            if (images is not null) images[bitmapPage] = bitmap.Data;
-            BitmapBits.AppendPages(pages, BitmapPageBits(bitmap.Span, format),
-                e * format.UsageMapPagesPerBitmapPage, rejectBeyond, what);
-        }
+        ReadPages(channel, record, rejectBeyond, what, images, pages);
         return pages;
     }
 
-    /// <summary><paramref name="page"/>'s bit in a map <paramref name="record"/>, in either form: null where the map has
-    /// no bit for it.</summary>
-    internal static bool? Bit(PageChannel channel, ReadOnlySpan<byte> record, int page)
+    /// <summary>Checks the map at a <paramref name="mapPage"/>:<paramref name="mapRow"/> pointer as
+    /// <see cref="PagesInMap"/> does, for a caller about to write to it: every page it marks is still proven, from the
+    /// bits, without listing them — which would make storing a table's long values quadratic.</summary>
+    public void CheckMap(int mapRow, int mapPage) =>
+        ReadPages(_channel, ReadRecordAt(mapRow, mapPage), _channel.PageCount, "A usage map", images: null, pages: null);
+
+    /// <summary>Whether the map <paramref name="record"/>, in either form, marks <paramref name="page"/>: null where it
+    /// has no bit for it.</summary>
+    internal static bool? Marks(PageChannel channel, ReadOnlySpan<byte> record, int page)
     {
         JetFormatBase format = channel.Format;
         if (RecordType(record) == UsageMapType.Inline)
@@ -161,13 +148,42 @@ internal sealed class UsageMap(PageChannel channel, TableDefinition? table = nul
             : null;
     }
 
+    // Checks every bitmap of the record, and adds its pages to pages unless that is null.
+    private static void ReadPages(PageChannel channel, ReadOnlySpan<byte> record, int? rejectBeyond, string what,
+        Dictionary<int, ReadOnlyMemory<byte>>? images, List<int>? pages)
+    {
+        JetFormatBase format = channel.Format;
+        void Read(ReadOnlySpan<byte> bits, int basePage)
+        {
+            if (pages is null) BitmapBits.CheckPages(bits, basePage, rejectBeyond, what);
+            else BitmapBits.AppendPages(pages, bits, basePage, rejectBeyond, what);
+        }
+        if (RecordType(record) == UsageMapType.Inline)
+        {
+            Read(record[format.UsageMapInlineHeaderSize..], StartPage(record, format));
+            return;
+        }
+
+        var bitmapPages = new HashSet<int>();
+        for (int e = 0; e < format.UsageMapReferenceSlots; e++)
+        {
+            int bitmapPage = ReferencePointer(record, e, format);
+            if (bitmapPage == 0) continue;
+            if (!bitmapPages.Add(bitmapPage))
+                throw new InvalidDataException($"{what} repeats bitmap page {bitmapPage}.");
+            PageBuffer bitmap = ReadBitmapPage(channel, bitmapPage);
+            if (images is not null) images[bitmapPage] = bitmap.Data;
+            Read(BitmapPageBits(bitmap.Span, format), e * format.UsageMapPagesPerBitmapPage);
+        }
+    }
+
     /// <summary>Drops the cache when the owned-pages map at <paramref name="owned"/>, as a Jet user has it cached, does not
     /// have <paramref name="page"/>, a page of the owner's: another user has added it since this connection read the map.
     /// Asked before the page is given back — the map, behind, would seem to have let it go already and keep it
     /// (<see cref="SetBit"/>), the page in use and free at once — and as a row goes on one.</summary>
     internal void CatchUpWith((int Row, int Page) owned, int page)
     {
-        if (_channel.UserNumber is not null && Bit(_channel, ReadRecordAt(owned.Row, owned.Page), page) != true)
+        if (_channel.UserNumber is not null && Marks(_channel, ReadRecordAt(owned.Row, owned.Page), page) != true)
             _channel.DropCache();
     }
 

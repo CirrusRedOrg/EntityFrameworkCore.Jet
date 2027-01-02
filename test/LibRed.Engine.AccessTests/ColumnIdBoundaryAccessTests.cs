@@ -21,24 +21,24 @@ public class ColumnIdBoundaryAccessTests : TempDatabaseTest
         {
             // Each step in a session of its own, so both engines start from a closed file: a snapshot taken
             // mid-session carries LibRed's reservation, which ACE opening the copy can only see as lost pages.
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new LibRed.Engine.QueryEngine(db);
                 engine.ExecuteNonQuery(create);
                 engine.ExecuteNonQuery("INSERT INTO ColumnBoundary (C0, C1) VALUES (@p, 7)", new Dictionary<string, object?> { ["p"] = payload });
             }
             byte[] original = Snapshot(path);
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.BeginTransaction();
                 new LibRed.Engine.QueryEngine(db).ExecuteNonQuery(alter);
                 db.Rollback();
             }
             AssertSameAsAce(original, Snapshot(path), ["BEGIN TRANSACTION", alter, "ROLLBACK TRANSACTION"], aceRefuses: false);
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 new LibRed.Engine.QueryEngine(db).ExecuteNonQuery(alter);
             byte[] before = Snapshot(path);
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 Assert.Throws<NotSupportedException>(() => new LibRed.Engine.QueryEngine(db).ExecuteNonQuery(alter));
             AssertSameAsAce(before, Snapshot(path), [alter], aceRefuses: true);
         }
@@ -90,7 +90,7 @@ public class ColumnIdBoundaryAccessTests : TempDatabaseTest
     public void LibRed_identity_alter_matches_measured_ACE_at_exhaustion(string type, bool required, bool accepted)
     {
         string path = TemporaryDatabase.CopyPath(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "libred-id-identity-");
-        using (var database = JetDatabase.Open(path, readOnly: false))
+        using (var database = JetDatabase.Open(path, JetOpenMode.Default))
         {
             var engine = new LibRed.Engine.QueryEngine(database);
             string declaration = required ? $"{type} NOT NULL" : type;
@@ -131,7 +131,7 @@ public class ColumnIdBoundaryAccessTests : TempDatabaseTest
     {
         string path = TemporaryDatabase.CopyPath(
             Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "libred-column-id-");
-        using (var database = JetDatabase.Open(path, readOnly: false))
+        using (var database = JetDatabase.Open(path, JetOpenMode.Default))
         {
             var engine = new LibRed.Engine.QueryEngine(database);
             engine.ExecuteNonQuery("CREATE TABLE ColumnBoundary (" + string.Join(",", Enumerable.Range(0, columns).Select(i => $"C{i} LONG")) + ")");

@@ -137,7 +137,7 @@ public class DatabaseCreatorTests
             JetDatabase.Create(path);
 
             // Freshly created: opens, and the two bootstrap system tables are in the catalog.
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Assert.Equal(db.OpenTable("MSysObjects").Definition.DefinitionPage, db.DefinitionPage.CatalogRootPage);
                 Assert.NotNull(db.OpenTable("MSysACEs"));
@@ -180,7 +180,7 @@ public class DatabaseCreatorTests
         {
             JetDatabase.Create(path, version: 0x01);
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Assert.Equal("Standard Jet DB", db.DefinitionPage.FormatIdentifier);
                 Assert.Equal(0x01, db.DefinitionPage.JetVersion);

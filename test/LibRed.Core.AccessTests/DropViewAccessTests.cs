@@ -25,7 +25,7 @@ public class DropViewAccessTests
                 "CREATE VIEW Doomed AS SELECT ProductID FROM Products",
                 "CREATE VIEW Keep AS SELECT CategoryID FROM Categories");
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Assert.True(db.DropQueryObject("Doomed"));
                 Assert.False(db.DropQueryObject("Nope"));                 // missing → false

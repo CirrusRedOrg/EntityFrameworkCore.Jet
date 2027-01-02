@@ -44,7 +44,7 @@ public class DateTime2LocaleAccessTests(ITestOutputHelper output) : TempDatabase
                 output.WriteLine($"{locale} {name}: {Convert.ToHexString(bytes)}");
 
             Collation text, extended;
-            using (var database = JetDatabase.Open(path, readOnly: true))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Read))
             {
                 TableDefinition dt = database.Catalog.FindTable("DT")!;
                 text = dt.RequireColumn("T").Collation;
@@ -74,7 +74,7 @@ public class DateTime2LocaleAccessTests(ITestOutputHelper output) : TempDatabase
         try
         {
             CreateThroughAce(ace);
-            using (var database = JetDatabase.Open(libred, readOnly: false))
+            using (var database = JetDatabase.Open(libred, JetOpenMode.Default))
                 new QueryEngine(database).ExecuteNonQuery(Ddl);
 
             Dictionary<string, byte[]> expected = Descriptors(ace, "DT");
@@ -122,7 +122,7 @@ public class DateTime2LocaleAccessTests(ITestOutputHelper output) : TempDatabase
     /// <summary>Every column's descriptor bytes, by name, as read from the table's definition.</summary>
     private static Dictionary<string, byte[]> Descriptors(string path, string table)
     {
-        using var database = JetDatabase.Open(path, readOnly: true);
+        using var database = JetDatabase.Open(path, JetOpenMode.Read);
         return database.Catalog.FindTable(table)!.Columns
             .ToDictionary(c => c.Name, c => c.RawDescriptor!, StringComparer.Ordinal);
     }

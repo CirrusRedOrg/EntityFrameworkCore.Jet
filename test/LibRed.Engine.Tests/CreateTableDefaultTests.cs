@@ -35,7 +35,7 @@ public class CreateTableDefaultTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE D7 (C LONG)");
             var ex = Assert.Throws<InvalidOperationException>(() => e.ExecuteNonQuery(sql));
@@ -58,7 +58,7 @@ public class CreateTableDefaultTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             foreach (string statement in ddl.Split(" ;; ")) e.ExecuteNonQuery(statement);
             e.ExecuteNonQuery("INSERT INTO R (Id) VALUES (1)");
@@ -84,7 +84,7 @@ public class CreateTableDefaultTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery($"CREATE TABLE `T` (`Id` INTEGER PRIMARY KEY, {columnDdl})");
             using (var db = JetDatabase.Open(path))
                 Assert.NotNull(db.Catalog.FindTable("T"));
@@ -100,7 +100,7 @@ public class CreateTableDefaultTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery(
                     "CREATE TABLE `T` (`Id` INTEGER PRIMARY KEY, `Age` INTEGER DEFAULT 42, `Nm` VARCHAR(20) DEFAULT 'hi')");
 
@@ -113,7 +113,7 @@ public class CreateTableDefaultTests
                 Assert.Null(t.FindColumn("Id")!.DefaultValue);
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery("INSERT INTO `T` (`Id`) VALUES (1)");            // omits Age, Nm → defaults
@@ -143,7 +143,7 @@ public class CreateTableDefaultTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery(
                 "CREATE TABLE `Offers` (`Id` counter PRIMARY KEY, `Kind` VARCHAR(20) DEFAULT 'std', `Note` VARCHAR(20))");
@@ -168,7 +168,7 @@ public class CreateTableDefaultTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE `T` (`Id` counter PRIMARY KEY, `Req` int NOT NULL, `Opt` int)");
 
@@ -192,7 +192,7 @@ public class CreateTableDefaultTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE `T` (`Id` int PRIMARY KEY, `Req` varchar(20) NOT NULL)");
             e.ExecuteNonQuery("INSERT INTO `T` (`Id`, `Req`) VALUES (1, 'kept')");
@@ -213,7 +213,7 @@ public class CreateTableDefaultTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE `T` (`Id` counter PRIMARY KEY, `Kind` int DEFAULT 3 NOT NULL)");
             Assert.Equal(1, e.ExecuteNonQuery("INSERT INTO `T` DEFAULT VALUES"));
@@ -230,7 +230,7 @@ public class CreateTableDefaultTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE `Widget` (`Id` INTEGER PRIMARY KEY)");
             var ex = Assert.Throws<SchemaObjectExistsException>(() =>
@@ -252,7 +252,7 @@ public class CreateTableDefaultTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE VIEW `WidgetView` AS SELECT `ShipperID` FROM `Shippers`");
             var ex = Assert.Throws<SchemaObjectExistsException>(() =>
@@ -273,7 +273,7 @@ public class CreateTableDefaultTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var ex = Assert.Throws<NotSupportedException>(() =>
                 new QueryEngine(db).ExecuteNonQuery("CREATE TEMPORARY TABLE `T` (`Id` INTEGER)"));
             Assert.Contains("TEMPORARY", ex.Message);
@@ -289,7 +289,7 @@ public class CreateTableDefaultTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             new QueryEngine(db).ExecuteNonQuery($"CREATE TABLE `T` (`S` {type} WITH COMPRESSION)");
 
             Assert.True(db.Catalog.FindTable("T")!.FindColumn("S")!.SupportsCompressedUnicode);
@@ -305,7 +305,7 @@ public class CreateTableDefaultTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var ex = Assert.Throws<NotSupportedException>(() =>
                 new QueryEngine(db).ExecuteNonQuery("CREATE TABLE `T` (`N` LONG WITH COMPRESSION)"));
             Assert.Contains("COMPRESSION", ex.Message);

@@ -89,7 +89,7 @@ public class RollbackAllocationProbeTest(ITestOutputHelper output)
             OleDbConnection.ReleaseObjectPool();
             output.WriteLine($"ACE closed: {Describe(ace)}");
 
-            using (var database = JetDatabase.Open(libred, readOnly: false))
+            using (var database = JetDatabase.Open(libred, JetOpenMode.Default))
             {
                 var engineL = new QueryEngine(database);
                 foreach (string sql in setup) engineL.ExecuteNonQuery(sql);
@@ -148,7 +148,7 @@ public class RollbackAllocationProbeTest(ITestOutputHelper output)
     /// stored length, free space and siblings.</summary>
     private static string Leaves(string path)
     {
-        using var database = JetDatabase.Open(path, readOnly: true);
+        using var database = JetDatabase.Open(path, JetOpenMode.Read);
         Table table = database.OpenTable("T");
         Catalog.IndexDef index = table.Definition.Indexes.Single(i => i.Name == "ixG");
         var text = new StringBuilder();
@@ -213,7 +213,7 @@ public class RollbackAllocationProbeTest(ITestOutputHelper output)
                 OleDbConnection.ReleaseObjectPool();
                 output.WriteLine($"ACE closed: {Describe(ace)}");
 
-                using (var database = JetDatabase.Open(libred, readOnly: false))
+                using (var database = JetDatabase.Open(libred, JetOpenMode.Default))
                 {
                     var engineL = new QueryEngine(database);
                     foreach (string sql in setup) engineL.ExecuteNonQuery(sql);
@@ -248,7 +248,7 @@ public class RollbackAllocationProbeTest(ITestOutputHelper output)
     internal static string Describe(string path, int from = 38, int to = int.MaxValue)
     {
         byte[] file = File.ReadAllBytes(path);
-        using var database = JetDatabase.Open(path, readOnly: true);
+        using var database = JetDatabase.Open(path, JetOpenMode.Read);
         JetFormatBase format = database.Format;
         int pageSize = format.PageSize, pages = file.Length / pageSize;
         var owners = database.Catalog.Tables.ToDictionary(t => t.DefinitionPage, t => t.Name);

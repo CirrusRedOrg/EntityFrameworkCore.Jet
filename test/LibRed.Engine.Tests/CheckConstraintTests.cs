@@ -31,7 +31,7 @@ public class CheckConstraintTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery(sql);
             using (var db = JetDatabase.Open(path))
             {
@@ -56,7 +56,7 @@ public class CheckConstraintTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 Assert.Throws<LibRed.Sql.Parsing.SqlParseException>(() => new QueryEngine(db).ExecuteNonQuery(
                     "CREATE TABLE `T` (`Id` INTEGER PRIMARY KEY, `Age` INTEGER CONSTRAINT `CK_Age` CHECK (`Age` > 0 AND `Age` < 200))"));
             using (var db = JetDatabase.Open(path))

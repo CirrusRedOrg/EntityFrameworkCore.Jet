@@ -58,7 +58,7 @@ public class MinimumRecordSizeAccessTests(ITestOutputHelper output) : TempDataba
             insert.ExecuteNonQuery();
         }
 
-        using var database = JetDatabase.Open(path, readOnly: true);
+        using var database = JetDatabase.Open(path, JetOpenMode.Read);
         byte[] record = OnlyRecord(database, "Narrow");
         output.WriteLine($"{declaration}: {record.Length} bytes, {Convert.ToHexString(record)}");
         Assert.Equal(expected, record.Length);
@@ -85,13 +85,13 @@ public class MinimumRecordSizeAccessTests(ITestOutputHelper output) : TempDataba
             ddl.ExecuteNonQuery();
         }
 
-        using (var database = JetDatabase.Open(path, readOnly: false))
+        using (var database = JetDatabase.Open(path, JetOpenMode.Default))
         {
             database.CreateTable("ByLibRed", [new ColumnSpec("V", type, 1, IsFixedLength: true)]);
             database.OpenTable("ByLibRed").Insert([value]);
         }
 
-        using var read = JetDatabase.Open(path, readOnly: true);
+        using var read = JetDatabase.Open(path, JetOpenMode.Read);
         byte[] ace = OnlyRecord(read, "ByAce"), ours = OnlyRecord(read, "ByLibRed");
         output.WriteLine($"{declaration}: ACE {Convert.ToHexString(ace)}, LibRed {Convert.ToHexString(ours)}");
         Assert.Equal(Convert.ToHexString(ace), Convert.ToHexString(ours));
@@ -111,14 +111,14 @@ public class MinimumRecordSizeAccessTests(ITestOutputHelper output) : TempDataba
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, $"minrec-bits{columns}-");
         bool[] pattern = Enumerable.Range(0, columns).Select(i => i % 3 != 1).ToArray();
 
-        using (var database = JetDatabase.Open(path, readOnly: false))
+        using (var database = JetDatabase.Open(path, JetOpenMode.Default))
         {
             database.CreateTable("Bits", Enumerable.Range(0, columns)
                 .Select(i => new ColumnSpec($"F{i}", JetDataType.Boolean, 1, IsFixedLength: true)).ToList());
             database.OpenTable("Bits").Insert(pattern.Select(b => (object?)b).ToArray());
         }
 
-        using (var read = JetDatabase.Open(path, readOnly: true))
+        using (var read = JetDatabase.Open(path, JetOpenMode.Read))
             output.WriteLine($"{columns} Booleans: {Convert.ToHexString(OnlyRecord(read, "Bits"))}");
 
         using OleDbConnection connection = AceTestDatabase.Open(path);

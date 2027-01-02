@@ -103,7 +103,7 @@ public class LockManagerTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "libred-locked-");
         try
         {
-            using var channel = PageChannel.Open(path, readOnly: false, locks: new MonitorLockManager());
+            using var channel = PageChannel.Open(path, JetOpenMode.Default, locks: new MonitorLockManager());
 
             var page = channel.ReadPage(1).Span.ToArray();
             page[10] ^= 0xFF;

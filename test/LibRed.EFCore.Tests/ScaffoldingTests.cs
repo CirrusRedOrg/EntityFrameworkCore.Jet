@@ -97,7 +97,7 @@ public class ScaffoldingTests
         File.Copy(Northwind, path);
         try
         {
-            using (JetDatabase db = JetDatabase.Open(path, readOnly: false, exclusive: true))
+            using (JetDatabase db = JetDatabase.Open(path, JetOpenMode.ShareExclusive))
                 DatabaseEncryption.SetPassword(db, "abc", AccessEncryption.Agile);
 
             var model = Factory().Create($"Data Source={path};Password=abc", new DatabaseModelFactoryOptions());

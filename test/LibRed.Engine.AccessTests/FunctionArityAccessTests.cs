@@ -136,11 +136,13 @@ public class FunctionArityAccessTests
 
     private static void AssertIifQuirk(OleDbConnection ace, QueryEngine engine, string expression, int? expected)
     {
+        // CustomerID is there because ACE 2016 can crash on a SELECT list that uses no column of its table.
+        string query = $"SELECT {expression} AS V, CustomerID FROM Customers";
         using OleDbCommand command = ace.CreateCommand();
-        command.CommandText = $"SELECT {expression} AS V FROM Customers";
+        command.CommandText = query;
         object? aceValue = command.ExecuteScalar();
         Assert.Equal(expected, aceValue is DBNull ? null : Convert.ToInt32(aceValue));
-        object? libRedValue = engine.ExecuteQuery($"SELECT {expression} AS V FROM Customers").Rows.First()[0];
+        object? libRedValue = engine.ExecuteQuery(query).Rows.First()[0];
         Assert.Equal(expected, libRedValue is null ? null : Convert.ToInt32(libRedValue));
     }
 

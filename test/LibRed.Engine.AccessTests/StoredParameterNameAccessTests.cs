@@ -34,7 +34,7 @@ public class StoredParameterNameAccessTests
                 cmd.CommandText = Create(declared);
                 cmd.ExecuteNonQuery();
             }
-            using (var db = JetDatabase.Open(libredPath, readOnly: false))
+            using (var db = JetDatabase.Open(libredPath, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery(Create(declared));
 
             Assert.Equal(StoredName(acePath), StoredName(libredPath));
@@ -76,7 +76,7 @@ public class StoredParameterNameAccessTests
         try
         {
             JetDatabase.Create(basePath, version: 0x02);   // ACE 12
-            using (var db = JetDatabase.Open(basePath, readOnly: false))
+            using (var db = JetDatabase.Open(basePath, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery("CREATE TABLE T (K LONG, D DATETIME)");
             File.Copy(basePath, acePath, overwrite: true);
             File.Copy(basePath, libredPath, overwrite: true);
@@ -88,7 +88,7 @@ public class StoredParameterNameAccessTests
                 cmd.ExecuteNonQuery();
             }
             OleDbConnection.ReleaseObjectPool();
-            using (var db = JetDatabase.Open(libredPath, readOnly: false))
+            using (var db = JetDatabase.Open(libredPath, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery(sql);
 
             (byte Version, string Parameters, string? Sql) Stored(string path)

@@ -28,7 +28,7 @@ public class DropIndexAccessTests
                 "INSERT INTO T (Id, Name, Code) VALUES (1, 'a', 10)",
                 "INSERT INTO T (Id, Name, Code) VALUES (2, 'b', 20)");
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Assert.True(db.DropIndex("T", "IX_Name"));  // plain
                 Assert.True(db.DropIndex("T", "UX_Code"));  // unique

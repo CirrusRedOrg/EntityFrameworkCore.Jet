@@ -151,6 +151,14 @@ rather than a chain: the pointer in the source slot is re-aimed at the row's thi
 leaving keeps a **zero-length deleted+overflow tombstone** where the hidden row was, its bytes returned to the
 page. There is never a pointer that points at a pointer.
 
+**A relocated row rewritten to fit its own page goes back there (verified).** The source slot takes the row
+again, its overflow flag cleared, and the hidden row becomes a zero-length deleted+overflow tombstone, whether
+or not other rows share its page. A page that leaves empty is released as a delete's emptied page is — stamped
+`0x0109`, taken out of the table's owned and free maps, its global bit set — even when it is the lowest page
+the table's free-pages map marks, which a delete keeps. A row still too large for its own page is rewritten
+where it moved to. The catalog does the same: a CREATE TABLE whose MSysObjects row outgrew its page while its
+properties were written inline brings it back once they move to a property page.
+
 Longer slots exist in real files all the same — e.g. live overflow slots of 45–63 bytes in
 `MSysAccessStorage`. Their content is the row **as it was before it moved**, with only the leading 4 bytes
 replaced by the pointer:
@@ -233,8 +241,14 @@ not set its commit slot to `01 00` on such a read: it writes its slot only aroun
     statement starts and never cleared — the old record copied in, the new one written over it — so a byte
     there holds the last *updated* record that reached that far, and a row the statement only reads does not
     reach the buffer — so a short row predating a fixed ADD COLUMN can get, in its new slots, the text of a
-    longer row updated before it;
-  - an **ALTER COLUMN** re-lay does the same over the old live region plus the new slot (page-02b §3.8).
+    longer row updated before it. The order ACE reaches the rows in is the order of the index it scans the table
+    by, when the statement reads every row and the table has an index it can scan — an IGNORE NULL index it cannot,
+    as it holds no row whose key is Null — so a column set to NULL, or a new column assigned a NULL, holds zeros
+    where an ascending index puts the Null keys first and the previous row's value where a descending one puts them
+    last; without such an index it is the table's own order (verified, `UPDATE T SET K2 = K` over a table whose
+    one index is on `K`; which of several indexes it scans is measured for ALTER COLUMN only, page-02b §3.8);
+  - an **ALTER COLUMN** re-lay does the same over the old live region plus the new slot, visiting the rows by the
+    scanned index too (page-02b §3.8).
 
 - **Record slack: zero bytes between the variable data and the offset table**, outside every offset — the
   offsets still mark where each value really ends. ACE leaves them in a record written over a longer default

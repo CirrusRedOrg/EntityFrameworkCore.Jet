@@ -20,7 +20,7 @@ public class RowCodecGappedIdTests
     [InlineData(false, false)]
     public void One_decoder_reads_rows_from_before_and_after_a_variable_column_was_added(bool fixedColumn, bool variableColumn)
     {
-        using var db = JetDatabase.Open(TestDatabases.NorthwindAccdb, readOnly: true);
+        using var db = JetDatabase.Open(TestDatabases.NorthwindAccdb, JetOpenMode.Read);
         var oldColumns = Int32Cols(("A", 0, 0));
         byte[] oldRow = new RowCodec(oldColumns, db.Format).Encode([17]);
         List<ColumnDef> columns = [.. oldColumns, new ColumnDef
@@ -48,7 +48,7 @@ public class RowCodecGappedIdTests
     [Fact]
     public void Count_and_null_bitmap_span_the_dead_ids_whose_bits_stay_clear()
     {
-        using var db = JetDatabase.Open(TestDatabases.NorthwindAccdb, readOnly: true);
+        using var db = JetDatabase.Open(TestDatabases.NorthwindAccdb, JetOpenMode.Read);
 
         // Three live columns, id 1 is a DEAD gap (as a burned type-change would leave: ids 0, 2, 3).
         var cols = Int32Cols(("A", 0, 0), ("B", 2, 4), ("C", 3, 8));
@@ -65,7 +65,7 @@ public class RowCodecGappedIdTests
     [Fact]
     public void A_null_column_past_the_live_count_still_reads_null()
     {
-        using var db = JetDatabase.Open(TestDatabases.NorthwindAccdb, readOnly: true);
+        using var db = JetDatabase.Open(TestDatabases.NorthwindAccdb, JetOpenMode.Read);
 
         // Two live columns with ids 0 and 3 (ids 1,2 dead); B (id 3) is null — its bit is beyond the live
         // count of 2, which is exactly the case that read back null before the fix.

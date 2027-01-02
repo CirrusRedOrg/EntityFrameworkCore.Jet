@@ -26,7 +26,7 @@ public class FormatVersionRaiseAccessTests(ITestOutputHelper output)
         {
             JetDatabase.Create(path, version: 0x01);   // a real Access 2000 .mdb
 
-            using (var channel = PageChannel.Open(path, readOnly: false))
+            using (var channel = PageChannel.Open(path, JetOpenMode.Default))
             {
                 Assert.False(channel.Format.IsAccdb);
                 var error = Assert.Throws<NotSupportedException>(() => channel.RaiseFormatVersion(0x05));
@@ -68,7 +68,7 @@ public class FormatVersionRaiseAccessTests(ITestOutputHelper output)
             using (var connection = AceTestDatabase.Open(acePath))
                 Exec(connection, $"CREATE TABLE Raised (K {typeName})");
 
-            using (var db = JetDatabase.Open(libPath, readOnly: false))
+            using (var db = JetDatabase.Open(libPath, JetOpenMode.Default))
                 Assert.True(db.EnsureFormatAtLeast(target));
 
             byte[] ace = PageZeroBytes(acePath), lib = PageZeroBytes(libPath);
@@ -102,7 +102,7 @@ public class FormatVersionRaiseAccessTests(ITestOutputHelper output)
 
     private static byte[] PageZeroBytes(string path)
     {
-        using var channel = PageChannel.Open(path, readOnly: true);
+        using var channel = PageChannel.Open(path, JetOpenMode.Read);
         return channel.ReadPage(0).Span.ToArray();
     }
 

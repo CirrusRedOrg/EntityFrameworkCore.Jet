@@ -32,12 +32,8 @@ namespace LibRed.Storage;
 public sealed class RowCodec(IReadOnlyList<ColumnDef> columns, JetFormatBase format,
     int? variableColumnCount = null,
     Func<ColumnDef, byte[], byte[]>? spillCalculated = null, int? columnIdHighWater = null,
-    LongValueStore? longValues = null, bool[]? decode = null, Collation? databaseCollation = null)
+    LongValueStore? longValues = null, bool[]? decode = null)
 {
-    // The database's collation, which a calculated column's text compares in, and its InStr under when it names
-    // none. Null for a standalone encode, which has no database and so must refuse such an expression.
-    private readonly Collation? _databaseCollation = databaseCollation;
-
     private readonly IReadOnlyList<ColumnDef> _columns = columns;
 
     // The row's field sizes, the long-value descriptor sizes and the inline limit all come from here.
@@ -72,9 +68,8 @@ public sealed class RowCodec(IReadOnlyList<ColumnDef> columns, JetFormatBase for
     /// the cached value exactly as it was: ACE recomputes only when a referenced column is written, so
     /// recomputing unconditionally would write bytes ACE would not have (§3.4a). Null on INSERT, where every
     /// calculated column is computed fresh.</param>
-    /// <param name="logicalValues">The row as its columns hold it, for the calculated columns to read, when
-    /// <paramref name="values"/> already carries long values as their on-disk descriptors. A memo's text is
-    /// what an expression reads, not the descriptor that points at it. Null when the two are the same.</param>
+    /// <param name="calculated">The results of the row's calculated columns that are computed. Null for a standalone
+    /// encode, which has no table to compute one over and refuses it.</param>
     /// <param name="prior">The row being rewritten, for an UPDATE; default for an INSERT. Its fixed bytes, its
     /// variable chunks and its dead ids' bits are kept wherever this row does not write its own.</param>
     /// <param name="slackOf">The zero bytes to leave between the variable data and its offset table (spec §5), from
@@ -86,7 +81,7 @@ public sealed class RowCodec(IReadOnlyList<ColumnDef> columns, JetFormatBase for
     /// <param name="written">The columns the statement writes, which alone are held to their declared width (see
     /// <see cref="AssembleRow"/>); null for all.</param>
     internal byte[] Encode(object?[] values, IReadOnlyDictionary<int, byte[]>? preservedCalculated,
-        object?[]? logicalValues = null, Layout prior = default, Func<IReadOnlyList<byte[]>, int>? slackOf = null,
+        CalculatedResults? calculated = null, Layout prior = default, Func<IReadOnlyList<byte[]>, int>? slackOf = null,
         byte[]? buffer = null, IReadOnlyCollection<int>? written = null)
     {
         if (values.Length != _columns.Count)
@@ -107,11 +102,12 @@ public sealed class RowCodec(IReadOnlyList<ColumnDef> columns, JetFormatBase for
         }
 
         byte[][] varChunks = VarChunksOver(prior, _numVar);
-        foreach (ColumnDef column in _columns.Where(c => !c.IsFixedLength))
+        foreach (ColumnDef column in _columns)
         {
+            if (column.IsFixedLength) continue;
             if (column.IsCalculated)
             {
-                varChunks[column.VariableIndex] = EncodeCalculated(column, logicalValues ?? values, preservedCalculated);
+                varChunks[column.VariableIndex] = EncodeCalculated(column, calculated, preservedCalculated);
                 continue;
             }
             object? v = values[column.Index];
@@ -159,13 +155,14 @@ public sealed class RowCodec(IReadOnlyList<ColumnDef> columns, JetFormatBase for
 
     /// <summary>The slot for a calculated column: the envelope holding the result, wrapped in a long-value
     /// descriptor when the column owns a long-value map (which is how ACE stores a calculated Memo).</summary>
-    private byte[] EncodeCalculated(ColumnDef column, object?[] values,
+    private byte[] EncodeCalculated(ColumnDef column, CalculatedResults? calculated,
         IReadOnlyDictionary<int, byte[]>? preservedCalculated)
     {
         if (preservedCalculated is not null && preservedCalculated.TryGetValue(column.Index, out byte[]? kept))
             return kept;
 
-        byte[] envelope = CalculatedValue.Encode(column, CalculatedValue.Evaluate(column, _columns, values, _databaseCollation), _format);
+        byte[] envelope = (calculated ?? throw new Calculated.CalculatedExpressionException(
+            $"Calculated column '{column.Name}' cannot be computed for a row encoded outside its table.")).Envelope(column);
         if (!column.HasLongValueMap) return envelope;
 
         // A memo-backed result inlines while it fits and spills to an LVAL page once it does not — the same
@@ -298,10 +295,8 @@ public sealed class RowCodec(IReadOnlyList<ColumnDef> columns, JetFormatBase for
 
         // The null bitmap ends the row whatever precedes it.
         Span<byte> nullBitmap = row.AsSpan(row.Length - nullBitmapSize);
-        var liveIds = new HashSet<int>();
         foreach (ColumnDef column in columns)
         {
-            liveIds.Add(column.ColumnId);
             // A calculated column is always present, even when its expression evaluated to Null — ACE marks
             // the bit and stores a zero-length payload, so here the bit means "has an envelope" and says
             // nothing about the value (§3.4a). It is also why a calculated Boolean cannot use the bit as its
@@ -318,13 +313,13 @@ public sealed class RowCodec(IReadOnlyList<ColumnDef> columns, JetFormatBase for
         // 0x65 over one live column leaves it 0x65 (WholeFileParityProbeTest). Padding in a byte the row did not
         // have before is whatever the re-lay's or the UPDATE's buffer holds there — stale text included, 0x78 under
         // one live bit giving 0x79 — and clear for an INSERT, which has none.
+        if (priorBitmap.IsEmpty && beneath.IsEmpty) return row;
         byte[] prior = new byte[nullBitmapSize];
         priorBitmap[..Math.Min(priorBitmap.Length, nullBitmapSize)].CopyTo(prior);
         for (int k = priorBitmap.Length; k < nullBitmapSize; k++)
             if (row.Length - nullBitmapSize + k < beneath.Length) prior[k] = beneath[row.Length - nullBitmapSize + k];
-        for (int id = 0; id < nullBitmapSize * 8; id++)
-            if (!liveIds.Contains(id) && BitmapBits.Get(prior, id))
-                BitmapBits.Set(nullBitmap, id, true);
+        foreach (ColumnDef column in columns) BitmapBits.Set(prior, column.ColumnId, false);
+        for (int k = 0; k < nullBitmapSize; k++) nullBitmap[k] |= prior[k];
         return row;
     }
 
@@ -408,6 +403,9 @@ public sealed class RowCodec(IReadOnlyList<ColumnDef> columns, JetFormatBase for
     private static readonly object BoxedTrue = true;
     private static readonly object BoxedFalse = false;
 
+    // An index on Date/Time Extended distinguishes physical representations of the same instant.
+    internal bool StoredDateTimes { get; init; }
+
     /// <summary>Decodes the row into one value per column (aligned to <see cref="ColumnDef.Index"/>).</summary>
     public object?[] Decode(ReadOnlySpan<byte> row)
     {
@@ -438,6 +436,7 @@ public sealed class RowCodec(IReadOnlyList<ColumnDef> columns, JetFormatBase for
             throw new InvalidDataException(
                 $"Record is too large to read: {row.Length} bytes, and a record holds at most {_format.MaxRecordSize}.");
 
+        DateTimeProjection dateTimes = StoredDateTimes ? DateTimeProjection.StoredBytes : DateTimeProjection.RowValue;
         foreach (ColumnDef column in _columnArray)
         {
             bool present = layout.IsPresent(column.ColumnId);
@@ -460,9 +459,7 @@ public sealed class RowCodec(IReadOnlyList<ColumnDef> columns, JetFormatBase for
                 continue;
             }
 
-            ReadOnlySpan<byte> raw = column.IsFixedLength
-                ? FixedSlice(row, layout.FixedRegionLength, column)
-                : layout.VarChunk(column.VariableIndex);
+            ReadOnlySpan<byte> raw = layout.Field(column);
 
             // A calculated column stores ACE's cached result wrapped in an envelope, routed through a
             // long-value descriptor when the column owns a long-value map (which is how a calculated Memo
@@ -472,7 +469,7 @@ public sealed class RowCodec(IReadOnlyList<ColumnDef> columns, JetFormatBase for
                 ReadOnlySpan<byte> envelope = column.HasLongValueMap
                     ? Reader(column).Resolve(raw)
                     : raw;
-                values[column.Index] = CalculatedValue.Decode(column, envelope);
+                values[column.Index] = CalculatedValue.Decode(column, envelope, dateTimes);
                 continue;
             }
 
@@ -486,7 +483,7 @@ public sealed class RowCodec(IReadOnlyList<ColumnDef> columns, JetFormatBase for
                 continue;
             }
 
-            values[column.Index] = JetTypeCodec.Decode(column, raw);
+            values[column.Index] = JetTypeCodec.Decode(column, column.Type, raw, dateTimes);
         }
 
         return values;
@@ -541,17 +538,6 @@ public sealed class RowCodec(IReadOnlyList<ColumnDef> columns, JetFormatBase for
                 result[column.Index] = layout.VarChunk(column.VariableIndex).ToArray();
 
         return result;
-    }
-
-    private ReadOnlySpan<byte> FixedSlice(ReadOnlySpan<byte> row, int fixedRegionLength, ColumnDef column)
-    {
-        int start = _format.RowColumnCountSize + column.FixedOffset;
-        long end = (long)start + column.Length;
-        if (column.FixedOffset < 0 || column.Length < 0
-            || end > _format.RowColumnCountSize + (long)fixedRegionLength)
-            throw new InvalidDataException(
-                $"Row fixed value for column '{column.Name}' extends outside the fixed-data region.");
-        return row.Slice(start, column.Length);
     }
 
     /// <summary>The long-value reader, or a refusal naming the column that needed it. Silently returning the
@@ -644,6 +630,15 @@ public sealed class RowCodec(IReadOnlyList<ColumnDef> columns, JetFormatBase for
         private readonly ReadOnlySpan<byte> _row;
         private readonly ReadOnlySpan<byte> _nullBitmap;
         private readonly int _offsetSize;
+        private readonly int _countSize;
+
+        internal ReadOnlySpan<byte> Field(ColumnDef column)
+        {
+            if (!column.IsFixedLength) return VarChunk(column.VariableIndex);
+            if (column.FixedOffset < 0 || column.Length < 0 || (long)column.FixedOffset + column.Length > FixedRegionLength)
+                throw new InvalidDataException($"Row fixed value for column '{column.Name}' extends outside the fixed-data region.");
+            return _row.Slice(_countSize + column.FixedOffset, column.Length);
+        }
 
         /// <summary>The leading column count (= max column id + 1).</summary>
         public int ColumnCount { get; }
@@ -659,6 +654,7 @@ public sealed class RowCodec(IReadOnlyList<ColumnDef> columns, JetFormatBase for
         private Layout(ReadOnlySpan<byte> row, JetFormatBase format, bool hasVar)
         {
             int countSize = format.RowColumnCountSize;
+            _countSize = countSize;
             _row = row;
             _offsetSize = format.RowVariableOffsetSize;
             ColumnCount = ReadColumnCount(row, format);

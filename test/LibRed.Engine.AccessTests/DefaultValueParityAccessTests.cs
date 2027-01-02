@@ -33,6 +33,10 @@ public class DefaultValueParityAccessTests
     [InlineData("TEXT(5)", "12345678")]
     [InlineData("CHAR(5)", "'abcdefgh'")]
     [InlineData("LONG", "'5'")]
+    [InlineData("TEXT(20)", ".5")]                  // a number with a leading point
+    [InlineData("DOUBLE", ".5")]
+    [InlineData("DOUBLE", "-.5")]
+    [InlineData("LONG", ".5e2")]
     public void A_default_ACE_wrote_inserts_what_ACE_inserts(string type, string defaultSql)
     {
         string path = TemporaryDatabase.CreatePath("default-parity-");
@@ -41,7 +45,7 @@ public class DefaultValueParityAccessTests
             JetDatabase.Create(path);
             Ace(path, $"CREATE TABLE T (K LONG, V {type} DEFAULT {defaultSql})", "INSERT INTO T (K) VALUES (1)");
 
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
             engine.ExecuteNonQuery("INSERT INTO T (K) VALUES (2)");
             object?[][] rows = [.. engine.ExecuteQuery("SELECT V FROM T ORDER BY K").Rows];
@@ -78,7 +82,7 @@ public class DefaultValueParityAccessTests
         try
         {
             JetDatabase.Create(path);
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(db);
                 engine.ExecuteNonQuery($"CREATE TABLE T (K LONG, V {type} DEFAULT {defaultSql})");
@@ -105,14 +109,14 @@ public class DefaultValueParityAccessTests
         try
         {
             JetDatabase.Create(path);
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 new QueryEngine(db).ExecuteNonQuery("CREATE TABLE T (K LONG, V LONG)");
                 db.SetColumnDefault("T", "V", text);
             }
 
             Assert.Throws<OleDbException>(() => Ace(path, "INSERT INTO T (K) VALUES (1)"));
-            using var libred = JetDatabase.Open(path, readOnly: false);
+            using var libred = JetDatabase.Open(path, JetOpenMode.Default);
             Assert.Throws<SqlParseException>(() => new QueryEngine(libred).ExecuteNonQuery("INSERT INTO T (K) VALUES (2)"));
         }
         finally { TemporaryDatabase.Delete(path); }
@@ -130,14 +134,14 @@ public class DefaultValueParityAccessTests
         try
         {
             JetDatabase.Create(path);
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 new QueryEngine(db).ExecuteNonQuery("CREATE TABLE T (K LONG, V LONG)");
                 db.SetColumnDefault("T", "V", text);
             }
 
             Assert.Throws<OleDbException>(() => Ace(path, "INSERT INTO T (K) VALUES (1)"));
-            using var libred = JetDatabase.Open(path, readOnly: false);
+            using var libred = JetDatabase.Open(path, JetOpenMode.Default);
             Assert.Throws<InvalidCastException>(() => new QueryEngine(libred).ExecuteNonQuery("INSERT INTO T (K) VALUES (2)"));
         }
         finally { TemporaryDatabase.Delete(path); }
@@ -156,11 +160,11 @@ public class DefaultValueParityAccessTests
         try
         {
             JetDatabase.Create(path);
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery("CREATE TABLE U (K LONG, V LONG)");
             foreach (string statement in statements)
                 Assert.Contains("Type mismatch", Assert.Throws<OleDbException>(() => Ace(path, statement)).Message, StringComparison.Ordinal);
-            using var libred = JetDatabase.Open(path, readOnly: false);
+            using var libred = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(libred);
             foreach (string statement in statements)
                 Assert.Throws<InvalidCastException>(() => engine.ExecuteNonQuery(statement));
@@ -205,14 +209,14 @@ public class DefaultValueParityAccessTests
         try
         {
             JetDatabase.Create(basePath);
-            using (var db = JetDatabase.Open(basePath, readOnly: false))
+            using (var db = JetDatabase.Open(basePath, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery($"CREATE TABLE T (K LONG, V {type})");
             File.Copy(basePath, acePath, overwrite: true);
             File.Copy(basePath, libredPath, overwrite: true);
             string insert = $"INSERT INTO T (K, V) VALUES (1, {value})";
 
             Ace(acePath, insert);
-            using (var db = JetDatabase.Open(libredPath, readOnly: false))
+            using (var db = JetDatabase.Open(libredPath, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery(insert);
 
             Assert.Equal(StoredValue(acePath), StoredValue(libredPath));

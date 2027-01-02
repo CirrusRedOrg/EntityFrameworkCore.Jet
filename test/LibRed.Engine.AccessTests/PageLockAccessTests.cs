@@ -26,7 +26,7 @@ public class PageLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-pagelock-ace-");
         try
         {
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             CreateRows(engine, 2);
 
@@ -59,7 +59,7 @@ public class PageLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-pagelock-ace-");
         try
         {
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             CreateRows(engine, 2);
 
@@ -91,7 +91,7 @@ public class PageLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-pagelock-ace-");
         try
         {
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             CreateRows(engine, 2);
             using OleDbConnection ace = AceTestDatabase.Open(path);
@@ -127,7 +127,7 @@ public class PageLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-pagelock-ace-");
         try
         {
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             CreateRows(engine, 2);
 
@@ -153,7 +153,7 @@ public class PageLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-pagelock-ace-");
         try
         {
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             CreateRows(engine, 2);
 
@@ -186,7 +186,7 @@ public class PageLockAccessTests
         try
         {
             int libRedRetries = 0, aceRetries = 0;
-            using (JetDatabase database = JetDatabase.Open(path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(database);
                 CreateRows(engine, rows);
@@ -285,7 +285,7 @@ public class PageLockAccessTests
                 .. Enumerable.Range(half + 1, half).Select(i => $"libred{i}")];
             using (OleDbConnection ace = AceTestDatabase.Open(path))
                 Assert.Equal(all, AceValues(ace, rows));
-            using (JetDatabase reopened = JetDatabase.Open(path, readOnly: false))
+            using (JetDatabase reopened = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Assert.Equal(all, Values(new QueryEngine(reopened), rows));
                 TestDatabases.AssertPageOwnership(reopened);
@@ -325,7 +325,7 @@ public class PageLockAccessTests
                 + string.Join(Environment.NewLine, errors.OrderBy(e => e.Key).Select(e => $"  {e.Value,5} x {e.Key}"))
                 + Environment.NewLine + string.Join(Environment.NewLine, failures);
 
-            using (JetDatabase database = JetDatabase.Open(path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(database);
                 engine.ExecuteNonQuery("CREATE TABLE S (Id LONG CONSTRAINT pkS PRIMARY KEY, A COUNTER, K TEXT(40), N LONG, F TEXT(255), M MEMO)");
@@ -381,7 +381,7 @@ public class PageLockAccessTests
                 Assert.Equal(children.Length, Convert.ToInt32(Scalar(ace, "SELECT COUNT(*) FROM C")));
                 Assert.Equal(0, Convert.ToInt32(Scalar(ace, repeatedCounters)));
             }
-            using (JetDatabase reopened = JetDatabase.Open(path, readOnly: false))
+            using (JetDatabase reopened = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(reopened);
                 foreach (string order in orders)
@@ -625,7 +625,7 @@ public class PageLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-pagelock-ace-");
         try
         {
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             CreateMemo(engine);
 
@@ -655,7 +655,7 @@ public class PageLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-pagelock-ace-");
         try
         {
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             CreateMemo(engine);
 
@@ -684,7 +684,7 @@ public class PageLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-pagelock-ace-");
         try
         {
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             CreateMemo(engine);
             engine.ExecuteNonQuery("INSERT INTO M (Id, Notes) VALUES (2, 'short')");
@@ -714,7 +714,7 @@ public class PageLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-pagelock-ace-");
         try
         {
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             CreateMemo(engine);
 
@@ -744,7 +744,7 @@ public class PageLockAccessTests
         try
         {
             string chained = new string('币', 1000) + new string('市', 4000);   // its first page alone holds 币
-            using (JetDatabase database = JetDatabase.Open(seed, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(seed, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(database);
                 engine.ExecuteNonQuery("CREATE TABLE M (Id INTEGER PRIMARY KEY, Tag INTEGER, Notes MEMO)");
@@ -770,7 +770,7 @@ public class PageLockAccessTests
                 Thread.Sleep(1000);
             }
 
-            using (JetDatabase database = JetDatabase.Open(byLibRed, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(byLibRed, JetOpenMode.Default))
             {
                 using JetLockFile other = JetLockFile.Open(JetLockFile.PathFor(byLibRed)!, createIfMissing: false);
                 long reading = JetLockLayout.SharedByte(JetLockRegion.WriteRead, first, OtherUser);
@@ -862,7 +862,7 @@ public class PageLockAccessTests
                     Assert.Equal(related, refused.Errors[0].Message);
                 }
 
-            using (JetDatabase database = JetDatabase.Open(byLibRed, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(byLibRed, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(database);
                 foreach (string statement in statements)
@@ -960,7 +960,7 @@ public class PageLockAccessTests
                     if (refused) Assert.Throws<OleDbException>(() => Exec(ace, statement));
                     else Exec(ace, statement);
 
-            using (JetDatabase database = JetDatabase.Open(byLibRed, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(byLibRed, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(database);
                 foreach ((string statement, bool refused) in statements)
@@ -974,7 +974,7 @@ public class PageLockAccessTests
             Assert.Equal(aceFile.Length, libRedFile.Length);
             int[] differing = [.. Enumerable.Range(0, aceFile.Length).Where(i => aceFile[i] != libRedFile[i])];
             string tables;
-            using (JetDatabase database = JetDatabase.Open(byLibRed, readOnly: true))
+            using (JetDatabase database = JetDatabase.Open(byLibRed, JetOpenMode.Read))
                 tables = string.Join(", ", database.Catalog.Tables
                     .Where(t => differing.Any(i => i / 4096 == t.DefinitionPage))
                     .Select(t => $"{t.Name} (rows: ACE {BitConverter.ToInt32(aceFile, t.DefinitionPage * 4096 + 0x10)}, "
@@ -1142,7 +1142,7 @@ public class PageLockAccessTests
                     if (statement[0] == '!') Assert.Throws<OleDbException>(() => Exec(ace, statement[1..]));
                     else Exec(ace, statement);
                 }
-            using (JetDatabase database = JetDatabase.Open(byLibRed, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(byLibRed, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(database);
                 foreach (string statement in statements)
@@ -1198,7 +1198,7 @@ public class PageLockAccessTests
     // MSysObjects' rows without their dates, each as text, in the order the table gives them.
     private static string[] CatalogRows(string path)
     {
-        using JetDatabase database = JetDatabase.Open(path, readOnly: true);
+        using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Read);
         Storage.Table objects = database.OpenTable("MSysObjects");
         int[] columns = [.. objects.Definition.Columns.Where(c => c.Name is not ("DateCreate" or "DateUpdate")).Select(c => c.Index)];
         return [.. objects.Rows().Select(row => string.Join("|", columns.Select(c => row[c] switch
@@ -1218,7 +1218,7 @@ public class PageLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-pagelock-ace-");
         try
         {
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             CreateParentsAndChildren(engine);
 
@@ -1247,7 +1247,7 @@ public class PageLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-pagelock-ace-");
         try
         {
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             CreateParentsAndChildren(engine);
 
@@ -1299,7 +1299,7 @@ public class PageLockAccessTests
             }
 
             static string Key(int n) => $"Format({n}, '0000') & String(240, 'k')";
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             using OleDbConnection ace = AceTestDatabase.Open(path);
             Assert.Equal(64, Convert.ToInt32(Scalar(ace, "SELECT COUNT(*) FROM FP"), System.Globalization.CultureInfo.InvariantCulture));
@@ -1357,7 +1357,7 @@ public class PageLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-pagelock-ace-");
         try
         {
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             CreateRows(engine, 2);
             int objects = database.Catalog.FindTable("MSysObjects")!.DefinitionPage;
@@ -1405,7 +1405,7 @@ public class PageLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-pagelock-ace-");
         try
         {
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             CreateRows(engine, 2);
             int objects = database.Catalog.FindTable("MSysObjects")!.DefinitionPage;
@@ -1446,7 +1446,7 @@ public class PageLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-pagelock-ace-");
         try
         {
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             int neighbour = CreateRelocatedRow(engine);
             Assert.Equal(1, RowA(engine, neighbour));   // the page the row was moved to is cached
@@ -1491,7 +1491,7 @@ public class PageLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-pagelock-ace-");
         try
         {
-            using JetDatabase database = JetDatabase.Open(path, readOnly: false);
+            using JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             int neighbour = CreateRelocatedRow(engine);
 
@@ -1522,7 +1522,7 @@ public class PageLockAccessTests
         string path = TemporaryDatabase.CopyPath(Northwind, "libred-pagelock-ace-");
         try
         {
-            using (JetDatabase database = JetDatabase.Open(path, readOnly: false))
+            using (JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default))
                 CreateRelocatedRow(new QueryEngine(database));
 
             int affected;

@@ -70,7 +70,7 @@ public class CreateTableConstraintOrderAccessTests(ITestOutputHelper output)
             }) + "; " + Left(ace);
             string libredOutcome = Run(() =>
             {
-                using var db = JetDatabase.Open(libred, readOnly: false);
+                using var db = JetDatabase.Open(libred, JetOpenMode.Default);
                 new QueryEngine(db).ExecuteNonQuery(sql);
             }) + "; " + Left(libred);
 

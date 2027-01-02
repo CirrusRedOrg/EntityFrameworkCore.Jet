@@ -36,7 +36,7 @@ public class ComplexAttachmentWriteAccessTests(ITestOutputHelper output)
             int recordKey, complexId;
             string columnName;
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 ComplexColumn column = db.Catalog.ComplexColumns
                     .First(c => c.OwnerTable.Name == "Table1" && c.IsAttachment);

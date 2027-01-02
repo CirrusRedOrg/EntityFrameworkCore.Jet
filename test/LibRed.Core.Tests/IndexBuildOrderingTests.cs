@@ -22,7 +22,7 @@ public class IndexBuildOrderingTests
     private static (JetDatabase Db, string Path) Fresh(string prefix)
     {
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, prefix);
-        return (JetDatabase.Open(path, readOnly: false), path);
+        return (JetDatabase.Open(path, JetOpenMode.Default), path);
     }
 
     private static void Seed(JetDatabase db, int rows, Func<int, object?> value, ColumnSpec? keyColumn = null)

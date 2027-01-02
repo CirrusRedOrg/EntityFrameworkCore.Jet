@@ -20,8 +20,8 @@ public class PageChannelWriteTests
         string path = CopyToTemp();
         try
         {
-            using var writer = PageChannel.Open(path, readOnly: false);
-            using var reader = PageChannel.Open(path, readOnly: true);   // used to throw here (FileShare.None)
+            using var writer = PageChannel.Open(path, JetOpenMode.Default);
+            using var reader = PageChannel.Open(path, JetOpenMode.Read);   // used to throw here (FileShare.None)
 
             // A committed write from one handle is visible to the other (no stale page cache).
             byte[] page = writer.ReadPage(5).Span.ToArray();
@@ -43,7 +43,7 @@ public class PageChannelWriteTests
         string path = CopyToTemp();
         try
         {
-            using var channel = PageChannel.Open(path, readOnly: false);
+            using var channel = PageChannel.Open(path, JetOpenMode.Default);
             static byte[] ImageOf(PageBuffer page)
             {
                 Assert.True(System.Runtime.InteropServices.MemoryMarshal.TryGetArray(page.Data, out ArraySegment<byte> image));
@@ -90,14 +90,14 @@ public class PageChannelWriteTests
         try
         {
             byte[] original;
-            using (var channel = PageChannel.Open(path, readOnly: false))
+            using (var channel = PageChannel.Open(path, JetOpenMode.Default))
             {
                 var page = channel.ReadPage(5);
                 original = page.Span.ToArray();
                 channel.WritePage(5, original); // identity write
             }
 
-            using (var channel = PageChannel.Open(path, readOnly: true))
+            using (var channel = PageChannel.Open(path, JetOpenMode.Read))
                 Assert.Equal(original, channel.ReadPage(5).Span.ToArray());
         }
         finally { TemporaryDatabase.Delete(path); }
@@ -109,7 +109,7 @@ public class PageChannelWriteTests
         string path = CopyToTemp();
         try
         {
-            using (var channel = PageChannel.Open(path, readOnly: false))
+            using (var channel = PageChannel.Open(path, JetOpenMode.Default))
             {
                 var buffer = channel.ReadPage(5).Span.ToArray();
                 buffer[100] = 0xAB;
@@ -117,7 +117,7 @@ public class PageChannelWriteTests
                 channel.WritePage(5, buffer);
             }
 
-            using (var channel = PageChannel.Open(path, readOnly: true))
+            using (var channel = PageChannel.Open(path, JetOpenMode.Read))
             {
                 var reread = channel.ReadPage(5).Span;
                 Assert.Equal(0xAB, reread[100]);
@@ -135,7 +135,7 @@ public class PageChannelWriteTests
         {
             int allocated;
             int countBefore;
-            using (var channel = PageChannel.Open(path, readOnly: false))
+            using (var channel = PageChannel.Open(path, JetOpenMode.Default))
             {
                 countBefore = channel.PageCount;
                 allocated = channel.Allocator.Append();
@@ -143,7 +143,7 @@ public class PageChannelWriteTests
                 Assert.Equal(countBefore + 1, channel.PageCount);
             }
 
-            using (var channel = PageChannel.Open(path, readOnly: true))
+            using (var channel = PageChannel.Open(path, JetOpenMode.Read))
             {
                 Assert.Equal(countBefore + 1, channel.PageCount);
                 Assert.All(channel.ReadPage(allocated).Span.ToArray(), b => Assert.Equal(0, b));
@@ -158,7 +158,7 @@ public class PageChannelWriteTests
         string path = CopyToTemp();
         try
         {
-            using var channel = PageChannel.Open(path, readOnly: true);
+            using var channel = PageChannel.Open(path, JetOpenMode.Read);
             Assert.Throws<InvalidOperationException>(() => channel.WritePage(5, new byte[channel.PageSize]));
         }
         finally { TemporaryDatabase.Delete(path); }

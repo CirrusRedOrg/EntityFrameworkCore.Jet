@@ -37,7 +37,7 @@ public class MultiPageTdefParityAccessTests : TempDatabaseTest
                 command.ExecuteNonQuery();
             }
 
-            using (var database = JetDatabase.Open(libredPath, readOnly: false))
+            using (var database = JetDatabase.Open(libredPath, JetOpenMode.Default))
                 database.CreateTable("W", [.. Enumerable.Range(0, columns)
                     .Select(i => new ColumnSpec($"C{i}", JetDataType.Int32, 4, IsFixedLength: true))]);
 
@@ -59,7 +59,7 @@ public class MultiPageTdefParityAccessTests : TempDatabaseTest
     /// <summary>The definition page's next-page link and remaining free space — where the split falls.</summary>
     private static string FirstPageChain(string path)
     {
-        using var channel = PageChannel.Open(path, readOnly: true);
+        using var channel = PageChannel.Open(path, JetOpenMode.Read);
         byte[] page = channel.ReadPage(new JetCatalog(channel).FindTable("W")!.DefinitionPage).Span.ToArray();
         return $"next={BinaryPrimitives.ReadInt32LittleEndian(page.AsSpan(channel.Format.TdefNextPageOffset, 4))} "
             + $"free={BinaryPrimitives.ReadUInt16LittleEndian(page.AsSpan(channel.Format.TdefFreeSpaceOffset, 2))}";
@@ -68,7 +68,7 @@ public class MultiPageTdefParityAccessTests : TempDatabaseTest
     /// <summary>The stitched definition and how many pages it spans.</summary>
     private static (byte[] Bytes, int Pages) Definition(string path)
     {
-        using var channel = PageChannel.Open(path, readOnly: true);
+        using var channel = PageChannel.Open(path, JetOpenMode.Read);
         TableDefinition table = new JetCatalog(channel).FindTable("W")!;
         (PageBuffer buffer, IReadOnlyList<int> continuation) = TableDefinition.ReadChain(channel, table.DefinitionPage);
         return (buffer.Span.ToArray(), continuation.Count + 1);

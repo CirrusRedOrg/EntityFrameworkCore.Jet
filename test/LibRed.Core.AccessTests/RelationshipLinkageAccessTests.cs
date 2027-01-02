@@ -26,7 +26,7 @@ public class RelationshipLinkageAccessTests(ITestOutputHelper output)
                 "CREATE TABLE P (A LONG, Descr TEXT(20))",
                 "CREATE INDEX IXP ON P (A)",                    // NOT unique
                 "CREATE TABLE C (B LONG)",
-            ]), readOnly: false);
+            ]), JetOpenMode.Default);
 
             var error = Assert.Throws<InvalidOperationException>(() => db.AddForeignKey("C",
                 new RelationshipSpec("FK", "P", [("B", "A")], IsEnforced: true, CascadeUpdate: false, CascadeDelete: false)));
@@ -52,7 +52,7 @@ public class RelationshipLinkageAccessTests(ITestOutputHelper output)
                 "CREATE TABLE C3 (B LONG)",
             ]);
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.AddForeignKey("C1", Fk("FK1", "P"));
                 db.AddForeignKey("C2", Fk("FK2", "P"));

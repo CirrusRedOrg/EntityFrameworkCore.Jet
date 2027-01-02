@@ -55,7 +55,7 @@ public class ColumnDescriptorByteParityAccessTests(ITestOutputHelper output) : T
 
         byte[]? libred = Descriptor(Copy("desc-libred-"), path =>
         {
-            using var database = JetDatabase.Open(path, readOnly: false);
+            using var database = JetDatabase.Open(path, JetOpenMode.Default);
             new QueryEngine(database).ExecuteNonQuery(sql);
         });
         Assert.NotNull(libred);
@@ -77,7 +77,7 @@ public class ColumnDescriptorByteParityAccessTests(ITestOutputHelper output) : T
         try { create(path); }
         catch { return null; }
 
-        using var database = JetDatabase.Open(path, readOnly: true);
+        using var database = JetDatabase.Open(path, JetOpenMode.Read);
         return database.Catalog.FindTable("W")?.Columns.Single(c => c.Name == "V").RawDescriptor;
     }
 }

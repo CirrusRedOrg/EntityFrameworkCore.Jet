@@ -39,7 +39,7 @@ public class ForeignKeyLinkageTests
         try
         {
             int parentPage, childPage;
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("P1", [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true)], primaryKey: ["Id"]);
                 db.CreateTable("C1",
@@ -51,7 +51,7 @@ public class ForeignKeyLinkageTests
                 childPage = db.Catalog.FindTable("C1")!.DefinitionPage;
             }
 
-            using var ch = PageChannel.Open(path, readOnly: true);
+            using var ch = PageChannel.Open(path, JetOpenMode.Read);
             var child = ReadLogicalBlocks(ch, childPage);
             var parent = ReadLogicalBlocks(ch, parentPage);
 
@@ -86,7 +86,7 @@ public class ForeignKeyLinkageTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "fkrname-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("P", [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true)], primaryKey: ["Id"]);
                 for (int i = 1; i <= 30; i++)
@@ -95,7 +95,7 @@ public class ForeignKeyLinkageTests
                          new ColumnSpec("Pid", JetDataType.Int32, 4, IsFixedLength: true)],
                         relationships: [new RelationshipSpec($"FK{i}", "P", [("Pid", "Id")], true, false, false)]);
             }
-            using var ch = PageChannel.Open(path, readOnly: true);
+            using var ch = PageChannel.Open(path, JetOpenMode.Read);
             List<(string, int)> incoming = [.. ReadLogicalBlocks(ch, new JetCatalog(ch).FindTable("P")!.DefinitionPage)
                 .Where(b => b.FkType == ForeignKeyType.Incoming).Select(b => (b.Name, (int)b.Number))];
 
@@ -118,7 +118,7 @@ public class ForeignKeyLinkageTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "fknoidx-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("P3", [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true)], primaryKey: ["Id"]);
                 db.CreateTable("C3",
@@ -127,7 +127,7 @@ public class ForeignKeyLinkageTests
                     primaryKey: ["Id"],
                     relationships: [new RelationshipSpec("FKni", "P3", [("Pid", "Id")], true, false, false, NoIndex: true)]);
             }
-            using var ch = PageChannel.Open(path, readOnly: true);
+            using var ch = PageChannel.Open(path, JetOpenMode.Read);
             var child = ReadLogicalBlocks(ch, new JetCatalog(ch).FindTable("C3")!.DefinitionPage);
             var parent = ReadLogicalBlocks(ch, new JetCatalog(ch).FindTable("P3")!.DefinitionPage);
             Assert.Equal(ForeignKeyType.OutgoingNoIndex, child.Single(b => b.Name == "FKni").FkType);
@@ -146,7 +146,7 @@ public class ForeignKeyLinkageTests
         try
         {
             int page;
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("S",
                     [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
@@ -155,7 +155,7 @@ public class ForeignKeyLinkageTests
                     relationships: [new RelationshipSpec("fk", "S", [("Mgr", "Id")], true, false, false)]);
                 page = db.Catalog.FindTable("S")!.DefinitionPage;
             }
-            using var ch = PageChannel.Open(path, readOnly: true);
+            using var ch = PageChannel.Open(path, JetOpenMode.Read);
             var blocks = ReadLogicalBlocks(ch, page);
 
             TableDefinition.LogicalIndexSpec outgoing = blocks.Single(b => b.Name == "fk");
@@ -176,7 +176,7 @@ public class ForeignKeyLinkageTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "fkcasc-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("P2", [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true)], primaryKey: ["Id"]);
                 db.CreateTable("C2",
@@ -185,7 +185,7 @@ public class ForeignKeyLinkageTests
                     primaryKey: ["Id"],
                     relationships: [new RelationshipSpec("FKcas", "P2", [("Pid", "Id")], true, CascadeUpdate: true, CascadeDelete: true)]);
             }
-            using var ch = PageChannel.Open(path, readOnly: true);
+            using var ch = PageChannel.Open(path, JetOpenMode.Read);
             var child = ReadLogicalBlocks(ch, new JetCatalog(ch).FindTable("C2")!.DefinitionPage);
             var parent = ReadLogicalBlocks(ch, new JetCatalog(ch).FindTable("P2")!.DefinitionPage);
 
@@ -217,7 +217,7 @@ public class ForeignKeyLinkageTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "fkblock-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("P4", [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true)], primaryKey: ["Id"]);
                 db.CreateTable("C4",
@@ -228,7 +228,7 @@ public class ForeignKeyLinkageTests
             }
 
             // grbit keeps cascade update and delete; the child's block now says no update action and SET NULL.
-            using (var ch = PageChannel.Open(path, readOnly: false))
+            using (var ch = PageChannel.Open(path, JetOpenMode.Default))
             {
                 JetFormatBase fmt = ch.Format;
                 int page = new JetCatalog(ch).FindTable("C4")!.DefinitionPage;

@@ -51,7 +51,7 @@ public class DeleteByteParityTests(ITestOutputHelper output)
             finally { Invoke(quiet, "Close"); }
 
             int pageSize;
-            using (var db = JetDatabase.Open(libredCopy, readOnly: false))
+            using (var db = JetDatabase.Open(libredCopy, JetOpenMode.Default))
             {
                 pageSize = db.Format.PageSize;
                 new QueryEngine(db).ExecuteNonQuery($"DELETE FROM [{Table}] WHERE {Where}");
@@ -97,7 +97,7 @@ public class DeleteByteParityTests(ITestOutputHelper output)
         string orig = TemporaryDatabase.CopyPath(northwind, "delfree-orig-");
         try
         {
-            using (var db = JetDatabase.Open(orig, readOnly: false))
+            using (var db = JetDatabase.Open(orig, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery("CREATE TABLE Filled (Id LONG CONSTRAINT pk PRIMARY KEY, V TEXT(200))");
@@ -127,7 +127,7 @@ public class DeleteByteParityTests(ITestOutputHelper output)
             finally { Invoke(quiet, "Close"); }
 
             int pageSize;
-            using (var db = JetDatabase.Open(libredCopy, readOnly: false))
+            using (var db = JetDatabase.Open(libredCopy, JetOpenMode.Default))
             {
                 pageSize = db.Format.PageSize;
                 new QueryEngine(db).ExecuteNonQuery("DELETE FROM Filled WHERE Id = 0");

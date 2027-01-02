@@ -64,7 +64,7 @@ public class OneToOneRelationshipDaoProbeTest(ITestOutputHelper output)
         string aceOutcome = Outcome(() => throughAce(ace));
         string libredOutcome = Outcome(() =>
         {
-            using var db = JetDatabase.Open(libred, readOnly: false);
+            using var db = JetDatabase.Open(libred, JetOpenMode.Default);
             if (!throughLibRed(db)) throw new InvalidOperationException("LibRed returned false");
         });
         output.WriteLine($"== {label}: ACE {aceOutcome}; LibRed {libredOutcome}");
@@ -186,7 +186,7 @@ public class OneToOneRelationshipDaoProbeTest(ITestOutputHelper output)
         string libred = "";
         string libredOutcome = Outcome(() =>
         {
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             var table = db.Catalog.FindTable(child) ?? throw new InvalidOperationException($"LibRed cannot find {child}.");
             libred = string.Join(", ", table.Indexes.Select(i => $"{i.Name} #{i.RealIndexOrdinal} 0x{(int)i.Flags:X4}")) + " | " +
                      string.Join(", ", db.Catalog.Relationships.Where(r => r.Name.StartsWith("FK_Child", StringComparison.Ordinal))

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Data;
 
 namespace EntityFrameworkCore.Jet.Data
@@ -7,6 +8,7 @@ namespace EntityFrameworkCore.Jet.Data
         : IDisposable
     {
         DataTable GetTables();
+        IReadOnlyList<string> GetProcedureNames();
         DataTable GetColumns();
         DataTable GetIndexes();
         DataTable GetIndexColumns();

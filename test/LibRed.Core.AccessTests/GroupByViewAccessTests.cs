@@ -20,7 +20,7 @@ public class GroupByViewAccessTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "groupby-view-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateView("Subtotals", new ViewSpec(
                     Distinct: false,
                     Columns:

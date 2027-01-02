@@ -196,7 +196,7 @@ public class AceWriteValiditySweepProbeTests(ITestOutputHelper output) : TempDat
         {
             LibRedConnection.CreateDatabase($"Data Source={path}", plan.Collation, plan.Version);
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(db);
                 for (int i = 0; i < steps; i++)

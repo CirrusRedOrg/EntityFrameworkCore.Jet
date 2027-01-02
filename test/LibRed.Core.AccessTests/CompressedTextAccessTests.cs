@@ -66,7 +66,7 @@ public class CompressedTextAccessTests : TempDatabaseTest
         string[] values = ["hello world", singlePage, chainedValue, "一二三"];
 
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "comp-mixed-");
-        using (var database = JetDatabase.Open(path, readOnly: false))
+        using (var database = JetDatabase.Open(path, JetOpenMode.Default))
         {
             database.CreateTable("MemoProbe",
                 [
@@ -87,7 +87,7 @@ public class CompressedTextAccessTests : TempDatabaseTest
                 $"0x{(uint)Storage.LongValueStore.Read(d, format).Storage >> 24:X2} {(d[payload] == 0xFF && d[payload + 1] == 0xFE ? "compressed" : "plain")}"));
 
         // LibRed reads every form back...
-        using (var channel = PageChannel.Open(path, readOnly: true))
+        using (var channel = PageChannel.Open(path, JetOpenMode.Read))
         {
             var catalog = new JetCatalog(channel);
             TableDefinition definition = catalog.FindTable("MemoProbe")!;
@@ -111,7 +111,7 @@ public class CompressedTextAccessTests : TempDatabaseTest
     /// storage flag and the compression marker are visible.</summary>
     private static IEnumerable<byte[]> Descriptors(string path)
     {
-        using var channel = PageChannel.Open(path, readOnly: true);
+        using var channel = PageChannel.Open(path, JetOpenMode.Read);
         TableDefinition definition = new JetCatalog(channel).FindTable("MemoProbe")!;
         ColumnDef column = definition.Columns.Single(c => c.Name == "C");
         var reader = new LongValueStore(channel);
@@ -164,7 +164,7 @@ public class CompressedTextAccessTests : TempDatabaseTest
     {
         bool memo = ddl.Contains("MemoProbe");
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "comp-libred-");
-        using (var database = JetDatabase.Open(path, readOnly: false))
+        using (var database = JetDatabase.Open(path, JetOpenMode.Default))
         {
             database.CreateTable(
                 memo ? "MemoProbe" : "TextProbe",
@@ -184,7 +184,7 @@ public class CompressedTextAccessTests : TempDatabaseTest
     /// column, the 12-byte long-value descriptor for a Memo one.</summary>
     private static byte[] StoredBytes(string path, string columnName)
     {
-        using var channel = PageChannel.Open(path, readOnly: true);
+        using var channel = PageChannel.Open(path, JetOpenMode.Read);
         TableDefinition definition = new JetCatalog(channel).FindTable("TextProbe")
             ?? new JetCatalog(channel).FindTable("MemoProbe")!;
         ColumnDef column = definition.Columns.Single(c => c.Name == columnName);

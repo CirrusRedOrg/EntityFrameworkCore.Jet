@@ -74,10 +74,13 @@ public class QueryNamesAccessTests(ITestOutputHelper output) : TempDatabaseTest
                 "SELECT Árú.Név, Árú!Номер FROM Árú",
                 "SELECT a.Név FROM Árú AS a WHERE a.ΑΒΓ = 3",
                 // Through CInt and IIF: ACE types True and False, and so these, as Int16 where LibRed has a Boolean.
-                "SELECT CInt(Yes) AS A, CInt(No) AS B, CInt(On) AS C, CInt(Off) AS D, CInt(True) AS E, CInt(False) AS F FROM K",
-                "SELECT Yes + 1 AS A, IIF(Not No, 1, 2) AS B, IIF(Yes AND No, 1, 2) AS C, IIF(Yes = True, 1, 2) AS D, IIF(Off = False, 1, 2) AS E FROM K",
+                // K.Key is there because ACE 2016 can crash on a SELECT list that uses no column of its table.
+                "SELECT CInt(Yes) AS A, CInt(No) AS B, CInt(On) AS C, CInt(Off) AS D, CInt(True) AS E, CInt(False) AS F, K.Key FROM K",
+                "SELECT Yes + 1 AS A, IIF(Not No, 1, 2) AS B, IIF(Yes AND No, 1, 2) AS C, IIF(Yes = True, 1, 2) AS D, IIF(Off = False, 1, 2) AS E, K.Key FROM K",
                 "SELECT CustomerID FROM Customers WHERE (CustomerID = 'ALFKI') = Yes",
                 "SELECT CustomerID FROM Customers WHERE On AND CustomerID < 'B'",
+                // A column under a unary plus is an expression, with no name of its own.
+                "SELECT +CustomerID, +Customers.City AS B FROM Customers WHERE CustomerID = 'ALFKI'",
                 // Unqualified, a name that is also a constant is the constant; qualified, it is the column.
                 "SELECT CInt(Yes) AS A, K.Yes AS B, CInt(No) AS C, K.No AS D, CInt(Off) AS E, K.Off AS F, K.On AS G FROM K",
             };
@@ -90,15 +93,16 @@ public class QueryNamesAccessTests(ITestOutputHelper output) : TempDatabaseTest
         }
     }
 
-    // A declared parameter, bound by position in ACE and by name in LibRed.
+    // A declared parameter, bound by position in ACE and by name in LibRed. CustomerID is selected beside each because
+    // ACE 2016 can crash on a SELECT list that uses no column of its table.
     public static TheoryData<string, string> Declared => new()
     {
         { "PARAMETERS [Forms]![f]![c] Long; SELECT CustomerID, Forms!f!c FROM Customers WHERE CustomerID = 'ALFKI'", "Forms!f!c" },
-        { "PARAMETERS Forms!f!c Long; SELECT [Forms]![f]![c] FROM Customers WHERE CustomerID = 'ALFKI'", "Forms!f!c" },
-        { "PARAMETERS Forms!x Long; SELECT Forms!x, Forms.x FROM Customers WHERE CustomerID = 'ALFKI'", "Forms!x" },
-        { "PARAMETERS Forms!f!c Long; SELECT Forms!f.c, Forms.f!c FROM Customers WHERE CustomerID = 'ALFKI'", "Forms!f!c" },
-        { "PARAMETERS Customers!City Long; SELECT Customers!City FROM Customers WHERE CustomerID = 'ALFKI'", "Customers!City" },
-        { "PARAMETERS p Long; SELECT p FROM Customers WHERE CustomerID = 'ALFKI'", "p" },
+        { "PARAMETERS Forms!f!c Long; SELECT [Forms]![f]![c], CustomerID FROM Customers WHERE CustomerID = 'ALFKI'", "Forms!f!c" },
+        { "PARAMETERS Forms!x Long; SELECT Forms!x, Forms.x, CustomerID FROM Customers WHERE CustomerID = 'ALFKI'", "Forms!x" },
+        { "PARAMETERS Forms!f!c Long; SELECT Forms!f.c, Forms.f!c, CustomerID FROM Customers WHERE CustomerID = 'ALFKI'", "Forms!f!c" },
+        { "PARAMETERS Customers!City Long; SELECT Customers!City, CustomerID FROM Customers WHERE CustomerID = 'ALFKI'", "Customers!City" },
+        { "PARAMETERS p Long; SELECT p, CustomerID FROM Customers WHERE CustomerID = 'ALFKI'", "p" },
         { "PARAMETERS [Forms]![f]![c] Long; SELECT CustomerID FROM Orders WHERE OrderID = Forms!f!c + 10247", "Forms!f!c" },
     };
 
@@ -130,17 +134,17 @@ public class QueryNamesAccessTests(ITestOutputHelper output) : TempDatabaseTest
             Invoke(database, "CreateQueryDef", "ByCity", $"PARAMETERS [Forms]![frmMenu]![txtCity] Text ( 20 ); {body}");
             Invoke(database, "Close");
 
-            using (var db = JetDatabase.Open(byLibRed, readOnly: false))
+            using (var db = JetDatabase.Open(byLibRed, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery($"CREATE PROCEDURE ByCity [Forms]![frmMenu]![txtCity] Text(20) AS {body}");
 
             string aceSql, libredSql;
-            using (var db = JetDatabase.Open(byAce, readOnly: true))
+            using (var db = JetDatabase.Open(byAce, JetOpenMode.Read))
             {
                 aceSql = db.Catalog.FindQuery("ByCity")!.Sql!;
                 Assert.Equal("Forms!frmMenu!txtCity", db.Catalog.FindQuery("ByCity")!.Parameters.Single().Name);
                 Assert.Equal(["ALFKI"], new QueryEngine(db).ExecuteQuery("EXECUTE ByCity 'Berlin'").Rows.Select(r => r[0]));
             }
-            using (var db = JetDatabase.Open(byLibRed, readOnly: true))
+            using (var db = JetDatabase.Open(byLibRed, JetOpenMode.Read))
                 libredSql = db.Catalog.FindQuery("ByCity")!.Sql!;
             output.WriteLine($"ACE    {aceSql}\nLibRed {libredSql}");
             Assert.Equal(aceSql, libredSql);
@@ -195,7 +199,7 @@ public class QueryNamesAccessTests(ITestOutputHelper output) : TempDatabaseTest
             }
 
             string libred;
-            using (var database = JetDatabase.Open(path, readOnly: true))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Read))
             {
                 var result = new QueryEngine(database).ExecuteQuery(query, parameters);
                 libred = Describe([.. result.ColumnNames.Zip(result.ColumnTypes, (n, t) => $"{n}:{t.Name}")], result.Rows);

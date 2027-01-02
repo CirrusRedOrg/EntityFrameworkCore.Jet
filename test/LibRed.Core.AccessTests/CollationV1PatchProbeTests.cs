@@ -222,7 +222,7 @@ public class CollationV1PatchProbeTests(ITestOutputHelper output)
     /// <paramref name="columnName"/> leaves every column alone.</summary>
     internal static void Stamp(string path, string tableName, string? columnName, Collation target, bool header = true)
     {
-        using var channel = PageChannel.Open(path, readOnly: false);
+        using var channel = PageChannel.Open(path, JetOpenMode.Default);
         JetFormatBase format = channel.Format;
 
         // Page 0: LANGID at 0x6E, sort id at 0x70, version at 0x71 — but everything from 0x18 is

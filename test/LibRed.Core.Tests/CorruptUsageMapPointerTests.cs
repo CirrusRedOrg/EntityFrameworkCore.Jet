@@ -31,7 +31,7 @@ public class CorruptUsageMapPointerTests
             using (var database = JetDatabase.Open(path))
                 definitionPage = database.Catalog.FindTable("Customers")!.DefinitionPage;
 
-            using (var channel = PageChannel.Open(path, readOnly: false))
+            using (var channel = PageChannel.Open(path, JetOpenMode.Default))
             {
                 byte[] tdef = channel.ReadPage(definitionPage).Span.ToArray();
                 int at = channel.Format.TdefOwnedPagesOffset;

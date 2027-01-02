@@ -101,7 +101,7 @@ public class LongValueCorruptionTests
 
         public Fixture()
         {
-            _database = JetDatabase.Open(_path, readOnly: false);
+            _database = JetDatabase.Open(_path, JetOpenMode.Default);
             Table = _database.OpenTable("Categories");
             Writer = new LongValueStore(Table.Channel);
             Reader = new LongValueStore(Table.Channel);

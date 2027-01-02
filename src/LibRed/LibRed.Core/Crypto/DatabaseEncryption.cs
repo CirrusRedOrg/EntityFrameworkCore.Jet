@@ -19,7 +19,7 @@ namespace LibRed.Crypto;
 /// even when nobody else is attached. Nothing here opens a file: the exclusive handle is the caller's, and the
 /// old password is the one the database was opened under, so neither is passed again.</para>
 /// <code>
-/// using var db = JetDatabase.Open(path, readOnly: false, password: "old", exclusive: true);
+/// using var db = JetDatabase.Open(path, JetOpenMode.ShareExclusive, password: "old");
 /// DatabaseEncryption.ChangePassword(db, "new", AccessEncryption.Agile);
 /// // db is closed; reopen under the new password
 /// </code>
@@ -336,7 +336,7 @@ public static class DatabaseEncryption
         if (!channel.IsExclusive)
             throw new InvalidOperationException(
                 "Changing a database's password or encoding needs it open exclusively: reopen it with "
-                + "JetDatabase.Open(path, readOnly: false, exclusive: true). ACE refuses the same statements on "
+                + "JetDatabase.Open(path, JetOpenMode.ShareExclusive). ACE refuses the same statements on "
                 + "a shared connection.");
         if (channel.IsReadOnly)
             throw new InvalidOperationException("The database is open read-only.");

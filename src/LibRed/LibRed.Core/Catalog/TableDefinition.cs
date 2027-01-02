@@ -89,17 +89,27 @@ public sealed class TableDefinition : Page
     /// for the second. A name that matches two columns is refused here instead.</remarks>
     public ColumnDef? FindColumn(string name)
     {
-        ColumnDef? found = null;
-        foreach (ColumnDef column in Columns)
+        // The columns by name, the first two of each: laid out on the first lookup and again when the columns have
+        // changed. Comparing the name with every column in turn made each clause that names one cost the table's
+        // width, and a catalog table checked for its own columns the width squared.
+        if (_byName is not { } byName || _byNameCount != _columns.Count)
         {
-            if (!Names.Equals(column.Name, name)) continue;
-            if (found is not null)
-                throw new InvalidOperationException(
-                    $"'{name}' names more than one column of '{Name}': '{found.Name}' and '{column.Name}'.");
-            found = column;
+            byName = new Dictionary<string, (ColumnDef First, ColumnDef? Second)>(_columns.Count, Names);
+            foreach (ColumnDef column in _columns)
+                byName[column.Name] = byName.TryGetValue(column.Name, out var held) ? (held.First, held.Second ?? column) : (column, null);
+            _byNameCount = _columns.Count;
+            _byName = byName;
         }
-        return found;
+
+        if (!byName.TryGetValue(name, out var found)) return null;
+        return found.Second is null
+            ? found.First
+            : throw new InvalidOperationException(
+                $"'{name}' names more than one column of '{Name}': '{found.First.Name}' and '{found.Second.Name}'.");
     }
+
+    private Dictionary<string, (ColumnDef First, ColumnDef? Second)>? _byName;
+    private int _byNameCount;
 
     /// <summary>The real index the logical index <paramref name="name"/> names. Found through the logical indexes:
     /// a relationship that shares a named index's data block has no entry of its own in <see cref="Indexes"/>.</summary>
@@ -602,6 +612,7 @@ public sealed class TableDefinition : Page
     private void ReadColumns(PageBuffer buffer, JetFormatBase format, int columnBlock)
     {
         _columns.Clear();
+        _byName = null;
 
         // Pass 1: fixed-size column descriptors.
         var descriptors = new (JetDataType Type, int ColumnId, ColumnFlags Flags, ColumnExtendedFlags ExtFlags, int FixedOffset, int Length, byte Precision, byte Scale, int VariableIndex, Collation Collation)[ColumnCount];
@@ -832,7 +843,7 @@ public sealed class TableDefinition : Page
         indexes ??= [];
         longValueColumns ??= [];
         IEqualityComparer<string> names = JetCatalog.NamesIn(collation);
-        ValidateColumnSpecs(format, specs, names);
+        ValidateColumnSpecs(format, specs);
         // Jet/ACE caps a table at 32 indexes, counting those backing primary keys, unique constraints
         // and relationships (§3.5 index-data blocks, the 0x33 count). Reject rather than write a bad TDEF.
         if (indexes.Count > format.MaxIndexesPerTable)
@@ -906,13 +917,13 @@ public sealed class TableDefinition : Page
     /// <b>18</b> — ACE's default for a bare <c>DECIMAL</c>, and <c>AccessTypeMapper</c>'s — because a 0 on disk leaves
     /// the value with no declared shape and ACE cannot materialise such a column (<c>AceCoreApiShapeProbeTests</c>,
     /// <c>decimal-precision-zero</c>). A Date/Time Extended column's scale is its fractional precision, which DDL
-    /// cannot declare: it is <b>7</b>, as Access's table designer writes it (verified: ACE's SQL DDL writes 0, and
+    /// cannot declare: its default is <b>7</b>, as Access's table designer writes it (verified: ACE's SQL DDL writes 0, and
     /// ACE's UPDATE then stores whole seconds — page-02b §3.4). Elsewhere those bytes are the LANGID.</summary>
     internal static (byte Precision, byte Scale) EffectiveDimensions(ColumnSpec spec) => spec.Type switch
     {
-        JetDataType.FixedPoint when spec.Precision == 0 => (DefaultNumericPrecision, spec.Scale),
-        JetDataType.DateTimeExtended => (spec.Precision, Storage.Types.JetTypeCodec.ExtendedDateTimePrecision),
-        _ => (spec.Precision, spec.Scale),
+        JetDataType.FixedPoint when spec.Precision == 0 => (DefaultNumericPrecision, spec.Scale ?? 0),
+        JetDataType.DateTimeExtended => (spec.Precision, spec.Scale ?? Storage.Types.JetTypeCodec.ExtendedDateTimePrecision),
+        _ => (spec.Precision, spec.Scale ?? 0),
     };
 
     /// <summary>What ACE declares for a bare <c>DECIMAL</c> or <c>NUMERIC</c> — measured, not assumed
@@ -920,12 +931,17 @@ public sealed class TableDefinition : Page
     /// 0: none of the 127 FixedPoint columns across 36 fixtures carries one.</summary>
     private const byte DefaultNumericPrecision = 18;
 
-    /// <summary>A NUMERIC/DECIMAL column's declared precision and scale, which nothing else checked — the width
-    /// check covers only the fixed 17 bytes. <c>AccessTypeMapper</c> enforces this on the SQL path; a direct
-    /// Core caller bypasses it. Precision 0 means "unspecified" (see <see cref="EffectiveDimensions"/>), not zero
-    /// digits, so only a positively wrong declaration is refused.</summary>
-    internal static void ValidateNumericPrecision(ColumnSpec spec)
+    /// <summary>Validates the DATETIME2 field width and scale and the NUMERIC precision and scale
+    /// before writing a descriptor. NUMERIC precision 0 selects the default in <see cref="EffectiveDimensions"/>.</summary>
+    internal static void ValidateDimensions(ColumnSpec spec)
     {
+        if (spec.Type == JetDataType.DateTimeExtended && spec.CalculatedExpression is null)
+        {
+            if (spec.Length != Storage.Types.JetTypeCodec.ExtendedDateTimeLength || !spec.IsFixedLength)
+                throw new NotSupportedException($"Column '{spec.Name}' requires a fixed-length 42-byte Date/Time Extended field.");
+            if (spec.Scale > Storage.Types.JetTypeCodec.ExtendedDateTimePrecision)
+                throw new NotSupportedException($"Column '{spec.Name}' declares a Date/Time Extended precision outside 0 through 7.");
+        }
         if (spec.Type is not JetDataType.FixedPoint || spec.Precision == 0) return;
 
         if (spec.Precision > Storage.Types.JetTypeCodec.MaxNumericPrecision)
@@ -940,23 +956,19 @@ public sealed class TableDefinition : Page
                 + "than the column has in total.");
     }
 
-    private static void ValidateColumnSpecs(JetFormatBase format, IReadOnlyList<ColumnSpec> specs,
-        IEqualityComparer<string> columnNames)
+    private static void ValidateColumnSpecs(JetFormatBase format, IReadOnlyList<ColumnSpec> specs)
     {
         if (specs.Count > format.MaxColumnsPerTable)
             throw new NotSupportedException(
                 $"Table has {specs.Count} columns; a table can have at most {format.MaxColumnsPerTable}.");
 
         var ids = new HashSet<int>();
-        var names = new HashSet<string>(columnNames);
         long fixedBytes = 0;
         int variableColumns = 0, highWater = -1;
         for (int i = 0; i < specs.Count; i++)
         {
             ColumnSpec spec = specs[i];
             ValidateNameLength(spec.Name, "Column", format);
-            if (!names.Add(spec.Name))
-                throw new NotSupportedException($"Column name '{spec.Name}' is used more than once.");
             int id = spec.ColumnId ?? i;
             if (id < 0 || id >= format.MaxColumnsPerTable)
                 throw new NotSupportedException(
@@ -968,7 +980,7 @@ public sealed class TableDefinition : Page
                     $"Column '{spec.Name}' has byte length {spec.Length}, which does not fit the TDEF field.");
             RowCodec.ValidateFieldWidth(spec.Name, spec.Type, spec.Length);
             JetDataTypeVersions.EnsureStorable(spec.Type, format.Version, spec.Name);
-            ValidateNumericPrecision(spec);
+            ValidateDimensions(spec);
             if (spec.OccupiesFixedData)
                 fixedBytes += spec.Length;
             if (!spec.IsFixedLength) variableColumns++;
@@ -994,7 +1006,6 @@ public sealed class TableDefinition : Page
             throw new NotSupportedException(
                 $"Table has {logical.Count} logical indexes; a table can have at most {format.MaxIndexesPerTable}.");
 
-        var columnByName = columns.ToDictionary(c => c.Name, names);
         foreach (IndexSpec index in indexes)
         {
             ValidateNameLength(index.Name, "Index", format);
@@ -1005,7 +1016,7 @@ public sealed class TableDefinition : Page
                 throw new NotSupportedException(
                     $"Index '{index.Name}' spans {index.Columns.Count} columns; an index, and a key built on one, can span at most {format.IndexDataMaxColumns}.");
             foreach (string column in index.Columns)
-                if (!columnByName.ContainsKey(column))
+                if (!columns.Any(c => names.Equals(c.Name, column)))
                     throw new NotSupportedException($"Index '{index.Name}' refers to unknown column '{column}'.");
             ValidateUsageMapPointer(index.UsageMapRow, index.UsageMapPage, $"index '{index.Name}'", allowNull: true);
         }
@@ -1080,13 +1091,11 @@ public sealed class TableDefinition : Page
     /// <summary>Writes the index structures and returns the offset just past them (the definition end).</summary>
     private static int WriteIndexes(byte[] page, JetFormatBase format, IEqualityComparer<string> names, List<ColumnDef> columns, IReadOnlyList<IndexSpec> indexes, IReadOnlyList<LogicalIndexSpec> logical, IReadOnlyList<LongValueColumnSpec> longValueColumns, int dataBlockStart)
     {
-        var columnIdByName = columns.ToDictionary(c => c.Name, c => c.ColumnId, names);
-
         // 1. Index-data blocks: columns, root page, unique flag.
         for (int i = 0; i < indexes.Count; i++)
         {
             IndexSpec index = indexes[i];
-            BuildDataBlock(format, [.. index.Columns.Select(c => (columnIdByName[c], Ascending: true))],
+            BuildDataBlock(format, [.. index.Columns.Select(n => (columns.First(c => names.Equals(c.Name, n)).ColumnId, Ascending: true))],
                 index.RootPage, index.UsageMapRow, index.UsageMapPage,
                 index.IsUnique, ignoreNulls: false, required: index.IsPrimaryKey, complexColumn: false)
                 .CopyTo(page, dataBlockStart + i * format.IndexDataBlockSize);
@@ -1253,7 +1262,7 @@ public sealed class TableDefinition : Page
                 // as ACE's make-table leaves them on the columns after a Decimal (page-02b §3.4).
                 Collation = s.Collation ?? (s.Type == JetDataType.FixedPoint ? Collation.GeneralLegacy
                     : s.Precision != 0 && s.Type is not (JetDataType.Text or JetDataType.Memo)
-                        ? new Collation((CollatingOrder)s.Precision, Version: 0, SortId: s.Scale)
+                        ? new Collation((CollatingOrder)s.Precision, Version: 0, SortId: s.Scale ?? 0)
                     : collation),
                 ComplexId = s.ComplexId,
             });

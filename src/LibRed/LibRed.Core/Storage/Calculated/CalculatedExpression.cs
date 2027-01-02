@@ -9,14 +9,22 @@ internal abstract record CalcNode;
 /// <summary>A literal: number, string, <c>#date#</c>, <c>True</c>/<c>False</c>, or <c>Null</c>.</summary>
 internal sealed record CalcLiteral(object? Value) : CalcNode;
 
-/// <summary>A reference to another column of the same row — <c>[Name]</c> or a bare identifier.</summary>
-internal sealed record CalcColumn(string Name) : CalcNode;
+/// <summary>A reference to another column of the same row — <c>[Name]</c> or a bare identifier. <paramref name="Table"/> is
+/// the bracketed name before it and a <c>.</c> or <c>!</c>, which has to be the table's exactly; a bare one there may be
+/// any name, and is not kept (verified vs ACE, for a table T: <c>Other.Id</c> reads T's Id, <c>[t].[Id]</c> refers to
+/// another table).</summary>
+internal sealed record CalcColumn(string Name, string? Table = null) : CalcNode;
 
 internal sealed record CalcUnary(string Operator, CalcNode Operand) : CalcNode;
 
 internal sealed record CalcBinary(string Operator, CalcNode Left, CalcNode Right) : CalcNode;
 
-internal sealed record CalcCall(string Name, IReadOnlyList<CalcNode> Arguments) : CalcNode;
+internal sealed record CalcCall(string Name, IReadOnlyList<CalcNode> Arguments) : CalcNode
+{
+    /// <summary>The name without a <c>$</c>, upper-cased by ACE's own table, as a query's is: Abſ is no Abs (verified vs
+    /// ACE).</summary>
+    public string Function { get; } = Types.TextFold.Fold(Name.TrimEnd('$'), Types.TextFold.Letters.None, out _);
+}
 
 /// <summary><c>x Is Null</c> / <c>x Is Not Null</c>.</summary>
 internal sealed record CalcIsNull(CalcNode Operand, bool Negated) : CalcNode;
@@ -76,48 +84,109 @@ internal static class CalculatedExpression
     private static readonly HashSet<string> AcceptedDollar = ["LCASE", "LEFT", "MID", "RIGHT", "SPACE", "STR", "STRING", "TRIM", "UCASE"];
 
     /// <summary>Parses <paramref name="expression"/> and checks it is one ACE would accept for a column named
-    /// <paramref name="self"/> over <paramref name="columns"/>.
+    /// <paramref name="self"/>, of type <paramref name="result"/>, of the table named <paramref name="table"/>, over
+    /// <paramref name="columns"/>, each with the type of its values (a calculated one's result type).
+    /// <paramref name="names"/> is how the database's names compare.
     /// <para>Validation is <b>mandatory</b> before writing, not a courtesy: an expression ACE rejects does not
     /// produce a merely odd file, it produces a column ACE refuses to read at all — every SELECT of it raises
     /// "This calculated column contains an invalid expression", and every INSERT leaves the value empty.
     /// Proved by patching the stored property text behind DAO's back (§3.4a).</para></summary>
-    public static CalcNode ParseValidated(string expression, IReadOnlyCollection<string> columns, string self)
+    public static CalcNode ParseValidated(string expression,
+        IReadOnlyCollection<(string Name, Catalog.JetDataType Type)> columns, string self, Catalog.JetDataType result,
+        string table, IEqualityComparer<string> names)
     {
+        var columnNames = new JetTextComparer.SpacedNames(names);
         CalcNode root = Parse(expression);
         Check(root);
+        if (result == Catalog.JetDataType.DateTimeExtended
+            && (IsWrittenNull(root) || GivesExtendedDateTime(root, TypeOf, isResult: true) is null))
+            throw new CalculatedExpressionException(
+                "The expression could not be saved because its result type, such as binary or NULL, is not supported by "
+                + "the server.");
         return root;
+
+        Catalog.JetDataType? TypeOf(string name) => columns.Where(c => columnNames.Equals(c.Name, name))
+            .Select(c => (Catalog.JetDataType?)c.Type).FirstOrDefault();
 
         void Check(CalcNode node)
         {
             switch (node)
             {
-                case CalcColumn c when string.Equals(c.Name, self, StringComparison.OrdinalIgnoreCase):
+                case CalcColumn { Table: { } other } when other != table:
+                    throw new CalculatedExpressionException(
+                        $"The expression cannot be saved because it refers to another table: [{other}].");
+                case CalcColumn c when columnNames.Equals(c.Name, self):
                     throw new CalculatedExpressionException(
                         "The expression cannot be saved because it refers to itself.");
-                case CalcColumn c when !columns.Any(n => string.Equals(n, c.Name, StringComparison.OrdinalIgnoreCase)):
+                case CalcColumn c when TypeOf(c.Name) is null:
                     throw new CalculatedExpressionException(
                         $"The expression cannot be saved because it refers to another table: '{c.Name}' is not "
                         + "a column of this one.");
-                // The name upper-cased by ACE's own table, as a query's is: Abſ is no Abs (verified vs ACE).
-                case CalcCall f when Types.TextFold.Fold(f.Name.TrimEnd('$'), Types.TextFold.Letters.None, out _) is var name
-                    && (!Accepted.Contains(name) || f.Name.EndsWith('$') && !AcceptedDollar.Contains(name)):
+                // Wherever the expression reads it (verified vs ACE, for IsNull([X])).
+                case CalcColumn c when TypeOf(c.Name) is Catalog.JetDataType.Binary or Catalog.JetDataType.BigBinary
+                    or Catalog.JetDataType.Ole or Catalog.JetDataType.Complex:
+                    throw new CalculatedExpressionException(
+                        $"The type of field '{c.Name}' cannot be used as part of a calculated column. Examples of "
+                        + "unsupported types include multi-value and binary fields.");
+                case CalcCall f when !Accepted.Contains(f.Function) || f.Name.EndsWith('$') && !AcceptedDollar.Contains(f.Function):
                     throw new CalculatedExpressionException(
                         $"The expression {f.Name} cannot be used in a calculated column.");
             }
 
             foreach (CalcNode child in Children(node)) Check(child);
         }
-
-        static IEnumerable<CalcNode> Children(CalcNode node) => node switch
-        {
-            CalcUnary u => [u.Operand],
-            CalcBinary b => [b.Left, b.Right],
-            CalcIsNull i => [i.Operand],
-            CalcIn i => [i.Operand, .. i.Values],
-            CalcCall f => f.Arguments,
-            _ => [],
-        };
     }
+
+    /// <summary>Refuses calculated columns that read each other: ACE takes the writes of such a table and refuses every
+    /// read of them (verified).</summary>
+    public static void RefuseCycle(IEnumerable<(string Column, CalcNode Expression)> calculated, IEqualityComparer<string> names)
+    {
+        var reads = new Dictionary<string, IReadOnlySet<string>>(new JetTextComparer.SpacedNames(names));
+        foreach ((string column, CalcNode expression) in calculated) reads[column] = ReferencedColumns(expression);
+        // Those that read no other left are worked out first, and are then no column's reason to wait.
+        while (reads.Where(r => !r.Value.Any(reads.ContainsKey)).Select(r => r.Key).ToList() is { Count: > 0 } ready)
+            ready.ForEach(column => reads.Remove(column));
+        if (reads.Count > 0)
+            throw new CalculatedExpressionException(
+                $"The expression of '{reads.Keys.First()}' cannot be saved because it refers to itself through another calculated column.");
+    }
+
+    public static IEnumerable<CalcNode> Children(CalcNode node) => node switch
+    {
+        CalcUnary u => [u.Operand],
+        CalcBinary b => [b.Left, b.Right],
+        CalcIsNull i => [i.Operand],
+        CalcIn i => [i.Operand, .. i.Values],
+        CalcCall f => f.Arguments,
+        _ => [],
+    };
+
+    /// <summary>Whether <paramref name="node"/>, in a calculated DATETIME2's expression, gives a DATETIME2 itself; null where
+    /// ACE refuses the column, or takes it and then caches an error in every row holding such a value (verified): one
+    /// compared with a written Null but by <c>&lt;&gt;</c>, a result's <c>IIf</c> between one and anything but another or a
+    /// written Null, and one anywhere but as the result, an <c>IIf</c>'s arm, a comparison's side, an <c>Is Null</c>'s or a
+    /// date part's argument. An <c>In</c>, for which ACE has an answer of its own (a Null is <c>In</c> a date), is refused
+    /// with them.</summary>
+    public static bool? GivesExtendedDateTime(CalcNode node, Func<string, Catalog.JetDataType?> typeOf, bool isResult = false)
+    {
+        if (node is CalcColumn column) return typeOf(column.Name) == Catalog.JetDataType.DateTimeExtended;
+        if (node is CalcUnary { Operator: "+" } plus) return GivesExtendedDateTime(plus.Operand, typeOf, isResult);
+        string? function = (node as CalcCall)?.Function;
+        CalcNode[] children = [.. Children(node)];
+        bool writtenNull = children.Any(IsWrittenNull);
+        bool?[] given = [.. children.Select((child, i) => GivesExtendedDateTime(child, typeOf, isResult && function == "IIF" && i > 0))];
+        if (given.Contains(null)) return null;
+        if (!given.Contains(true)) return false;
+        if (function == "IIF" && given[0] == false) return isResult && given.Skip(1).Contains(false) && !writtenNull ? null : true;
+        return node is CalcIsNull or CalcBinary { Operator: "<>", Right: CalcLiteral { Value: null } }
+            || node is CalcBinary { Operator: "=" or "<>" or "<" or ">" or "<=" or ">=" } && !writtenNull
+            || function is "YEAR" or "MONTH" or "DAY" or "HOUR" or "MINUTE" or "SECOND" or "WEEKDAY" ? false : null;
+    }
+
+    /// <summary>A written Null, one under a plus, or an <c>IIf</c> between two.</summary>
+    private static bool IsWrittenNull(CalcNode node) => node is CalcLiteral { Value: null }
+        || node is CalcUnary { Operator: "+" } plus && IsWrittenNull(plus.Operand)
+        || node is CalcCall { Function: "IIF" } f && f.Arguments.Skip(1).All(IsWrittenNull);
 
     /// <summary>Rewrites <c>`backtick`</c>-quoted identifiers into the <c>[bracket]</c> form Access's
     /// expression service understands, leaving the rest of the text alone.
@@ -163,16 +232,19 @@ internal static class CalculatedExpression
         return result.ToString();
     }
 
-    /// <summary>Repoints every reference to <paramref name="oldName"/> at <paramref name="newName"/>, leaving
-    /// the rest of the text byte-identical. Renaming a column a calculated expression reads without this
-    /// leaves a dangling reference, and ACE then fails every read of that column — the table is effectively
-    /// broken by an operation that looked unrelated.
+    /// <summary>Repoints every reference to the column <paramref name="oldName"/>, or with <paramref name="table"/> to the
+    /// table of that name (<see cref="CalcColumn"/>), at <paramref name="newName"/>, leaving the rest of the text
+    /// byte-identical. <paramref name="names"/> is how the database's names compare. Renaming a column a calculated
+    /// expression reads without this leaves a dangling reference, and ACE then fails every read of that column — the
+    /// table is effectively broken by an operation that looked unrelated.
     /// <para>Textual rather than a re-emit from the parse tree, because the parse tree cannot reproduce the
     /// author's spacing or bracketing. It walks the same lexical structure the tokeniser does, so a name
     /// inside a string or <c>#date#</c> literal is left alone, and a bare word followed by <c>(</c> is a
     /// function call rather than a column.</para></summary>
-    public static string RenameColumnReference(string expression, string oldName, string newName)
+    public static string RenameColumnReference(string expression, string oldName, string newName,
+        IEqualityComparer<string> names, bool table)
     {
+        var columnNames = new JetTextComparer.SpacedNames(names);
         var result = new System.Text.StringBuilder(expression.Length);
         int i = 0;
         while (i < expression.Length)
@@ -192,7 +264,7 @@ internal static class CalculatedExpression
             {
                 string inner = expression[(i + 1)..close];
                 result.Append('[')
-                      .Append(Matches(inner) ? newName : inner)
+                      .Append((table ? inner == oldName && IsQualifierEnd(expression, close + 1) : IsColumn(inner, close + 1)) ? newName : inner)
                       .Append(']');
                 i = close + 1;
                 continue;
@@ -205,7 +277,7 @@ internal static class CalculatedExpression
                 int after = i;
                 while (after < expression.Length && char.IsWhiteSpace(expression[after])) after++;
                 bool isCall = after < expression.Length && expression[after] == '(';
-                result.Append(!isCall && Matches(word) ? Bracketed(newName) : word);
+                result.Append(!table && !isCall && IsColumn(word, i) ? Bracketed(newName) : word);
                 continue;
             }
             result.Append(c);
@@ -213,7 +285,7 @@ internal static class CalculatedExpression
         }
         return result.ToString();
 
-        bool Matches(string candidate) => string.Equals(candidate, oldName, StringComparison.OrdinalIgnoreCase);
+        bool IsColumn(string candidate, int end) => columnNames.Equals(candidate, oldName) && !IsQualifierEnd(expression, end);
     }
 
     /// <summary><paramref name="name"/> as a reference writes it: bare while it is a plain identifier, bracketed
@@ -223,25 +295,11 @@ internal static class CalculatedExpression
         && name.All(ch => char.IsLetterOrDigit(ch) || ch == '_')
             ? name : $"[{name}]";
 
-    public static IReadOnlySet<string> ReferencedColumns(CalcNode node)
-    {
-        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        Walk(node);
-        return names;
+    public static IReadOnlySet<string> ReferencedColumns(CalcNode node) =>
+        References(node).Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        void Walk(CalcNode n)
-        {
-            switch (n)
-            {
-                case CalcColumn c: names.Add(c.Name); break;
-                case CalcUnary u: Walk(u.Operand); break;
-                case CalcBinary b: Walk(b.Left); Walk(b.Right); break;
-                case CalcCall f: foreach (CalcNode a in f.Arguments) Walk(a); break;
-                case CalcIsNull i: Walk(i.Operand); break;
-                case CalcIn i: Walk(i.Operand); foreach (CalcNode v in i.Values) Walk(v); break;
-            }
-        }
-    }
+    public static IEnumerable<CalcColumn> References(CalcNode node) =>
+        node is CalcColumn column ? [column] : Children(node).SelectMany(References);
 
     // ---------------------------------------------------------------- parsing
 
@@ -338,7 +396,7 @@ internal static class CalculatedExpression
     private static CalcNode ParseUnary(List<Token> t, ref int p)
     {
         if (IsOperator(t, p, "-") && !IsSignedNumber(t, p)) { p++; return new CalcUnary("-", ParseUnary(t, ref p)); }
-        if (IsOperator(t, p, "+")) { p++; return ParseUnary(t, ref p); }
+        if (IsOperator(t, p, "+")) { p++; return new CalcUnary("+", ParseUnary(t, ref p)); }
         return ParsePower(t, ref p);
     }
 
@@ -398,7 +456,7 @@ internal static class CalculatedExpression
 
             case TokenKind.Bracketed:
                 p++;
-                return new CalcColumn(token.Text);
+                return new CalcColumn(token.Text, token.Table);
 
             case TokenKind.Punctuation when token.Text == "(":
                 {
@@ -521,15 +579,28 @@ internal static class CalculatedExpression
 
     private enum TokenKind { Number, String, Date, Bracketed, Identifier, Keyword, Operator, Punctuation }
 
-    private readonly record struct Token(TokenKind Kind, string Text, bool AfterSpace = false);
+    private readonly record struct Token(TokenKind Kind, string Text, bool AfterSpace = false, string? Table = null);
 
     private static readonly string[] Keywords = ["And", "Or", "Not", "Is", "Null", "Like", "In", "True", "False"];
+
+    /// <summary>The words that are no table's name unless bracketed (verified vs ACE, over every reserved word of its
+    /// SQL and VBA).</summary>
+    private static readonly HashSet<string> NoTable = new(Keywords, StringComparer.OrdinalIgnoreCase)
+    {
+        "Alike", "All", "Any", "Between", "Eqv", "Exists", "IIf", "Imp", "Mod", "No", "Off", "On", "Select", "Some", "Xor", "Yes",
+    };
+
+    /// <summary>Whether the name ending at <paramref name="end"/> is a table's before a column's: a <c>.</c> or <c>!</c> is
+    /// against both (verified vs ACE: with a space on either side it is a syntax error).</summary>
+    private static bool IsQualifierEnd(string text, int end) => end + 1 < text.Length && text[end] is '.' or '!'
+        && (text[end + 1] == '[' || char.IsLetter(text[end + 1]));
 
     private static List<Token> Tokenise(string text)
     {
         var tokens = new List<Token>();
         int i = 0;
-        bool spaced = false;
+        bool spaced = false, qualified = false;
+        string? table = null;
         while (i < text.Length)
         {
             char c = text[i];
@@ -539,8 +610,10 @@ internal static class CalculatedExpression
             {
                 int end = text.IndexOf(']', i + 1);
                 if (end < 0) throw new CalculatedExpressionException("Unclosed '[' in expression.");
-                tokens.Add(new Token(TokenKind.Bracketed, text[(i + 1)..end]));
+                string name = text[(i + 1)..end];
                 i = end + 1;
+                if (!qualified && IsQualifierEnd(text, i)) { qualified = true; table = name; i++; continue; }
+                tokens.Add(new Token(TokenKind.Bracketed, name, Table: table));
             }
             else if (c is '"' or '\'')
             {
@@ -593,7 +666,10 @@ internal static class CalculatedExpression
                 if (i < text.Length && text[i] == '$') i++;
                 string word = text[start..i];
                 bool keyword = Keywords.Contains(word, StringComparer.OrdinalIgnoreCase);
-                tokens.Add(new Token(keyword ? TokenKind.Keyword : TokenKind.Identifier, word));
+                if (!qualified && c != '_' && !NoTable.Contains(word) && IsQualifierEnd(text, i)) { qualified = true; i++; continue; }
+                // After a table's name it is a column's, whatever the word (verified vs ACE: T.Left reads a column Left).
+                tokens.Add(new Token(qualified ? TokenKind.Bracketed : keyword ? TokenKind.Keyword : TokenKind.Identifier,
+                    word, Table: table));
             }
             else if (c is '<' or '>' && i + 1 < text.Length && (text[i + 1] is '=' or '>'))
             {
@@ -612,7 +688,8 @@ internal static class CalculatedExpression
             }
             else throw new CalculatedExpressionException($"Unexpected character '{c}' in expression.");
             tokens[^1] = tokens[^1] with { AfterSpace = spaced };
-            spaced = false;
+            spaced = qualified = false;
+            table = null;
         }
         return tokens;
     }

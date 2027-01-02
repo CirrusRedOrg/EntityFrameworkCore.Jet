@@ -25,7 +25,7 @@ public class LegacyJetPasswordTests
 
     /// <summary>Opens the database the way every operation here requires — writable and exclusive.</summary>
     private static JetDatabase OpenExclusive(string path, string? password = null) =>
-        JetDatabase.Open(path, readOnly: false, password: password, exclusive: true);
+        JetDatabase.Open(path, JetOpenMode.ShareExclusive, password: password);
 
     /// <summary>The Access-output fixtures: <c>2002plain.mdb</c> plus copies of it with each password set by
     /// Access itself. They are deliberately not committed, so this is located by convention (or the
@@ -350,7 +350,7 @@ public class LegacyJetPasswordTests
         try
         {
             byte[] before = File.ReadAllBytes(tmp);
-            using (var shared = JetDatabase.Open(tmp, readOnly: false))
+            using (var shared = JetDatabase.Open(tmp, JetOpenMode.Default))
             {
                 var refused = Assert.Throws<InvalidOperationException>(
                     () => DatabaseEncryption.SetJetEncoding(shared));

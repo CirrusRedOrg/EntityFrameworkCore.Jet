@@ -18,7 +18,7 @@ public class UpdateTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE T (Id counter PRIMARY KEY, N long, S text(200), M memo)");
             for (int i = 0; i < 3; i++) e.ExecuteNonQuery($"INSERT INTO T (N, S, M) VALUES ({i}, 'short{i}', 'm{i}')");
@@ -55,7 +55,7 @@ public class UpdateTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE T (Id counter PRIMARY KEY, A text(255), B text(255), C text(255))");
             string mid = new('m', 80), big = new('X', 255);
@@ -80,7 +80,7 @@ public class UpdateTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE W (A long PRIMARY KEY, B text(255), C text(255))");
             string narrow = new('n', 100), big = new('X', 255);
@@ -116,7 +116,7 @@ public class UpdateTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE T (Id long PRIMARY KEY, N long)");
             for (int i = 1; i <= 5; i++) e.ExecuteNonQuery($"INSERT INTO T (Id, N) VALUES ({i}, {i * 10})");

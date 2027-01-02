@@ -133,15 +133,21 @@ public sealed class PageChannel : IDisposable
     /// Opens a database file, sniffs its Jet/ACE version from page 0 and resolves the matching
     /// <see cref="JetFormatBase"/>.
     /// </summary>
-    /// <remarks><c>exclusive</c> takes the file for this channel alone (<c>FileShare.None</c>), the equivalent of ACE's
-    /// <c>Mode=Share Exclusive</c>: the open fails while anyone else holds the file — with ACE's 3704 naming the lock file's
-    /// first record, or its 3045 when there is none (<see cref="JetUserRegistration.RefusedOpen"/>) — and nobody else can
-    /// open it until this channel closes. Off by default, because the ordinary state of a Jet database is shared. Operations
-    /// that rewrite the whole file — changing a password or the page encoding — require it, exactly as ACE requires an
-    /// exclusive connection for the same statements.</remarks>
-    public static PageChannel Open(string path, bool readOnly = true, string? password = null,
-        ILockManager? locks = null, bool exclusive = false)
+    /// <remarks><see cref="JetOpenMode.ShareExclusive"/> takes the file for this channel alone (<c>FileShare.None</c>), as
+    /// ACE's <c>Mode=Share Exclusive</c> does: the open fails while anyone else holds the file — with ACE's 3704 naming the
+    /// lock file's first record, or its 3045 when there is none (<see cref="JetUserRegistration.RefusedOpen"/>) — and
+    /// nobody else can open it until this channel closes. <see cref="JetOpenMode.ShareDenyWrite"/> keeps out writers
+    /// alone. Operations that rewrite the whole file — changing a password or the page encoding — require
+    /// <see cref="JetOpenMode.ShareExclusive"/>, exactly as ACE requires an exclusive connection for the same
+    /// statements.</remarks>
+    public static PageChannel Open(string path, JetOpenMode mode = JetOpenMode.Read, string? password = null,
+        ILockManager? locks = null)
     {
+        bool readOnly = mode is JetOpenMode.Read or JetOpenMode.ShareDenyWrite;
+        bool exclusive = mode is JetOpenMode.ShareDenyWrite or JetOpenMode.ShareExclusive;
+        // A writable shared open made as asked is refused where the default one takes what can be had (measured: DAO's
+        // and Mode=ReadWrite's against a connection with no Mode).
+        bool asAsked = mode == JetOpenMode.ReadWrite;
         // A Jet/ACE file is a shared-file database, so the default is to share read+write; coexisting handles stay coherent
         // through one per-file write-through pool (PageCache). A shared open, read-only included, opens the file and then
         // registers the channel as a Jet user of it, in ACE's order, as each ACE connection is one (locking.md §3); an
@@ -155,7 +161,8 @@ public sealed class PageChannel : IDisposable
         JetFormatBase? known = null;   // the format, once read from the stream the channel keeps
         FileStream stream;
         if (exclusive)
-            stream = OpenFile(path, readOnly, FileShare.None) ?? throw new IOException(JetUserRegistration.RefusedOpen(path));
+            stream = OpenFile(path, readOnly, readOnly ? FileShare.Read : FileShare.None)
+                ?? throw new IOException(JetUserRegistration.RefusedOpen(path));
         else if (OpenFile(path, readOnly, FileShare.ReadWrite) is { } shared)
         {
             stream = shared;
@@ -171,6 +178,10 @@ public sealed class PageChannel : IDisposable
                 {
                     stream.Dispose();
                     if (readOnly) throw new IOException(JetUserRegistration.CouldNotLockFileMessage);
+                    if (asAsked)
+                        throw new IOException(unavailable == LockFileUnavailable.InUse
+                            ? JetUserRegistration.CouldNotLockFileMessage
+                            : JetUserRegistration.CannotOpenOrWriteMessage(JetLockFile.PathFor(path, detected.IsAccdb)));
                     FileStream? alone = unavailable == LockFileUnavailable.InUse ? OpenFile(path, readOnly: false, FileShare.None) : null;
                     exclusive = alone is not null;
                     readOnly = alone is null;
@@ -187,7 +198,7 @@ public sealed class PageChannel : IDisposable
         else
         {
             string refusal = JetUserRegistration.RefusedOpen(path);
-            if (readOnly) throw new IOException(refusal);
+            if (readOnly || asAsked) throw new IOException(refusal);
             stream = OpenFile(path, readOnly: true, FileShare.Read) ?? throw new IOException(JetUserRegistration.RefusedOpen(path));
             readOnly = true;
         }

@@ -23,7 +23,7 @@ public class RelocationSlotWidthTests
     private static string CreateStoreWithRelocations()
     {
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "relocw-");
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         db.CreateTable("R",
             [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true, IsNullable: false),
              new ColumnSpec("Nm", JetDataType.Text, 100, IsFixedLength: false),
@@ -72,7 +72,7 @@ public class RelocationSlotWidthTests
         string path = CreateStoreWithRelocations();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             Table table = db.OpenTable("R");
             PageChannel channel = table.Channel;
             JetFormatBase format = channel.Format;
@@ -107,7 +107,7 @@ public class RelocationSlotWidthTests
         string path = CreateStoreWithRelocations();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             Table table = db.OpenTable("R");
             PageChannel channel = table.Channel;
             (int pageNumber, _, int offset, int length) = FirstOverflowSlot(table);
@@ -141,7 +141,7 @@ public class RelocationSlotWidthTests
         string path = CreateStoreWithRelocations();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             Table table = db.OpenTable("R");
             (_, _, int offset, _) = FirstOverflowSlot(table);
 
@@ -161,7 +161,7 @@ public class RelocationSlotWidthTests
     [Fact]
     public void The_northwind_system_storage_table_can_be_read()
     {
-        using var db = JetDatabase.Open(TestDatabases.NorthwindAccdb, readOnly: true);
+        using var db = JetDatabase.Open(TestDatabases.NorthwindAccdb, JetOpenMode.Read);
         Table table = db.OpenTable("MSysAccessStorage");
         Assert.NotEmpty(table.Rows().ToList());
     }

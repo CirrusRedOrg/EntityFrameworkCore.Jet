@@ -34,7 +34,7 @@ public class ColumnAlterBroaderAccessTests(ITestOutputHelper output) : TempDatab
         Exception? aceError;
         using (var c = AceTestDatabase.Open(ace)) aceError = Record.Exception(() => Exec(c, alter));
         Exception? libredError;
-        using (var db = JetDatabase.Open(libred, readOnly: false))
+        using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
             libredError = Record.Exception(() => new QueryEngine(db).ExecuteNonQuery(alter));
         output.WriteLine($"{relationship}: ACE={aceError?.Message ?? "accepted"}; LibRed={libredError?.Message ?? "accepted"}");
         Assert.Equal(aceError is null, libredError is null);
@@ -88,7 +88,7 @@ public class ColumnAlterBroaderAccessTests(ITestOutputHelper output) : TempDatab
         Exception? aceError;
         using (var connection = AceTestDatabase.Open(ace)) aceError = Record.Exception(() => Exec(connection, sql));
         Exception? libredError;
-        using (var db = JetDatabase.Open(libred, readOnly: false))
+        using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
             libredError = Record.Exception(() => new QueryEngine(db).ExecuteNonQuery(sql));
         output.WriteLine($"ACE: {aceError?.Message ?? "accepted"}; LibRed: {libredError?.Message ?? "accepted"}");
         Assert.Equal(aceError is null, libredError is null);

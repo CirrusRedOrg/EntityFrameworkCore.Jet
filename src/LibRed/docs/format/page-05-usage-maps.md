@@ -351,23 +351,25 @@ Any page set in the released-pages map is likewise **never allocated**, and at t
 merged into the free map and the map is left empty — by a close that did nothing else, too: one open and close of a
 file whose released map holds a page sets it free and clears the map (verified). Before that merge, the close sizes
 the map to cover every page released; a close beside another user sizes it the same way for the pages it sets in
-it (verified; pages 1,489–1,494 into a 69-byte record starting at page 0 give start page 1,488, 69 bytes). An inline record that already covers them stays as it is. Otherwise:
+it (verified; pages 1,489–1,494 into a 69-byte record starting at page 0 give start page 1,488, 69 bytes).
 
-- **Move its window.** A record that marks no page, asked for pages that all lie past its window, takes the
-  lowest of them rounded down to a multiple of 8 as its start page and keeps its length, as every inline map is
-  re-based (§9): a table's two pages at the end of a 718-page file give start page 712 in a record still 69
-  bytes long; pages 664–669 give start page 664 and the same 69 bytes, though lengthening would have taken only 89.
-  It is then lengthened from there when the pages
-  run on past the moved window — pages 716–717 and 1,320–1,321 give start page 712 and an 85-byte record.
-- **Lengthen it.** A record that marks a page, or is asked for a page inside its window too, keeps its start page
-  and grows, never shrinks, to the shortest that covers the highest page released: 5 header bytes plus
-  `roundUp(⌈(highest + 1 − start) / 8⌉, 4)` bitmap bytes — a table on pages 414–615 gives an 85-byte record from
-  page 0; page 569 a 77-byte record, page 728 a 97-byte one; pages below 512 released with pages up to 1,969 a
-  253-byte one. The record grows only while its holder keeps **4 bytes free**, the same limit as the free map's
-  growth below.
-- **Move its window instead**, when that is too long: the start page becomes the lowest page released rounded
-  down to a multiple of 8, and the record is sized the same way from there — pages 32,819–33,825 released into a
-  69-byte record starting at page 0 give start page 32,816 and a 133-byte record.
+**How an inline record is sized.** From a window's start page, the record keeps its length and takes the released
+pages from that start up, lowest first: each one past what the record covers takes it to cover **seven pages past
+that page** — 5 header bytes plus `roundUp(⌈(page + 8 − start) / 8⌉, 4)` bitmap bytes — and the pages that then
+covers take it no further. It never shrinks, and a record that already covers every page released stays as it is.
+Measured from page 0 with low pages released alongside: one page released at 664 leaves 84 bitmap bytes and at 665
+88; a run 664–670 leaves 84 and 665–671 88 (the lowest page decides, not the highest); page 663 with 702–703 leaves
+92, and 690 with 729–730 96 (690 takes it to 88, then 729 past that); a table emptied with no WHERE, its data page at
+607, leaves 80; pages below 512 with pages up to 1,969 give a 253-byte record. In order of preference:
+
+- **Lengthen it** — only when its window already reaches the lowest page released: sized as above from its own
+  start page, while its holder keeps **4 bytes free**, the same limit as the free map's growth below.
+- **Move its window.** When every page released lies past the window, or lengthening is too long, the start page
+  becomes the lowest page released rounded down to a multiple of 8, and the record is sized as above from there,
+  keeping its length — pages 664–669 released into a 69-byte record starting at page 0 give start page 664 and the
+  same 69 bytes; pages 32,819–33,825 give start page 32,816 and a 133-byte record; a 602-page table released from
+  590 gives start page 584 and an 81-byte record, from 591 85. Over contiguous pages each one past the record's
+  reach starts a new word, so the record ends at the word holding the highest page.
 - **Convert it to reference form.** When even the moved window is too long:
   1. the inline record grows at its old start just far enough to cover the highest released page it can reach
      — at most 4,005 bytes beside a 69-byte free map, covering 32,000 pages — and the released pages it covers
@@ -411,10 +413,15 @@ these that applies:
    runs through the selected bitmap, then later bitmap slots, skipping a slot with no bitmap page; it does not
    wrap back to an earlier bitmap.
 3. **An owner group** — for a table's data or a B-tree at eight pages or more, or with a reference-form owned
-   map; the data map and each B-tree map cross that boundary independently. The owner continues in its current
-   8-page group, then takes the lowest **fully free aligned** 8-page group anywhere in the global map, earlier
-   bitmaps included, holding that group's other free pages privately. Partly used groups are skipped, so the
-   file can grow while free pages remain below it.
+   map; the data map and each B-tree map cross that boundary independently. A B-tree continues in the 8-page
+   group of its last page. A table's data takes the lowest of **its own groups** — an aligned 8-page group
+   holding some of its pages and otherwise only free ones — with a page free: a group that also holds another
+   owner's page (a long-value page, a definition, another table's row) is passed over, its free pages
+   included, and the group of the data's highest page is not preferred. It does so in a fresh session and
+   again each time the group it holds runs out, one own group after another. Either then takes the lowest
+   **fully free aligned** 8-page group anywhere in the global map, earlier bitmaps included, holding that
+   group's other free pages privately. Partly used groups are skipped, so the file can grow while free pages
+   remain below it.
 4. **A B-tree works two groups** — its **current** group, whose free remainder it holds, and its **other**
    group, the one it left last, whose remainder is back in the free map. For a new **leaf**:
    - when the table's data has moved to another 8-page group since the index's previous page, the leaf takes
@@ -429,7 +436,9 @@ these that applies:
    window covers them.
 
 Unused shared-reservation pages return to the free map at close; an owner's unused group pages return at
-statement commit. A reference-form global map's selected bitmap is kept across requests and reset at reopen.
+statement commit. A version ACE adds to an append-only memo's history is a statement of its own in this: once it is
+written the flat table's and its indexes' unused group pages go back, and the writing statement's owners keep theirs
+(verified for an `INSERT`; after an `UPDATE` of many rows the placement still differs from ACE's). A reference-form global map's selected bitmap is kept across requests and reset at reopen.
 
 **A rollback keeps the shared reservation (measured).** When a transaction, a nested transaction or a failed
 statement is rolled back, its writes go but the session's reservation stays, cleared bits and all, and is not

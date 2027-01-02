@@ -34,7 +34,7 @@ public class WideMemoUsageMapAccessTests(ITestOutputHelper output) : TempDatabas
         }
 
         string libredPath = NewWideMemoDatabase();
-        using (var database = JetDatabase.Open(libredPath, readOnly: false))
+        using (var database = JetDatabase.Open(libredPath, JetOpenMode.Default))
             database.CreateIndex("WideMemo", "IxKey", [("Key", false)]);
 
         string ace = Layout(acePath);
@@ -53,7 +53,7 @@ public class WideMemoUsageMapAccessTests(ITestOutputHelper output) : TempDatabas
     public void An_index_added_to_a_populated_wide_memo_table_is_readable_by_ace()
     {
         string path = NewWideMemoDatabase();
-        using (var database = JetDatabase.Open(path, readOnly: false))
+        using (var database = JetDatabase.Open(path, JetOpenMode.Default))
         {
             var table = database.OpenTable("WideMemo");
             for (int i = 1; i <= 20; i++)
@@ -79,7 +79,7 @@ public class WideMemoUsageMapAccessTests(ITestOutputHelper output) : TempDatabas
     public void A_table_whose_memo_columns_fit_keeps_the_new_index_on_the_primary_page()
     {
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "narrowmemo-libred-");
-        using (var database = JetDatabase.Open(path, readOnly: false))
+        using (var database = JetDatabase.Open(path, JetOpenMode.Default))
         {
             database.CreateTable("NarrowMemo", Specs(memoColumns: 1), primaryKey: ["Id"]);
             database.CreateIndex("NarrowMemo", "IxKey", [("Key", false)]);
@@ -92,7 +92,7 @@ public class WideMemoUsageMapAccessTests(ITestOutputHelper output) : TempDatabas
     private static string NewWideMemoDatabase()
     {
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "widememo-libred-");
-        using var database = JetDatabase.Open(path, readOnly: false);
+        using var database = JetDatabase.Open(path, JetOpenMode.Default);
         database.CreateTable("WideMemo", Specs(WideMemoColumns), primaryKey: ["Id"]);
         return path;
     }
@@ -120,7 +120,7 @@ public class WideMemoUsageMapAccessTests(ITestOutputHelper output) : TempDatabas
     /// allocate in a slightly different order, so the numbers differ where the shape must not.</summary>
     private static string Layout(string path, string table = "WideMemo")
     {
-        using var channel = PageChannel.Open(path, readOnly: true);
+        using var channel = PageChannel.Open(path, JetOpenMode.Read);
         JetFormatBase format = channel.Format;
         TableDefinition def = new JetCatalog(channel).FindTable(table)!;
 

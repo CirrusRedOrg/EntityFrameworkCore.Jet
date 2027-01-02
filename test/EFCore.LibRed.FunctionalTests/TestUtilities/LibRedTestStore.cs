@@ -86,26 +86,28 @@ namespace EntityFrameworkCore.LibRed.FunctionalTests.TestUtilities
 
         protected override async Task InitializeAsync(Func<DbContext> createContext, Func<DbContext, Task>? seed, Func<DbContext, Task>? clean)
         {
-            if (CreateDatabase(clean))
+            if (!await CleanDatabaseAsync(clean))
             {
-                if (_scriptPath != null)
+                return;
+            }
+
+            if (_scriptPath != null)
+            {
+                ExecuteScript(await File.ReadAllTextAsync(_scriptPath));
+            }
+            else
+            {
+                using var context = createContext();
+                await context.Database.EnsureCreatedResilientlyAsync();
+
+                if (_initScript != null)
                 {
-                    ExecuteScript(await File.ReadAllTextAsync(_scriptPath));
+                    ExecuteScript(_initScript);
                 }
-                else
+
+                if (seed != null)
                 {
-                    using var context = createContext();
-                    await context.Database.EnsureCreatedResilientlyAsync();
-
-                    if (_initScript != null)
-                    {
-                        ExecuteScript(_initScript);
-                    }
-
-                    if (seed != null)
-                    {
-                        await seed(context);
-                    }
+                    await seed(context);
                 }
             }
         }
@@ -118,7 +120,10 @@ namespace EntityFrameworkCore.LibRed.FunctionalTests.TestUtilities
                 ? builder.UseLibRed(ConnectionString, b => b.ApplyConfiguration().UseShortTextForSystemString())
                 : builder.UseLibRed(Connection, b => b.ApplyConfiguration().UseShortTextForSystemString());
 
-        private bool CreateDatabase(Func<DbContext, Task>? clean)
+        // As EF's SqlServerTestStore: an existing database is cleaned, never deleted. Test classes that share a
+        // fixture share one non-shared store file, and the other class's fixture keeps its store - and so the
+        // file - open until that class finishes, so deleting it failed with "being used by another process".
+        private async Task<bool> CleanDatabaseAsync(Func<DbContext, Task>? clean)
         {
             var connectionString = CreateConnectionString(Name);
 
@@ -130,25 +135,18 @@ namespace EntityFrameworkCore.LibRed.FunctionalTests.TestUtilities
                     //return false;
                 }
 
-                //Call DeleteDatabase(). If you get IOException, wait 1 sec then retry, up to a max of 3 times
-                int retryCount = 0;
-                while (true)
+                CloseStoreConnection();
+
+                await using var context = new DbContext(
+                    AddProviderOptions(new DbContextOptionsBuilder().EnableServiceProviderCaching(false)).Options);
+                await CleanAsync(context);
+
+                if (clean != null)
                 {
-                    try
-                    {
-                        DeleteDatabase();
-                        break;
-                    }
-                    catch (IOException)
-                    {
-                        if (++retryCount >= 3)
-                        {
-                            throw;
-                        }
-                        Thread.Sleep(1000);
-                    }
+                    await clean(context);
                 }
-                
+
+                return true;
             }
 
             LibRedConnection.CreateDatabase(connectionString);
@@ -213,11 +211,21 @@ namespace EntityFrameworkCore.LibRed.FunctionalTests.TestUtilities
 
         public void DeleteDatabase()
         {
+            CloseStoreConnection();
+            LibRedConnection.DropDatabase(CreateConnectionString(Name));
+        }
+
+        // A connection sees another connection's schema changes only after ACE's PageTimeout (5 s): measured, a
+        // connection opened before another one recreated a table and its index still failed DROP INDEX on it 2 s
+        // later ("Cannot find table or constraint") and succeeded after 5 s, while one opened after the change
+        // succeeded at once. The store's connection outlives the tests that recreate the file's tables, so it is
+        // closed before the file is cleaned or deleted, and whatever opens next reads the catalog as it now is.
+        private void CloseStoreConnection()
+        {
             if (ConnectionState != ConnectionState.Closed)
             {
                 CloseConnection();
             }
-            LibRedConnection.DropDatabase(CreateConnectionString(Name));
         }
 
         public override void OpenConnection()

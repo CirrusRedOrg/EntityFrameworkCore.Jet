@@ -21,7 +21,7 @@ public class AccentCollationAccessTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "accent-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var t = db.OpenTable("Customers");
                 var values = new object?[t.Definition.Columns.Count];

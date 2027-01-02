@@ -25,7 +25,7 @@ public class AddIndexToPopulatedTableAccessTests
             { c.CommandText = "CREATE TABLE Region2 (RegionID LONG, RegionDescription TEXT(50))"; c.ExecuteNonQuery(); }
 
             // LibRed seeds rows, THEN adds the primary key (the order Northwind uses).
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var t = db.OpenTable("Region2");
                 t.Insert([1, "Eastern"]);
@@ -84,7 +84,7 @@ public class AddIndexToPopulatedTableAccessTests
             using (var c = conn.CreateCommand())
             { c.CommandText = "CREATE TABLE Big (Id LONG, Payload TEXT(20))"; c.ExecuteNonQuery(); }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var t = db.OpenTable("Big");
                 for (int i = 1; i <= n; i++) t.Insert([i, $"row{i}"]);

@@ -23,7 +23,7 @@ public class AceSmuggledColRefDefaultTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "smug-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateTable("T",
                 [
                     new ColumnSpec("K", JetDataType.Int32, 4, IsFixedLength: true),

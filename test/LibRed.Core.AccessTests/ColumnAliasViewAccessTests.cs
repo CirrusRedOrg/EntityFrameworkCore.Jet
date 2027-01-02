@@ -20,7 +20,7 @@ public class ColumnAliasViewAccessTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "colalias-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateView("CustLines", new ViewSpec(
                     Distinct: false,
                     Columns:

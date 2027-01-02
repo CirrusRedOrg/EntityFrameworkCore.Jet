@@ -452,7 +452,7 @@ public class MixedKindComparisonAccessTests(ITestOutputHelper output) : TempData
     /// other is a fault, and fails the test.</summary>
     private static string[] LibRed(string path, string[] setup, string[] queries, object? parameter)
     {
-        using var database = JetDatabase.Open(path, readOnly: false);
+        using var database = JetDatabase.Open(path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         var made = new List<string>();
         foreach (string statement in setup)

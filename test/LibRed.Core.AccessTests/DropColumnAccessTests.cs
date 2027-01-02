@@ -61,7 +61,7 @@ public class DropColumnAccessTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "dropcol-lr-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("T2",
                 [
@@ -104,7 +104,7 @@ public class DropColumnAccessTests
                 "CREATE TABLE T (A LONG, B TEXT(20), C LONG, D TEXT(20))",
                 "INSERT INTO T (A,B,C,D) VALUES (1,'bee',10,'dee')");
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 Assert.True(db.DropColumn("T", "B")); // middle variable column, via LibRed
 
             Ace(path, "ALTER TABLE T ADD COLUMN E TEXT(20)", "ALTER TABLE T ADD COLUMN F LONG",

@@ -20,7 +20,7 @@ public class RefActionAccessTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "ri-ace-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("P", [new("Id", JetDataType.Int32, 4, IsFixedLength: true)], primaryKey: ["Id"]);
                 db.CreateTable("C",

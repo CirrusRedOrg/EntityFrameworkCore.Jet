@@ -15,16 +15,31 @@ public class LibRedRelationalConnection(RelationalConnectionDependencies depende
     : RelationalConnection(dependencies), ILibRedRelationalConnection
 {
     protected override DbConnection CreateDbConnection()
+        => new LibRedConnection { ConnectionString = ConnectionString };
+
+    // The DUAL table is detected on every open, not when the connection is created: a context given its
+    // connection (UseLibRed(DbConnection)) never calls CreateDbConnection, and one handed an already-open
+    // connection never opens it either, so neither left the generator a name to emit.
+    /// <inheritdoc />
+    public override bool Open(bool errorsExpected = false)
     {
-        var connection = new LibRedConnection { ConnectionString = ConnectionString };
-        if (Dependencies.ContextOptions.FindExtension<LibRedOptionsExtension>()?.SqlMode == LibRedSqlMode.Compatible)
-        {
-            connection.StateChange += (_, e) =>
-            {
-                if (e.CurrentState == ConnectionState.Open)
-                    JetDualTable.DetectedName = connection.HasDualTable ? LibRedConnection.DualTableName : "";
-            };
-        }
-        return connection;
+        var opened = base.Open(errorsExpected);
+        DetectDualTable();
+        return opened;
+    }
+
+    /// <inheritdoc />
+    public override async Task<bool> OpenAsync(CancellationToken cancellationToken, bool errorsExpected = false)
+    {
+        var opened = await base.OpenAsync(cancellationToken, errorsExpected).ConfigureAwait(false);
+        DetectDualTable();
+        return opened;
+    }
+
+    private void DetectDualTable()
+    {
+        if (Dependencies.ContextOptions.FindExtension<LibRedOptionsExtension>()?.SqlMode == LibRedSqlMode.Compatible
+            && DbConnection is LibRedConnection { State: ConnectionState.Open } connection)
+            JetDualTable.DetectedName = connection.HasDualTable ? LibRedConnection.DualTableName : "";
     }
 }

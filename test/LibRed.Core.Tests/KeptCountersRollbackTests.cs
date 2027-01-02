@@ -15,7 +15,7 @@ public class KeptCountersRollbackTests
     {
         using var copy = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "libred-keptcounters-");
         var locks = new FailOnDemandLockManager();
-        using var channel = PageChannel.Open(copy.Path, readOnly: false, locks: locks);
+        using var channel = PageChannel.Open(copy.Path, JetOpenMode.Default, locks: locks);
         int offset = channel.Format.TdefLastAutoNumberOffset;
         int Counter() => BinaryPrimitives.ReadInt32LittleEndian(channel.ReadPage(MSysObjectsDefinitionPage).Span[offset..]);
         int original = Counter();

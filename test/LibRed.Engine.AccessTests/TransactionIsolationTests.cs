@@ -116,8 +116,8 @@ public class TransactionIsolationTests : TempDatabaseTest
             CreateWideWriterTable(path);
             AssertRowsAreOnDifferentPages(path, 1, 12);
 
-            using var firstDb = JetDatabase.Open(path, readOnly: false);
-            using var secondDb = JetDatabase.Open(path, readOnly: false);
+            using var firstDb = JetDatabase.Open(path, JetOpenMode.Default);
+            using var secondDb = JetDatabase.Open(path, JetOpenMode.Default);
             var first = new QueryEngine(firstDb);
             var second = new QueryEngine(secondDb);
 
@@ -141,7 +141,7 @@ public class TransactionIsolationTests : TempDatabaseTest
         string path = FreshDb();
         try
         {
-            using (var setupDb = JetDatabase.Open(path, readOnly: false))
+            using (var setupDb = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var setup = new QueryEngine(setupDb);
                 setup.ExecuteNonQuery("CREATE TABLE SamePageWriters (Id LONG PRIMARY KEY, A TEXT(100))");
@@ -153,8 +153,8 @@ public class TransactionIsolationTests : TempDatabaseTest
                 Assert.Equal(locations[1], locations[2]);
             }
 
-            using var firstDb = JetDatabase.Open(path, readOnly: false);
-            using var secondDb = JetDatabase.Open(path, readOnly: false);
+            using var firstDb = JetDatabase.Open(path, JetOpenMode.Default);
+            using var secondDb = JetDatabase.Open(path, JetOpenMode.Default);
             var first = new QueryEngine(firstDb);
             var second = new QueryEngine(secondDb);
             first.ExecuteNonQuery("BEGIN TRANSACTION");
@@ -190,8 +190,8 @@ public class TransactionIsolationTests : TempDatabaseTest
             CreateWideWriterTable(path);
             AssertRowsAreOnDifferentPages(path, 1, 12);
 
-            using var firstDb = JetDatabase.Open(path, readOnly: false);
-            using var secondDb = JetDatabase.Open(path, readOnly: false);
+            using var firstDb = JetDatabase.Open(path, JetOpenMode.Default);
+            using var secondDb = JetDatabase.Open(path, JetOpenMode.Default);
             var first = new QueryEngine(firstDb);
             var second = new QueryEngine(secondDb);
             first.ExecuteNonQuery("BEGIN TRANSACTION");
@@ -246,8 +246,8 @@ public class TransactionIsolationTests : TempDatabaseTest
         {
             CreateWideWriterTable(path);
             AssertRowsAreOnDifferentPages(path, 1, 12);
-            using var outerDb = JetDatabase.Open(path, readOnly: false);
-            using var otherDb = JetDatabase.Open(path, readOnly: false);
+            using var outerDb = JetDatabase.Open(path, JetOpenMode.Default);
+            using var otherDb = JetDatabase.Open(path, JetOpenMode.Default);
             var outer = new QueryEngine(outerDb);
             var other = new QueryEngine(otherDb);
 
@@ -276,8 +276,8 @@ public class TransactionIsolationTests : TempDatabaseTest
         try
         {
             CreateWideWriterTable(path);
-            using var outerDb = JetDatabase.Open(path, readOnly: false);
-            using var otherDb = JetDatabase.Open(path, readOnly: false);
+            using var outerDb = JetDatabase.Open(path, JetOpenMode.Default);
+            using var otherDb = JetDatabase.Open(path, JetOpenMode.Default);
             var outer = new QueryEngine(outerDb);
             var other = new QueryEngine(otherDb);
 
@@ -310,8 +310,8 @@ public class TransactionIsolationTests : TempDatabaseTest
         string path = FreshDb();
         try
         {
-            using (var firstDb = JetDatabase.Open(path, readOnly: false))
-            using (var secondDb = JetDatabase.Open(path, readOnly: false))
+            using (var firstDb = JetDatabase.Open(path, JetOpenMode.Default))
+            using (var secondDb = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var first = new QueryEngine(firstDb);
                 var second = new QueryEngine(secondDb);
@@ -364,8 +364,8 @@ public class TransactionIsolationTests : TempDatabaseTest
         string path = FreshDb();
         try
         {
-            using var firstDb = JetDatabase.Open(path, readOnly: false);
-            using var secondDb = JetDatabase.Open(path, readOnly: false);
+            using var firstDb = JetDatabase.Open(path, JetOpenMode.Default);
+            using var secondDb = JetDatabase.Open(path, JetOpenMode.Default);
             var first = new QueryEngine(firstDb);
             var second = new QueryEngine(secondDb);
 
@@ -410,7 +410,7 @@ public class TransactionIsolationTests : TempDatabaseTest
 
     private static void CreateWideWriterTable(string path)
     {
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         var e = new QueryEngine(db);
         e.ExecuteNonQuery(
             "CREATE TABLE WideWriters (Id LONG PRIMARY KEY, K TEXT(40), A TEXT(255), B TEXT(255), " +

@@ -17,7 +17,7 @@ public class StringComparisonTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE One (Id LONG)");
             e.ExecuteNonQuery("INSERT INTO One (Id) VALUES (1)");
@@ -64,7 +64,7 @@ public class StringComparisonTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE C (Id LONG, City VARCHAR(20))");
             e.ExecuteNonQuery("INSERT INTO C (Id, City) VALUES (1, 'London')");

@@ -34,10 +34,25 @@ public sealed class JetTextComparer : IEqualityComparer<string>
     public static JetTextComparer ForNames(Collation collation) =>
         NameComparers.GetOrAdd(collation, c => new JetTextComparer(c, keepKeys: true));
 
+    /// <summary>Names as <paramref name="names"/> compares them, and ending in as many spaces, which the collation does
+    /// not weigh: how a row write matches a property's owner to a column, finding its <c>DefaultValue</c>,
+    /// <c>Required</c> and <c>AllowZeroLength</c> (verified vs ACE: case, width, kana type and <c>ß</c> for <c>ss</c>
+    /// fold; a long s, a soft hyphen and a space more or fewer at the end do not), and how a calculated column's
+    /// expression matches the columns it names (verified: width, kana type, <c>ß</c> and a space).</summary>
+    internal sealed class SpacedNames(IEqualityComparer<string> names) : IEqualityComparer<string>
+    {
+        public bool Equals(string? x, string? y) =>
+            x is null || y is null ? x is null && y is null
+                : TrailingSpaces(x) == TrailingSpaces(y) && names.Equals(x, y);
+
+        public int GetHashCode(string text) => names.GetHashCode(text);
+    }
+
     private readonly LocaleTailoring? _tailoring;
     private readonly bool _version1;
     private readonly bool _encodable;
     private readonly ConcurrentDictionary<string, (byte[] Key, int Hash)>? _keys;
+    private int _kept;
 
     private JetTextComparer(Collation collation, bool keepKeys)
     {
@@ -51,7 +66,12 @@ public sealed class JetTextComparer : IEqualityComparer<string>
     private (byte[] Key, int Hash) Kept(string text)
     {
         if (_keys!.TryGetValue(text, out var kept)) return kept;
-        if (_keys.Count >= 4096) _keys.Clear();
+        // Counted here: the dictionary's own Count takes every lock it has, for each name met the first time.
+        if (Interlocked.Increment(ref _kept) > 4096)
+        {
+            _keys.Clear();
+            _kept = 1;
+        }
         byte[] key = Key(text);
         var hash = new HashCode();
         hash.AddBytes(key);

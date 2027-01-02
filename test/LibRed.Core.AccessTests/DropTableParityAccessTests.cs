@@ -99,7 +99,7 @@ public class DropTableParityAccessTests(ITestOutputHelper output) : TempDatabase
         }
 
         string libred = TemporaryDatabase.CopyPath(start, "droppar-lib-");
-        using (var db = JetDatabase.Open(libred, readOnly: false))
+        using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
         {
             Assert.True(db.DropTable("A"));
             Assert.True(db.DropTable("C"));
@@ -168,7 +168,7 @@ public class DropTableParityAccessTests(ITestOutputHelper output) : TempDatabase
 
         string libred = TemporaryDatabase.CopyPath(start, "droppar-lib-");
         foreach (string table in tables)
-            using (var db = JetDatabase.Open(libred, readOnly: false))
+            using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
                 Assert.True(db.DropTable(table));
 
         output.WriteLine($"{label}: comparing {new FileInfo(ace).Length / Format.PageSize} pages");

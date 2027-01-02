@@ -99,7 +99,7 @@ public class DecimalKeyEncodingTests
                 })
                     using (var c = conn.CreateCommand()) { c.CommandText = sql; c.ExecuteNonQuery(); }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var table = db.OpenTable("DKey");
                 var def = table.Definition;

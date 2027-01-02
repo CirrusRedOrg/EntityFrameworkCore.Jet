@@ -32,7 +32,7 @@ public class ConcurrentAllocationTests
         try
         {
             CreateTable(path);
-            using (var db = JetDatabase.Open(path, readOnly: false, exclusive: true))
+            using (var db = JetDatabase.Open(path, JetOpenMode.ShareExclusive))
                 DatabaseEncryption.SetPassword(db, password, AccessEncryption.Agile);
 
             RunConflictAndRetry(path, password);
@@ -44,8 +44,8 @@ public class ConcurrentAllocationTests
 
     private static void RunConflictAndRetry(string path, string? password = null)
     {
-        using var firstDb = JetDatabase.Open(path, readOnly: false, password: password);
-        using var secondDb = JetDatabase.Open(path, readOnly: false, password: password);
+        using var firstDb = JetDatabase.Open(path, JetOpenMode.Default, password: password);
+        using var secondDb = JetDatabase.Open(path, JetOpenMode.Default, password: password);
         var first = new QueryEngine(firstDb);
         var second = new QueryEngine(secondDb);
         int committedPages = firstDb.OpenTable("ConcurrentAlloc").Channel.PageCount;
@@ -95,7 +95,7 @@ public class ConcurrentAllocationTests
 
     private static void CreateTable(string path)
     {
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         var e = new QueryEngine(db);
         e.ExecuteNonQuery("CREATE TABLE ConcurrentAlloc (Id COUNTER PRIMARY KEY, K TEXT(30), M MEMO)");
         e.ExecuteNonQuery("CREATE UNIQUE INDEX UX_ConcurrentAlloc_K ON ConcurrentAlloc (K)");

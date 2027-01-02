@@ -23,7 +23,7 @@ public class AlterPrimaryKeyAccessTests
             using (var c = conn.CreateCommand())
             { c.CommandText = "CREATE TABLE CCDemo (CustomerID TEXT(10), CustomerTypeID TEXT(10))"; c.ExecuteNonQuery(); }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateIndex("CCDemo", "PK_CCDemo",
                     [("CustomerID", false), ("CustomerTypeID", false)], isUnique: true, isPrimary: true);
 

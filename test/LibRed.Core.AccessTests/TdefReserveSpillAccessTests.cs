@@ -34,7 +34,7 @@ public class TdefReserveSpillAccessTests : TempDatabaseTest
         }
 
         string libred = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "tdefspill-lib-");
-        using (var db = JetDatabase.Open(libred, readOnly: false))
+        using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
         {
             db.CreateTable("L", Names(columns, longerName).Select(n => new ColumnSpec(n, JetDataType.Int32, 4, IsFixedLength: true)).ToArray());
             db.OpenTable("L").Insert([7, .. Enumerable.Repeat<object?>(null, columns - 1)]);

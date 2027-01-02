@@ -20,7 +20,7 @@ public class DistinctViewAccessTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "distinct-view-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateView("QO2", new ViewSpec(
                     Distinct: true,
                     Columns: [new ViewColumnSpec("Customers.CustomerID", null), new ViewColumnSpec("Customers.CompanyName", null), new ViewColumnSpec("Customers.City", null), new ViewColumnSpec("Customers.Country", null)],

@@ -27,7 +27,7 @@ public class WideTableAccessTests
             for (int i = 0; i < n; i++)
                 cols.Add(new ColumnSpec($"Col{i}", JetDataType.Text, 50 * 2, IsFixedLength: false));
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateTable("Wide", cols, primaryKey: ["Id"]);
 
             using var conn = OpenOleDb(path);
@@ -61,7 +61,7 @@ public class WideTableAccessTests
             for (int i = 0; i < n; i++)
                 cols.Add(new ColumnSpec($"M{i}", JetDataType.Memo, 0, IsFixedLength: false));
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateTable("WideMemo", cols, primaryKey: ["Id"]);
 
             using (var conn = OpenOleDb(path))

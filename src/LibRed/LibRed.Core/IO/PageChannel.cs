@@ -290,7 +290,8 @@ public sealed class PageChannel : IDisposable
 
     // ----- What the channel is.
 
-    /// <summary>Whether this channel holds the file to itself — see the <c>exclusive</c> argument to <see cref="Open"/>.
+    /// <summary>Whether this channel keeps others out of the file — everyone (<see cref="JetOpenMode.ShareExclusive"/>) or
+    /// writers (<see cref="JetOpenMode.ShareDenyWrite"/>).
     /// Rewriting the file as a whole is only allowed on such a channel.</summary>
     public bool IsExclusive { get; }
 

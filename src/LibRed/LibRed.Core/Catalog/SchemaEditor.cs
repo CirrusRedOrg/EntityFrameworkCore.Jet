@@ -1571,6 +1571,9 @@ internal sealed class SchemaEditor(PageChannel channel, JetCatalog catalog, Coll
         // ACE's rename locks the table's definition page after the catalog row's page and MSysObjects' index page, and
         // writes it with them though no byte of it changes — inside a transaction at its commit (measured: DAO's
         // TableDef.Name, alone and in a workspace transaction) — as a design change's definition page (WriteTdef).
+        // Where connections share the file as no Jet users there is no such write to make: the page is not the
+        // transaction's, and another connection's commit of it is no conflict with the rename.
+        if (_channel.UserNumber is null && !_channel.IsExclusive) return true;
         _channel.LockAtCommit(table.DefinitionPage);
         _channel.WritePage(table.DefinitionPage, _channel.ReadPageShared(table.DefinitionPage).Span, parsed: null, rewrite: true);
         return true;

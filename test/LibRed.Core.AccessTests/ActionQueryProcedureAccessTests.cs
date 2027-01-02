@@ -31,7 +31,7 @@ public class ActionQueryProcedureAccessTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "action-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateActionQuery("MakeZ", new ActionQuerySpec(
                     ActionQueryKind.DataDefinition, DdlSql: "CREATE TABLE ZZLib (Id LONG, Nm TEXT(50))"));

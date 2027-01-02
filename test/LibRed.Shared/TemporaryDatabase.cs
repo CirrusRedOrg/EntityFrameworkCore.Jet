@@ -85,7 +85,7 @@ public sealed class TemporaryDatabase : IDisposable
     /// the length of the run rather than forever.</summary>
     public static JetDatabase OpenTracked(string path, bool readOnly = false, string? password = null)
     {
-        JetDatabase database = JetDatabase.Open(path, readOnly, password);
+        JetDatabase database = JetDatabase.Open(path, readOnly ? JetOpenMode.Read : JetOpenMode.Default, password);
         Track(path);
         // Per-test bucket AND the process-wide bag, exactly as Track does for paths: the bucket closes the
         // handle when the test ends, the bag is the backstop for a class that has not opted into
@@ -110,31 +110,35 @@ public sealed class TemporaryDatabase : IDisposable
     /// tracked and is swept at process exit instead.</summary>
     public static void Delete(string path)
     {
-        if (!File.Exists(path))
+        // The database's lock file goes with it. A user deletes it on closing only when it finds nobody else
+        // connected, so ACE and LibRed closing together can each still see the other and both leave it behind —
+        // the race ACE has with itself, which a test run would otherwise leave in %TEMP%. Deleting a lock file a live
+        // user still holds open fails, and is left to the next attempt or the process-exit sweep.
+        // The path stays tracked until both are gone.
+        string[] files = [path, System.IO.Path.ChangeExtension(path, ".laccdb"), System.IO.Path.ChangeExtension(path, ".ldb")];
+        for (var attempt = 0; ; attempt++)
         {
-            TrackedPaths.TryRemove(path, out _);
-            return;
-        }
-
-        for (var attempt = 0; attempt < 4; attempt++)
-        {
-            try
+            bool remaining = false;
+            foreach (string file in files)
             {
-                File.Delete(path);
+                if (!File.Exists(file)) continue;
+                try { File.Delete(file); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { remaining = true; }
+            }
+            if (!remaining)
+            {
                 TrackedPaths.TryRemove(path, out _);
                 return;
             }
-            catch (IOException)
-            {
-                Thread.Sleep(25 * (attempt + 1));
-            }
+            if (attempt == 3) return;
+            Thread.Sleep(25 * (attempt + 1));
         }
     }
 
     public JetDatabase Open(bool readOnly = false, string? password = null)
     {
         if (_database is not null) throw new InvalidOperationException("The temporary database is already open.");
-        return _database = JetDatabase.Open(Path, readOnly, password);
+        return _database = JetDatabase.Open(Path, readOnly ? JetOpenMode.Read : JetOpenMode.Default, password);
     }
 
     /// <summary>Leaves the file behind for post-failure inspection and returns its path.</summary>

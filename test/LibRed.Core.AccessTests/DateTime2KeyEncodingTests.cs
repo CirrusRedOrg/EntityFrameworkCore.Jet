@@ -54,13 +54,13 @@ public class DateTime2KeyEncodingTests
         Assert.SkipUnless(AceTestDatabase.SupportsColumnType(TestDatabases.NorthwindAccdb, "DATETIME2"),
             AceTestDatabase.UnsupportedColumnTypeReason("DATETIME2"));
         using var native = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "dt2-native-");
-        using (var db = JetDatabase.Open(native.Path, readOnly: false))
+        using (var db = JetDatabase.Open(native.Path, JetOpenMode.Default))
             db.CreateTable("EKey", [new("Id", JetDataType.Int32, 4, true), new("K", JetDataType.DateTimeExtended, 42, true, Scale: scale)]);
         using var managed = TemporaryDatabase.CopyOf(native.Path, "dt2-managed-");
 
         string[] inputs = ["2020-02-29 05:06:07.1234567", "1899-12-30 00:00:00", "9999-12-31 23:59:59.9999999"];
         using (var connection = AceTestDatabase.Open(native.Path))
-        using (var db = JetDatabase.Open(managed.Path, readOnly: false))
+        using (var db = JetDatabase.Open(managed.Path, JetOpenMode.Default))
         {
             Table table = db.OpenTable("EKey");
             Assert.Equal(scale, table.Definition.RequireColumn("K").Scale);
@@ -82,7 +82,7 @@ public class DateTime2KeyEncodingTests
         Assert.Equal(Snapshot(native.Path), Snapshot(managed.Path));
 
         using (var connection = AceTestDatabase.Open(native.Path))
-        using (var db = JetDatabase.Open(managed.Path, readOnly: false))
+        using (var db = JetDatabase.Open(managed.Path, JetOpenMode.Default))
         {
             Table table = db.OpenTable("EKey");
             var rows = table.Rows().WithIds().ToArray();
@@ -186,7 +186,7 @@ public class DateTime2KeyEncodingTests
         Assert.SkipUnless(AceTestDatabase.SupportsColumnType(TestDatabases.NorthwindAccdb, "DATETIME2"),
             AceTestDatabase.UnsupportedColumnTypeReason("DATETIME2"));
         using var native = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "dt2-round-");
-        using (var db = JetDatabase.Open(native.Path, readOnly: false))
+        using (var db = JetDatabase.Open(native.Path, JetOpenMode.Default))
             db.CreateTable("EKey", [new("Id", JetDataType.Int32, 4, true), new("K", JetDataType.DateTimeExtended, 42, true)]);
         using var managed = TemporaryDatabase.CopyOf(native.Path, "dt2-round-");
         string[] inputs =
@@ -199,7 +199,7 @@ public class DateTime2KeyEncodingTests
             "9999-12-31 23:59:59.99999995",
         ];
         using (var connection = AceTestDatabase.Open(native.Path))
-        using (var db = JetDatabase.Open(managed.Path, readOnly: false))
+        using (var db = JetDatabase.Open(managed.Path, JetOpenMode.Default))
         {
             Table table = db.OpenTable("EKey");
             for (int i = 0; i < inputs.Length; i++)
@@ -212,7 +212,7 @@ public class DateTime2KeyEncodingTests
         }
         Assert.Equal(Snapshot(native.Path), Snapshot(managed.Path));
         using (var connection = AceTestDatabase.Open(native.Path))
-        using (var db = JetDatabase.Open(managed.Path, readOnly: false))
+        using (var db = JetDatabase.Open(managed.Path, JetOpenMode.Default))
         {
             Exec(connection, "UPDATE EKey SET K=K");
             Table table = db.OpenTable("EKey");
@@ -237,11 +237,11 @@ public class DateTime2KeyEncodingTests
         Assert.SkipUnless(AceTestDatabase.SupportsColumnType(TestDatabases.NorthwindAccdb, "DATETIME2"),
             AceTestDatabase.UnsupportedColumnTypeReason("DATETIME2"));
         using var native = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "dt2-text-");
-        using (var db = JetDatabase.Open(native.Path, readOnly: false))
+        using (var db = JetDatabase.Open(native.Path, JetOpenMode.Default))
             db.CreateTable("EKey", [new("Id", JetDataType.Int32, 4, true), new("K", JetDataType.DateTimeExtended, 42, true)]);
         using var managed = TemporaryDatabase.CopyOf(native.Path, "dt2-text-");
         using (var connection = AceTestDatabase.Open(native.Path))
-        using (var db = JetDatabase.Open(managed.Path, readOnly: false))
+        using (var db = JetDatabase.Open(managed.Path, JetOpenMode.Default))
         {
             Table table = db.OpenTable("EKey");
             try { Exec(connection, $"INSERT INTO EKey (Id,K) VALUES (1,'{text}')"); }
@@ -286,7 +286,7 @@ public class DateTime2KeyEncodingTests
         Assert.SkipUnless(AceTestDatabase.SupportsColumnType(TestDatabases.NorthwindAccdb, "DATETIME2"),
             AceTestDatabase.UnsupportedColumnTypeReason("DATETIME2"));
         using var native = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "dt2-alter-");
-        using (var db = JetDatabase.Open(native.Path, readOnly: false))
+        using (var db = JetDatabase.Open(native.Path, JetOpenMode.Default))
             db.EnsureFormatAtLeast(Formats.JetVersion.Version17_2019);
         using (var connection = AceTestDatabase.Open(native.Path))
         {
@@ -299,7 +299,7 @@ public class DateTime2KeyEncodingTests
         using var managed = TemporaryDatabase.CopyOf(native.Path, "dt2-alter-");
         using (var connection = AceTestDatabase.Open(native.Path))
             Exec(connection, "ALTER TABLE EKey ALTER COLUMN K DATETIME2");
-        using (var db = JetDatabase.Open(managed.Path, readOnly: false))
+        using (var db = JetDatabase.Open(managed.Path, JetOpenMode.Default))
             db.AlterColumn("EKey", "K", new("K", JetDataType.DateTimeExtended, 42, true, Scale: 0));
         using var expected = JetDatabase.Open(native.Path);
         using var actual = JetDatabase.Open(managed.Path);
@@ -315,7 +315,7 @@ public class DateTime2KeyEncodingTests
         Assert.SkipUnless(AceTestDatabase.SupportsColumnType(TestDatabases.NorthwindAccdb, "DATETIME2"),
             AceTestDatabase.UnsupportedColumnTypeReason("DATETIME2"));
         using var native = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "dt2-from-date-");
-        using (var db = JetDatabase.Open(native.Path, readOnly: false))
+        using (var db = JetDatabase.Open(native.Path, JetOpenMode.Default))
         {
             db.EnsureFormatAtLeast(Formats.JetVersion.Version17_2019);
             db.CreateTable("EKey", [new("Id", JetDataType.Int32, 4, true), new("K", JetDataType.DateTime, 8, true)]);
@@ -329,7 +329,7 @@ public class DateTime2KeyEncodingTests
         using var managed = TemporaryDatabase.CopyOf(native.Path, "dt2-from-date-");
         using (var connection = AceTestDatabase.Open(native.Path))
             Exec(connection, "ALTER TABLE EKey ALTER COLUMN K DATETIME2");
-        using (var db = JetDatabase.Open(managed.Path, readOnly: false))
+        using (var db = JetDatabase.Open(managed.Path, JetOpenMode.Default))
             db.AlterColumn("EKey", "K", new("K", JetDataType.DateTimeExtended, 42, true, Scale: 0));
         Assert.Equal(Snapshot(native.Path), Snapshot(managed.Path));
     }
@@ -340,7 +340,7 @@ public class DateTime2KeyEncodingTests
         Assert.SkipUnless(AceTestDatabase.SupportsColumnType(TestDatabases.NorthwindAccdb, "DATETIME2"),
             AceTestDatabase.UnsupportedColumnTypeReason("DATETIME2"));
         using var native = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "dt2-leaves-");
-        using (var db = JetDatabase.Open(native.Path, readOnly: false))
+        using (var db = JetDatabase.Open(native.Path, JetOpenMode.Default))
             db.EnsureFormatAtLeast(Formats.JetVersion.Version17_2019);
         using (var connection = AceTestDatabase.Open(native.Path))
         {
@@ -355,7 +355,7 @@ public class DateTime2KeyEncodingTests
         }
         using var managed = TemporaryDatabase.CopyOf(native.Path, "dt2-leaves-");
         using (var connection = AceTestDatabase.Open(native.Path))
-        using (var db = JetDatabase.Open(managed.Path, readOnly: false))
+        using (var db = JetDatabase.Open(managed.Path, JetOpenMode.Default))
         {
             Exec(connection, "CREATE INDEX IX_K ON EKey (K)");
             db.CreateIndex("EKey", "IX_K", [("K", false)]);
@@ -418,7 +418,7 @@ public class DateTime2KeyEncodingTests
         Assert.SkipUnless(AceTestDatabase.SupportsColumnType(TestDatabases.NorthwindAccdb, "DATETIME2"),
             AceTestDatabase.UnsupportedColumnTypeReason("DATETIME2"));
         using var native = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "dt2-convert-");
-        using (var db = JetDatabase.Open(native.Path, readOnly: false))
+        using (var db = JetDatabase.Open(native.Path, JetOpenMode.Default))
             db.EnsureFormatAtLeast(Formats.JetVersion.Version17_2019);
         using (var connection = AceTestDatabase.Open(native.Path))
         {
@@ -428,7 +428,7 @@ public class DateTime2KeyEncodingTests
             if (selfAssign) Exec(connection, "UPDATE EKey SET K=K");
         }
         using var managed = TemporaryDatabase.CopyOf(native.Path, "dt2-convert-");
-        using var ours = JetDatabase.Open(managed.Path, readOnly: false);
+        using var ours = JetDatabase.Open(managed.Path, JetOpenMode.Default);
         ColumnDef target = ours.OpenTable("Shape").Definition.RequireColumn("K");
         var spec = new ColumnSpec("K", target.Type, target.Length, target.IsFixedLength, Precision: target.Precision, Scale: target.Scale);
         using (var connection = AceTestDatabase.Open(native.Path))
@@ -456,7 +456,7 @@ public class DateTime2KeyEncodingTests
         dynamic? engine = AceTestDatabase.CreateDaoEngine();
         Assert.SkipUnless(engine is not null, "DAO is required to write the recordset fixture.");
         using var native = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "dt2-recordset-");
-        using (var db = JetDatabase.Open(native.Path, readOnly: false))
+        using (var db = JetDatabase.Open(native.Path, JetOpenMode.Default))
             db.EnsureFormatAtLeast(Formats.JetVersion.Version17_2019);
         using (var connection = AceTestDatabase.Open(native.Path))
         {
@@ -498,7 +498,7 @@ public class DateTime2KeyEncodingTests
 
         using var managed = TemporaryDatabase.CopyOf(native.Path, "dt2-recordset-");
         using (var connection = AceTestDatabase.Open(native.Path))
-        using (var db = JetDatabase.Open(managed.Path, readOnly: false))
+        using (var db = JetDatabase.Open(managed.Path, JetOpenMode.Default))
         {
             Exec(connection, "CREATE UNIQUE INDEX IX_K ON EKey (K)");
             db.CreateIndex("EKey", "IX_K", [("K", false)], isUnique: true);
@@ -508,7 +508,7 @@ public class DateTime2KeyEncodingTests
         Assert.Equal(Snapshot(native.Path), Snapshot(managed.Path));
 
         using (var connection = AceTestDatabase.Open(native.Path))
-        using (var db = JetDatabase.Open(managed.Path, readOnly: false))
+        using (var db = JetDatabase.Open(managed.Path, JetOpenMode.Default))
         {
             Table table = db.OpenTable("EKey");
             Assert.All(table.Rows(), row => Assert.Equal(new DateTime(2021, 3, 4, 5, 6, 7), row[1]));
@@ -531,7 +531,7 @@ public class DateTime2KeyEncodingTests
         Assert.Equal(Snapshot(native.Path), Snapshot(managed.Path));
         Assert.Equal(Snapshot(native.Path, "Copies"), Snapshot(managed.Path, "Copies"));
         using (var connection = AceTestDatabase.Open(native.Path))
-        using (var db = JetDatabase.Open(managed.Path, readOnly: false))
+        using (var db = JetDatabase.Open(managed.Path, JetOpenMode.Default))
         {
             Exec(connection, "DELETE FROM EKey WHERE Id>=12");
             Table table = db.OpenTable("EKey");
@@ -597,7 +597,7 @@ public class DateTime2KeyEncodingTests
         Assert.SkipUnless(AceTestDatabase.SupportsColumnType(TestDatabases.NorthwindAccdb, "DATETIME2"),
             AceTestDatabase.UnsupportedColumnTypeReason("DATETIME2"));
         using var native = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "dt2-range-text-");
-        using (var db = JetDatabase.Open(native.Path, readOnly: false))
+        using (var db = JetDatabase.Open(native.Path, JetOpenMode.Default))
         {
             db.CreateTable("EKey", [new("Id", JetDataType.Int32, 4, true), new("K", JetDataType.DateTimeExtended, 42, true, Scale: scale)]);
             Table table = db.OpenTable("EKey");
@@ -610,7 +610,7 @@ public class DateTime2KeyEncodingTests
         using var managed = TemporaryDatabase.CopyOf(native.Path, "dt2-range-text-");
         using (var connection = AceTestDatabase.Open(native.Path))
             Exec(connection, "ALTER TABLE EKey ALTER COLUMN K TEXT(60)");
-        using (var db = JetDatabase.Open(managed.Path, readOnly: false))
+        using (var db = JetDatabase.Open(managed.Path, JetOpenMode.Default))
             db.AlterColumn("EKey", "K", new("K", JetDataType.Text, 120, false));
         using var ace = JetDatabase.Open(native.Path);
         using var ours = JetDatabase.Open(managed.Path);
@@ -634,7 +634,7 @@ public class DateTime2KeyEncodingTests
             (3652058, 24, 0, 1), (3652057, 25, 0, 0),
         ];
         using var native = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "dt2-range-");
-        using (var db = JetDatabase.Open(native.Path, readOnly: false))
+        using (var db = JetDatabase.Open(native.Path, JetOpenMode.Default))
         {
             db.CreateTable("EKey", [new("Id", JetDataType.Int32, 4, true), new("K", JetDataType.DateTimeExtended, 42, true, Scale: scale)]);
             Table table = db.OpenTable("EKey");
@@ -673,7 +673,7 @@ public class DateTime2KeyEncodingTests
         }
 
         using (var connection = AceTestDatabase.Open(native.Path))
-        using (var db = JetDatabase.Open(managed.Path, readOnly: false))
+        using (var db = JetDatabase.Open(managed.Path, JetOpenMode.Default))
         {
             Exec(connection, "UPDATE EKey SET K=K");
             Table table = db.OpenTable("EKey");
@@ -715,7 +715,7 @@ public class DateTime2KeyEncodingTests
             "000000000737852:0000000864000000000:7", "000000000737852:0000000000090000000:3",
         ];
         using var native = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "dt2-keep-");
-        using (var db = JetDatabase.Open(native.Path, readOnly: false))
+        using (var db = JetDatabase.Open(native.Path, JetOpenMode.Default))
         {
             foreach (var (name, columnScale) in new[] { ("Updated", scale), ("Source", (byte)3), ("Target", scale) })
             {
@@ -733,7 +733,7 @@ public class DateTime2KeyEncodingTests
         }
         using var managed = TemporaryDatabase.CopyOf(native.Path, "dt2-keep-");
         using (var connection = AceTestDatabase.Open(native.Path))
-        using (var db = JetDatabase.Open(managed.Path, readOnly: false))
+        using (var db = JetDatabase.Open(managed.Path, JetOpenMode.Default))
         {
             Exec(connection, "UPDATE Updated SET K=K");
             Table updated = db.OpenTable("Updated");
@@ -782,7 +782,7 @@ public class DateTime2KeyEncodingTests
         Assert.SkipUnless(AceTestDatabase.SupportsColumnType(TestDatabases.NorthwindAccdb, "DATETIME2"),
             AceTestDatabase.UnsupportedColumnTypeReason("DATETIME2"));
         using var native = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "dt2-text-precision-");
-        using (var db = JetDatabase.Open(native.Path, readOnly: false))
+        using (var db = JetDatabase.Open(native.Path, JetOpenMode.Default))
             db.CreateTable("EKey", [new("Id", JetDataType.Int32, 4, true), new("K", JetDataType.DateTimeExtended, 42, true, Scale: scale)]);
         using (var connection = AceTestDatabase.Open(native.Path))
         {
@@ -792,7 +792,7 @@ public class DateTime2KeyEncodingTests
             Exec(connection, "UPDATE EKey SET K=K");
         }
         using var managed = TemporaryDatabase.CopyOf(native.Path, "dt2-text-precision-");
-        using var ours = JetDatabase.Open(managed.Path, readOnly: false);
+        using var ours = JetDatabase.Open(managed.Path, JetOpenMode.Default);
         using (var connection = AceTestDatabase.Open(native.Path))
         {
             Exec(connection, $"CREATE TABLE Shape (K {destination})");
@@ -814,7 +814,7 @@ public class DateTime2KeyEncodingTests
         dynamic? engine = AceTestDatabase.CreateDaoEngine();
         Assert.SkipUnless(engine is not null, "DAO is required to add a calculated DATETIME2 column.");
         using var native = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "dt2-calculated-");
-        using (var db = JetDatabase.Open(native.Path, readOnly: false))
+        using (var db = JetDatabase.Open(native.Path, JetOpenMode.Default))
             db.CreateTable("T", [new("Id", JetDataType.Int32, 4, true), new("K", JetDataType.DateTimeExtended, 42, true)]);
         using (var connection = AceTestDatabase.Open(native.Path))
         {
@@ -856,7 +856,7 @@ public class DateTime2KeyEncodingTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "libred-dt2key-");
         try
         {
-            using (var raised = JetDatabase.Open(path, readOnly: false))
+            using (var raised = JetDatabase.Open(path, JetOpenMode.Default))
                 raised.EnsureFormatAtLeast(Formats.JetVersion.Version17_2019);
 
             using (OleDbConnection connection = AceTestDatabase.Open(path))

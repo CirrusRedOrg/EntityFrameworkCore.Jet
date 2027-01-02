@@ -180,7 +180,7 @@ public class AcePreEpochDateRegressionTests(ITestOutputHelper output)
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "libredy100-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Y",
                     [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),

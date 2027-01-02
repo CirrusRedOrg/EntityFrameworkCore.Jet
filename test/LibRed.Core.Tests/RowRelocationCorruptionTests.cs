@@ -56,10 +56,63 @@ public class RowRelocationCorruptionTests
         {
             Corrupt(path, source, "target-not-hidden");
 
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             Table table = db.OpenTable("T");
             Assert.Throws<InvalidDataException>(() =>
                 new RowInserter(table.Channel, table.Definition, databaseCollation: null).RewriteRowRaw(source, [1, 0, 0]));
+        }
+        finally { TemporaryDatabase.Delete(path); }
+    }
+
+    // A pointer naming a row of its own page, which ACE never leaves and LibRed no longer makes: an UPDATE and a DELETE of
+    // the row change the page once, with everything they change on it.
+    [Theory]
+    [InlineData("shorter")]
+    [InlineData("longer")]
+    [InlineData("deleted")]
+    public void A_row_whose_pointer_names_its_own_page_is_updated_and_deleted(string change)
+    {
+        string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "reloc-own-page-");
+        try
+        {
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
+            db.CreateTable("T",
+            [
+                new("Id", JetDataType.Int32, 4, IsFixedLength: true),
+                new("A", JetDataType.Text, 510, IsFixedLength: false),
+                new("B", JetDataType.Text, 510, IsFixedLength: false),
+            ], primaryKey: ["Id"]);
+            Table table = db.OpenTable("T");
+            // Filled so that a longer row does not fit in its own slot beside its moved copy, and does in the copy's.
+            for (int i = 1; i <= 8; i++) table.Insert([i, new string('m', 200), null]);
+            RowId id = table.Rows().WithIds().Single(r => Convert.ToInt32(r.Values[0]) == 3).Id;
+
+            JetFormatBase format = db.Channel.Format;
+            byte[] page = db.Channel.ReadPage(id.Page).Span.ToArray();
+            var parsed = new DataPage();
+            parsed.Read(db.Channel.ReadPage(id.Page), format);
+            int hidden = parsed.RowCount;
+            byte[] pointer = new byte[PageBuffer.RecordPointerSize];
+            PageBuffer.WriteRecordPointer(pointer, 0, hidden, id.Page);
+            ReadOnlyMemory<byte>[] laid = [.. Enumerable.Range(0, hidden).Select(i => (ReadOnlyMemory<byte>)(i == id.Row ? pointer : parsed.GetRow(i).ToArray())), parsed.GetRow(id.Row).ToArray()];
+            RowSlotFlags[] flags = [.. Enumerable.Range(0, hidden).Select(i => i == id.Row ? RowSlotFlags.Overflow : RowSlotFlags.None), RowSlotFlags.Deleted];
+            Assert.True(DataPage.LayRows(page, format, laid, flags));
+            db.Channel.WritePage(id.Page, page);
+            Assert.Equal(8, table.Rows().Count());
+
+            string? a = change == "shorter" ? "new" : new string('n', 255), b = change == "shorter" ? null : new string('o', 255);
+            if (change == "deleted") table.Delete(id);
+            else table.Update(id, [3, a, b]);
+
+            var rows = table.Rows().ToDictionary(r => Convert.ToInt32(r[0]));
+            Assert.Equal(change == "deleted" ? 7 : 8, rows.Count);
+            if (change == "deleted") Assert.False(rows.ContainsKey(3));
+            else Assert.Equal([a, b], rows[3][1..]);
+            Assert.All(rows.Where(r => r.Key != 3), r => Assert.Equal(new string('m', 200), r.Value[1]));
+            // The copy's bytes go back to the page, unless the row still lies there: a longer one fits there and not its slot.
+            (int kept, _) = DataPage.ReadSlot(db.Channel.ReadPage(id.Page).Span, format, hidden);
+            (int before, _) = DataPage.ReadSlot(db.Channel.ReadPage(id.Page).Span, format, hidden - 1);
+            Assert.Equal(change == "longer", kept < before);
         }
         finally { TemporaryDatabase.Delete(path); }
     }
@@ -69,7 +122,7 @@ public class RowRelocationCorruptionTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "reloc-corrupt-");
         string mid = new('m', 80), big = new('X', 255);
 
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         db.CreateTable("T",
         [
             new("Id", JetDataType.Int32, 4, IsFixedLength: true, IsAutoNumber: true),

@@ -97,7 +97,7 @@ public class AppendOnlyMemoAccessTests
             finally { aceDb.Close(); }
             AceTestDatabase.ReleaseAbandonedComObjects();
             bool[] libredOutcome;
-            using (var db = JetDatabase.Open(libredPath, readOnly: false)) libredOutcome = libred(new QueryEngine(db));
+            using (var db = JetDatabase.Open(libredPath, JetOpenMode.Default)) libredOutcome = libred(new QueryEngine(db));
 
             Assert.Equal(aceOutcome, libredOutcome);
             Assert.Equal($"{what}\n{History(acePath, started)}", $"{what}\n{History(libredPath, started)}");
@@ -153,7 +153,7 @@ public class AppendOnlyMemoAccessTests
     // ids and the counts the two tables hold; and the template's columns.
     private static string History(string path, DateTime started)
     {
-        using var db = JetDatabase.Open(path, readOnly: true);
+        using var db = JetDatabase.Open(path, JetOpenMode.Read);
         ComplexColumn history = db.Catalog.ComplexColumns.Single();
         Storage.Table owner = db.OpenTable("T"), flat = db.OpenTable(history.FlatTable.Name);
         string Describe(Storage.Table table, object?[] row) => string.Join(", ", table.Definition.Columns.OrderBy(c => c.Name, StringComparer.Ordinal)

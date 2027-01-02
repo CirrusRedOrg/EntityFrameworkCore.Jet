@@ -25,8 +25,8 @@ public class ReaderWriterIsolationTests
         string path = CreateDatabase("reader-parallel-");
         try
         {
-            using var firstDb = JetDatabase.Open(path, readOnly: true);
-            using var secondDb = JetDatabase.Open(path, readOnly: true);
+            using var firstDb = JetDatabase.Open(path, JetOpenMode.Read);
+            using var secondDb = JetDatabase.Open(path, JetOpenMode.Read);
             using var bothInside = new Barrier(2);
 
             bool Read(JetDatabase db) => db.ReadConsistent(() => bothInside.SignalAndWait(TimeSpan.FromSeconds(10)));
@@ -49,8 +49,8 @@ public class ReaderWriterIsolationTests
         string path = CreateDatabase("writer-excludes-");
         try
         {
-            using var writerDb = JetDatabase.Open(path, readOnly: false);
-            using var readerDb = JetDatabase.Open(path, readOnly: true);
+            using var writerDb = JetDatabase.Open(path, JetOpenMode.Default);
+            using var readerDb = JetDatabase.Open(path, JetOpenMode.Read);
             using var writerInside = new ManualResetEventSlim();
             using var releaseWriter = new ManualResetEventSlim();
 
@@ -79,7 +79,7 @@ public class ReaderWriterIsolationTests
         string path = CreateDatabase("upgrade-guard-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var error = Assert.Throws<InvalidOperationException>(
                 () => db.ReadConsistent(() => db.WriteExclusive(() => 0)));
             Assert.Contains("exclusive scope", error.Message, StringComparison.OrdinalIgnoreCase);
@@ -93,8 +93,8 @@ public class ReaderWriterIsolationTests
         string path = CreateDatabase("reader-cache-");
         try
         {
-            using var writerDb = JetDatabase.Open(path, readOnly: false);
-            using var readerDb = JetDatabase.Open(path, readOnly: false);
+            using var writerDb = JetDatabase.Open(path, JetOpenMode.Default);
+            using var readerDb = JetDatabase.Open(path, JetOpenMode.Default);
             var writer = new QueryEngine(writerDb);
             var reader = new QueryEngine(readerDb);
 
@@ -103,7 +103,7 @@ public class ReaderWriterIsolationTests
             writer.ExecuteNonQuery("UPDATE IsolationRows SET ValueText = 'new'");
             AssertGeneration(reader, "old");
             writer.ExecuteNonQuery("COMMIT");
-            AssertGeneration(reader, "new");
+            AssertCommitRead(readerDb, reader);
         }
         finally { TemporaryDatabase.Delete(path); }
     }
@@ -118,19 +118,37 @@ public class ReaderWriterIsolationTests
         string path = CreateDatabase("write-skew-");
         try
         {
-            using var childDb = JetDatabase.Open(path, readOnly: false);
-            using var parentDb = JetDatabase.Open(path, readOnly: false);
+            using var childDb = JetDatabase.Open(path, JetOpenMode.Default);
             var child = new QueryEngine(childDb);
-            var parent = new QueryEngine(parentDb);
 
             child.ExecuteNonQuery("CREATE TABLE Parents (Id LONG PRIMARY KEY)");
             child.ExecuteNonQuery(
                 "CREATE TABLE Children (Id LONG PRIMARY KEY, ParentId LONG REFERENCES Parents (Id))");
+            // Connected once the tables are there: a Jet user reads the catalog as it connects, and finds a table
+            // created after that only once its poll has seen the creator's slot move, as ACE's does (measured, a
+            // second connection of the process: 3078 until its poll).
+            using var parentDb = JetDatabase.Open(path, JetOpenMode.Default);
+            var parent = new QueryEngine(parentDb);
             child.ExecuteNonQuery("INSERT INTO Parents (Id) VALUES (1)");
             child.ExecuteNonQuery("INSERT INTO Parents (Id) VALUES (2)");
 
             child.ExecuteNonQuery("BEGIN TRANSACTION");
             child.ExecuteNonQuery("INSERT INTO Children (Id, ParentId) VALUES (10, 1)");  // parent 1 is there
+
+            if (childDb.Channel.UserNumber is not null)
+            {
+                // Two Jet users: the child's check holds the shared byte on the parents' index page until COMMIT, and the
+                // other connection's DELETE — which writes that page — is refused. ACE, two OLE DB connections, this
+                // sequence on these tables (measured): the DELETE fails with 3218 after about 2.2 s, and after the
+                // child's COMMIT with 3200, the child row found.
+                var refused = Assert.Throws<InvalidOperationException>(() => parent.ExecuteNonQuery("DELETE FROM Parents WHERE Id = 1"));
+                Assert.Equal(CurrentlyLocked, refused.Message);
+                child.ExecuteNonQuery("COMMIT");
+                var related = Assert.Throws<InvalidOperationException>(() => parent.ExecuteNonQuery("DELETE FROM Parents WHERE Id = 1"));
+                Assert.Equal(RelatedRecords("Children"), related.Message);
+                Assert.Single(parent.ExecuteQuery("SELECT Id FROM Children").Rows);
+                return;
+            }
 
             parent.ExecuteNonQuery("DELETE FROM Parents WHERE Id = 1");                   // ... until now
 
@@ -160,19 +178,34 @@ public class ReaderWriterIsolationTests
         string path = CreateDatabase("write-skew-parent-");
         try
         {
-            using var parentDb = JetDatabase.Open(path, readOnly: false);
-            using var childDb = JetDatabase.Open(path, readOnly: false);
+            using var parentDb = JetDatabase.Open(path, JetOpenMode.Default);
             var parent = new QueryEngine(parentDb);
-            var child = new QueryEngine(childDb);
 
             parent.ExecuteNonQuery("CREATE TABLE Parents (Id LONG PRIMARY KEY)");
             parent.ExecuteNonQuery(
                 "CREATE TABLE Children (Id LONG PRIMARY KEY, ParentId LONG REFERENCES Parents (Id))");
+            // Connected once the tables are there, as in the tests above.
+            using var childDb = JetDatabase.Open(path, JetOpenMode.Default);
+            var child = new QueryEngine(childDb);
             parent.ExecuteNonQuery("INSERT INTO Parents (Id) VALUES (1)");
             parent.ExecuteNonQuery("INSERT INTO Parents (Id) VALUES (2)");
 
             parent.ExecuteNonQuery("BEGIN TRANSACTION");
             parent.ExecuteNonQuery("DELETE FROM Parents WHERE Id = 1");                   // no children yet
+
+            if (parentDb.Channel.UserNumber is not null)
+            {
+                // Two Jet users: the DELETE holds the parents' index page until COMMIT, and the other connection's child
+                // INSERT is refused its shared byte there. ACE, two OLE DB connections, these tables (measured): the
+                // INSERT fails with 3624 after about 2.2 s — for a child of the parent deleted and of another parent
+                // alike — and once the DELETE has committed, an INSERT of a child of the parent left goes ahead.
+                var refused = Assert.Throws<InvalidOperationException>(() => child.ExecuteNonQuery("INSERT INTO Children (Id, ParentId) VALUES (10, 1)"));
+                Assert.Equal(CouldNotRead, refused.Message);
+                parent.ExecuteNonQuery("COMMIT");
+                child.ExecuteNonQuery("INSERT INTO Children (Id, ParentId) VALUES (11, 2)");
+                Assert.Equal(2, Convert.ToInt32(parent.ExecuteQuery("SELECT Id FROM Parents").Rows.Single()[0]));
+                return;
+            }
 
             child.ExecuteNonQuery("INSERT INTO Children (Id, ParentId) VALUES (10, 1)");  // ... until now
 
@@ -200,14 +233,17 @@ public class ReaderWriterIsolationTests
         string path = CreateDatabase("write-skew-moved-");
         try
         {
-            using var childDb = JetDatabase.Open(path, readOnly: false);
-            using var parentDb = JetDatabase.Open(path, readOnly: false);
+            using var childDb = JetDatabase.Open(path, JetOpenMode.Default);
             var child = new QueryEngine(childDb);
-            var parent = new QueryEngine(parentDb);
 
             child.ExecuteNonQuery("CREATE TABLE Parents (Id LONG PRIMARY KEY)");
             child.ExecuteNonQuery(
                 "CREATE TABLE Children (Id LONG PRIMARY KEY, ParentId LONG REFERENCES Parents (Id))");
+            // Connected once the tables are there: a Jet user reads the catalog as it connects, and finds a table
+            // created after that only once its poll has seen the creator's slot move, as ACE's does (measured, a
+            // second connection of the process: 3078 until its poll).
+            using var parentDb = JetDatabase.Open(path, JetOpenMode.Default);
+            var parent = new QueryEngine(parentDb);
             child.ExecuteNonQuery("INSERT INTO Parents (Id) VALUES (1)");
             child.ExecuteNonQuery("INSERT INTO Parents (Id) VALUES (2)");
 
@@ -215,9 +251,22 @@ public class ReaderWriterIsolationTests
             child.ExecuteNonQuery("INSERT INTO Children (Id, ParentId) VALUES (10, 1)");
             child.ExecuteNonQuery("UPDATE Children SET ParentId = 2 WHERE Id = 10");
 
-            parent.ExecuteNonQuery("DELETE FROM Parents WHERE Id = 1");
-
-            child.ExecuteNonQuery("COMMIT");
+            if (childDb.Channel.UserNumber is not null)
+            {
+                // Two Jet users: both checks hold the shared byte on the parents' index page until COMMIT, and the other
+                // connection's DELETE of parent 1 is refused meanwhile, and goes ahead after. ACE, two OLE DB
+                // connections, this sequence on these tables (measured): 3218 after about 2.2 s, then the DELETE of one
+                // row after the COMMIT.
+                var refused = Assert.Throws<InvalidOperationException>(() => parent.ExecuteNonQuery("DELETE FROM Parents WHERE Id = 1"));
+                Assert.Equal(CurrentlyLocked, refused.Message);
+                child.ExecuteNonQuery("COMMIT");
+                Assert.Equal(1, parent.ExecuteNonQuery("DELETE FROM Parents WHERE Id = 1"));
+            }
+            else
+            {
+                parent.ExecuteNonQuery("DELETE FROM Parents WHERE Id = 1");
+                child.ExecuteNonQuery("COMMIT");
+            }
             Assert.Equal(2, Convert.ToInt32(parent.ExecuteQuery("SELECT ParentId FROM Children").Rows.Single()[0]));
         }
         finally { TemporaryDatabase.Delete(path); }
@@ -232,21 +281,46 @@ public class ReaderWriterIsolationTests
         string path = CreateDatabase("write-skew-renamed-");
         try
         {
-            using var childDb = JetDatabase.Open(path, readOnly: false);
-            using var parentDb = JetDatabase.Open(path, readOnly: false);
+            using var childDb = JetDatabase.Open(path, JetOpenMode.Default);
             var child = new QueryEngine(childDb);
-            var parent = new QueryEngine(parentDb);
 
             child.ExecuteNonQuery("CREATE TABLE Parents (Id LONG PRIMARY KEY)");
             child.ExecuteNonQuery(
                 "CREATE TABLE Children (Id LONG PRIMARY KEY, ParentId LONG REFERENCES Parents (Id))");
+            // Connected once the tables are there: a Jet user reads the catalog as it connects, and finds a table
+            // created after that only once its poll has seen the creator's slot move, as ACE's does (measured, a
+            // second connection of the process: 3078 until its poll).
+            using var parentDb = JetDatabase.Open(path, JetOpenMode.Default);
+            var parent = new QueryEngine(parentDb);
             child.ExecuteNonQuery("INSERT INTO Parents (Id) VALUES (1)");
 
+            // The child table is renamed before the row goes in, and the parent after: a transaction that has written
+            // a table cannot then change its design — ACE refuses that at once with 3211, a DAO rename of Children
+            // after this INSERT included, while renaming Parents after it, and Children before it, goes ahead
+            // (measured; ACE's SQL has no RENAME).
             child.ExecuteNonQuery("BEGIN TRANSACTION");
-            child.ExecuteNonQuery("INSERT INTO Children (Id, ParentId) VALUES (10, 1)");
             child.ExecuteNonQuery("ALTER TABLE Children RENAME TO Kids");
             child.ExecuteNonQuery("ALTER TABLE Kids RENAME COLUMN ParentId TO Pid");
+            child.ExecuteNonQuery("INSERT INTO Kids (Id, Pid) VALUES (10, 1)");
             child.ExecuteNonQuery("ALTER TABLE Parents RENAME TO Folks");
+
+            if (childDb.Channel.UserNumber is not null)
+            {
+                // Two Jet users: the child's design change holds Parents until it commits, and the other connection's
+                // DELETE is refused its read byte — ACE's 3008, after two rounds of retries (measured for a DELETE
+                // beside another connection's ALTER TABLE … ADD CONSTRAINT in an open transaction).
+                var refused = Assert.Throws<InvalidOperationException>(() => parent.ExecuteNonQuery("DELETE FROM Parents WHERE Id = 1"));
+                Assert.Equal(OpenedExclusively("Parents"), refused.Message);
+                child.ExecuteNonQuery("COMMIT");
+                // The other connection reads the table under its old name until its poll has seen the rename, and
+                // under the new one from then, as ACE's does (measured, a DAO rename beside an OLE DB connection of the
+                // process: the old name read the table and the new one gave 3078 until the poll, then the reverse).
+                Assert.Single(parent.ExecuteQuery("SELECT Id FROM Children").Rows);
+                Assert.Throws<LibRed.Sql.Binding.SqlBindException>(() => parent.ExecuteQuery("SELECT Id FROM Kids"));
+                LibRed.Core.Tests.TestDatabases.AwaitPoll(() => parentDb.Catalog.FindTable("Kids") is not null);
+                Assert.Single(parent.ExecuteQuery("SELECT Id FROM Kids").Rows);
+                return;
+            }
 
             parent.ExecuteNonQuery("DELETE FROM Parents WHERE Id = 1");
 
@@ -257,6 +331,15 @@ public class ReaderWriterIsolationTests
         }
         finally { TemporaryDatabase.Delete(path); }
     }
+
+    private const string CurrentlyLocked = "Could not update; currently locked.";
+    private const string CouldNotRead = "Could not read the record; currently locked by another user.";
+
+    private static string RelatedRecords(string table) =>
+        $"The record cannot be deleted or changed because table '{table}' includes related records.";
+
+    private static string OpenedExclusively(string table) =>
+        $"The table '{table}' is already opened exclusively by another user, or it is already open through the user interface and cannot be manipulated programmatically.";
 
     // Adding a relationship checks the child rows already there against their parents, which is the same write
     // skew as an insert's check: nothing it read is written. ACE closes it by holding both tables exclusively
@@ -269,19 +352,35 @@ public class ReaderWriterIsolationTests
         string path = CreateDatabase("write-skew-add-");
         try
         {
-            using var childDb = JetDatabase.Open(path, readOnly: false);
-            using var parentDb = JetDatabase.Open(path, readOnly: false);
+            using var childDb = JetDatabase.Open(path, JetOpenMode.Default);
             var child = new QueryEngine(childDb);
-            var parent = new QueryEngine(parentDb);
 
             child.ExecuteNonQuery("CREATE TABLE Parents (Id LONG PRIMARY KEY)");
             child.ExecuteNonQuery("CREATE TABLE Children (Id LONG PRIMARY KEY, ParentId LONG)");
+            // Connected once the tables are there, as in the tests above.
+            using var parentDb = JetDatabase.Open(path, JetOpenMode.Default);
+            var parent = new QueryEngine(parentDb);
             child.ExecuteNonQuery("INSERT INTO Parents (Id) VALUES (1)");
             child.ExecuteNonQuery("INSERT INTO Children (Id, ParentId) VALUES (10, 1)");
 
             child.ExecuteNonQuery("BEGIN TRANSACTION");
             child.ExecuteNonQuery(
                 "ALTER TABLE Children ADD CONSTRAINT FK_Child FOREIGN KEY (ParentId) REFERENCES Parents (Id)");
+
+            if (childDb.Channel.UserNumber is not null)
+            {
+                // Two Jet users: the ADD CONSTRAINT holds both tables until it commits, as ACE's does, and the other
+                // connection's UPDATE is refused its read byte on Parents with 3008 — after about 4.4 s in ACE, this
+                // sequence on these tables (measured): the two rounds of the two opens ACE makes of a table it reads.
+                // LibRed opens a table once, by its owner's decision (2026-12-19), and is refused after one round.
+                var wait = System.Diagnostics.Stopwatch.StartNew();
+                var refused = Assert.Throws<InvalidOperationException>(() => parent.ExecuteNonQuery("UPDATE Parents SET Id = 5 WHERE Id = 1"));
+                Assert.Equal(OpenedExclusively("Parents"), refused.Message);
+                Assert.InRange(wait.ElapsedMilliseconds, 1900, 3800);
+                child.ExecuteNonQuery("COMMIT");
+                Assert.Single(childDb.Catalog.ForeignKeysOf("Children"));
+                return;
+            }
 
             parent.ExecuteNonQuery("UPDATE Parents SET Id = 5 WHERE Id = 1");
 
@@ -300,12 +399,12 @@ public class ReaderWriterIsolationTests
         {
             if (password is not null)
             {
-                using var encrypt = JetDatabase.Open(path, readOnly: false, exclusive: true);
+                using var encrypt = JetDatabase.Open(path, JetOpenMode.ShareExclusive);
                 DatabaseEncryption.SetPassword(encrypt, password, AccessEncryption.Agile);
             }
 
-            using var writerDb = JetDatabase.Open(path, readOnly: false, password: password);
-            using var readerDb = JetDatabase.Open(path, readOnly: false, password: password);
+            using var writerDb = JetDatabase.Open(path, JetOpenMode.Default, password: password);
+            using var readerDb = JetDatabase.Open(path, JetOpenMode.Default, password: password);
             var writer = new QueryEngine(writerDb);
             var reader = new QueryEngine(readerDb);
 
@@ -326,7 +425,7 @@ public class ReaderWriterIsolationTests
             while (!commit.IsCompleted)
                 AssertSingleGeneration(reader);
             commit.GetAwaiter().GetResult();
-            AssertGeneration(reader, "new");
+            AssertCommitRead(readerDb, reader);
         }
         finally { TemporaryDatabase.Delete(path); }
     }
@@ -335,7 +434,7 @@ public class ReaderWriterIsolationTests
     {
         string path = TemporaryDatabase.CopyPath(
             Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), prefix);
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         var engine = new QueryEngine(db);
         engine.ExecuteNonQuery("CREATE TABLE IsolationRows (Id LONG PRIMARY KEY, ValueText TEXT(200))");
         for (int i = 1; i <= 240; i++)
@@ -349,6 +448,22 @@ public class ReaderWriterIsolationTests
             .Rows.Select(row => (string)row[0]!).Distinct().ToArray();
         Assert.Single(values);
         Assert.Contains(values[0], new[] { "old", "new" });
+    }
+
+    // What a reader that has the table's pages cached reads once the writer's COMMIT has returned. A Jet user has a
+    // page cache of its own and reads the commit once its poll has seen the writer's slot move, as an ACE connection
+    // does, two of one process included (measured, ACE 16, this table, a second connection of the process: 'old'
+    // right after the COMMIT, 'new' six seconds on). Connections that are no Jet user share one cache, and read it at
+    // once.
+    private static void AssertCommitRead(JetDatabase readerDb, QueryEngine reader)
+    {
+        if (readerDb.Channel.UserNumber is not null)
+        {
+            AssertGeneration(reader, "old");
+            LibRed.Core.Tests.TestDatabases.AwaitPoll(() =>
+                "new".Equals(reader.ExecuteQuery("SELECT ValueText FROM IsolationRows WHERE Id = 1").Rows.Single()[0]));
+        }
+        AssertGeneration(reader, "new");
     }
 
     private static void AssertGeneration(QueryEngine reader, string expected)

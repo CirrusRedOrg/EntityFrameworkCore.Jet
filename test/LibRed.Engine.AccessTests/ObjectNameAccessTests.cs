@@ -79,7 +79,7 @@ public class ObjectNameAccessTests : TempDatabaseTest
             }
             OleDbConnection.ReleaseObjectPool();
 
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
             Assert.Equal([1, 2], engine.ExecuteQuery("SELECT * FROM [T]").Rows.Single().Select(Convert.ToInt32));
             Assert.Throws<InvalidOperationException>(() => engine.ExecuteQuery($"SELECT [{second}] FROM [T]").Rows.ToList());
@@ -110,7 +110,7 @@ public class ObjectNameAccessTests : TempDatabaseTest
                     if (sql.StartsWith("SELECT", StringComparison.Ordinal)) c.ExecuteScalar(); else c.ExecuteNonQuery();
                 });
             string[] libResult;
-            using (var db = JetDatabase.Open(libred, readOnly: false))
+            using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(db);
                 libResult = Run(first, second, sql =>

@@ -29,7 +29,7 @@ public class ReferentialActionTests
     private static void Run(string fkClause, Action<QueryEngine> act)
     {
         string path = Fresh();
-        try { using var db = JetDatabase.Open(path, readOnly: false); act(SetUp(db, fkClause)); }
+        try { using var db = JetDatabase.Open(path, JetOpenMode.Default); act(SetUp(db, fkClause)); }
         finally { TemporaryDatabase.Delete(path); }
     }
 
@@ -48,6 +48,29 @@ public class ReferentialActionTests
 
             // A parent with NO children can be deleted / key-updated freely.
             Assert.Equal(1, e.ExecuteNonQuery("DELETE FROM P WHERE Id = 2"));
+        });
+    }
+
+    // A referenced key the SET names is held to the relationship's rule though it is set to the value it has (measured,
+    // ACE 16, a parent and a child with no cascade: UPDATE Q SET Id = Id WHERE Id = 1, a row with a child, was refused
+    // with 3200, "The record cannot be deleted or changed because table 'R' includes related records."; of a row with no
+    // child, and SET N = N of the row with one, it went ahead. With ON UPDATE CASCADE, SET Id = Id went ahead and wrote
+    // the child's page and its foreign-key index's leaf as SET Id = 100 did).
+    [Fact]
+    public void A_referenced_key_set_to_its_own_value_is_held_to_the_relationships_rule()
+    {
+        Run("", e =>
+        {
+            var refused = Assert.Throws<InvalidOperationException>(() => e.ExecuteNonQuery("UPDATE P SET Id = Id WHERE Id = 1"));
+            Assert.Equal("The record cannot be deleted or changed because table 'C' includes related records.", refused.Message);
+            Assert.Equal(1, e.ExecuteNonQuery("UPDATE P SET Id = Id WHERE Id = 2"));   // no child
+            Assert.Equal(1, e.ExecuteNonQuery("UPDATE P SET N = N WHERE Id = 1"));     // not the key
+            Assert.Equal(new[] { 1, 1 }, ChildParents(e));
+        });
+        Run(" ON UPDATE CASCADE", e =>
+        {
+            Assert.Equal(1, e.ExecuteNonQuery("UPDATE P SET Id = Id WHERE Id = 1"));
+            Assert.Equal(new[] { 1, 1 }, ChildParents(e));
         });
     }
 
@@ -105,7 +128,7 @@ public class ReferentialActionTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery(
                 "CREATE TABLE T (Id long PRIMARY KEY, ParentId long, "
@@ -135,7 +158,7 @@ public class ReferentialActionTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery(
                 "CREATE TABLE T (Id long PRIMARY KEY, ParentId long, "
@@ -167,7 +190,7 @@ public class ReferentialActionTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE P (Id long PRIMARY KEY)");
             var ex = Assert.Throws<NotImplementedException>(() => e.ExecuteNonQuery(
@@ -183,7 +206,7 @@ public class ReferentialActionTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false)) SetUp(db, " ON DELETE SET NULL");
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default)) SetUp(db, " ON DELETE SET NULL");
             using var db2 = JetDatabase.Open(path);
             var fk = Assert.Single(db2.Catalog.ForeignKeysOf("C"));
             Assert.True(fk.DeleteSetNull);
@@ -202,7 +225,7 @@ public class ReferentialActionTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE P (Id long PRIMARY KEY)");
             e.ExecuteNonQuery("CREATE TABLE C (Id long PRIMARY KEY, ParentId long NOT NULL, "
@@ -240,7 +263,7 @@ public class ReferentialActionTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE P (Id long PRIMARY KEY)");
             e.ExecuteNonQuery("CREATE TABLE C (ParentId long, X long, CONSTRAINT PK_C PRIMARY KEY (ParentId, X), "
@@ -263,7 +286,7 @@ public class ReferentialActionTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = ChainOf(db, " ON UPDATE CASCADE", " ON UPDATE CASCADE");
 
             e.ExecuteNonQuery("UPDATE A SET Id = 5");
@@ -289,7 +312,7 @@ public class ReferentialActionTests
             string path = Fresh();
             try
             {
-                using var db = JetDatabase.Open(path, readOnly: false);
+                using var db = JetDatabase.Open(path, JetOpenMode.Default);
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery($"CREATE TABLE S (Id long PRIMARY KEY, A long UNIQUE, X long, V double, W long{relationship})");
                 e.ExecuteNonQuery("INSERT INTO S VALUES (1, 1, NULL, 0, 0)");
@@ -312,7 +335,7 @@ public class ReferentialActionTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = ChainOf(db, " ON DELETE SET NULL", " ON UPDATE CASCADE");
 
             e.ExecuteNonQuery("DELETE FROM A");
@@ -329,7 +352,7 @@ public class ReferentialActionTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = ChainOf(db, " ON DELETE SET NULL", "");
 
             var error = Assert.Throws<InvalidOperationException>(() => e.ExecuteNonQuery("DELETE FROM A"));
@@ -480,7 +503,7 @@ public class ReferentialActionTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE P (Id long PRIMARY KEY, U long UNIQUE)");
             e.ExecuteNonQuery("CREATE TABLE C (Id long PRIMARY KEY, u long NOT NULL, CONSTRAINT fc FOREIGN KEY (u) REFERENCES P (U) ON UPDATE CASCADE)");
@@ -502,7 +525,7 @@ public class ReferentialActionTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE P (Id long PRIMARY KEY)");
             e.ExecuteNonQuery("CREATE TABLE C1 (Id long PRIMARY KEY, p long, CONSTRAINT f1 FOREIGN KEY (p) REFERENCES P (Id))");
@@ -535,7 +558,7 @@ public class ReferentialActionTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE A (Id long PRIMARY KEY)");
             e.ExecuteNonQuery("CREATE TABLE C (Id long PRIMARY KEY, x long, CONSTRAINT fca FOREIGN KEY (x) REFERENCES A (Id) ON DELETE CASCADE)");
@@ -562,7 +585,7 @@ public class ReferentialActionTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE P (Id long PRIMARY KEY)");
             e.ExecuteNonQuery("CREATE TABLE S (Id long PRIMARY KEY, p long, CONSTRAINT fs FOREIGN KEY (p) REFERENCES P (Id) ON DELETE SET NULL)");
@@ -596,7 +619,7 @@ public class ReferentialActionTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE P (Id long PRIMARY KEY)");
             e.ExecuteNonQuery("CREATE TABLE N (Id long PRIMARY KEY, p long, CONSTRAINT fn FOREIGN KEY (p) REFERENCES P (Id))");
@@ -620,7 +643,7 @@ public class ReferentialActionTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE A (Id long PRIMARY KEY)");
             e.ExecuteNonQuery("CREATE TABLE B (Id long PRIMARY KEY, a long, CONSTRAINT fba FOREIGN KEY (a) REFERENCES A (Id) ON DELETE CASCADE)");
@@ -644,7 +667,7 @@ public class ReferentialActionTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             foreach (string s in sql) e.ExecuteNonQuery(s);
             if (error is null)
@@ -664,7 +687,7 @@ public class ReferentialActionTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE P (Id long PRIMARY KEY)");
             e.ExecuteNonQuery("CREATE TABLE B (Id long PRIMARY KEY, P long, CONSTRAINT fbp FOREIGN KEY (P) REFERENCES P (Id) ON DELETE CASCADE)");

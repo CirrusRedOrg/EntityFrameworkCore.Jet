@@ -17,7 +17,7 @@ public class RandomAutoNumberAccessTests
     // UI-authored fixture database4.accdb). Created here via the Core CreateTable API with a column default.
     private static void CreateRandomAutoNumberTable(string path)
     {
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         db.CreateTable("R",
         [
             new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true, IsAutoNumber: true),
@@ -63,7 +63,7 @@ public class RandomAutoNumberAccessTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "plain-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateTable("R",
                 [
                     new ColumnSpec("K", JetDataType.Int32, 4, IsFixedLength: true),

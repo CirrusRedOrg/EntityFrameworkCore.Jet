@@ -284,7 +284,7 @@ public class ValidationRuleEnforcementAccessTests(ITestOutputHelper output)
 
     private static Action<string> Libred(string path) => sql =>
     {
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         new QueryEngine(db).ExecuteNonQuery(sql);
     };
 

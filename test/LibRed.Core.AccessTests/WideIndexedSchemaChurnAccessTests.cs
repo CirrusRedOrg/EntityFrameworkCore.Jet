@@ -22,7 +22,7 @@ public class WideIndexedSchemaChurnAccessTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "wide-index-churn-");
         try
         {
-            using (var database = JetDatabase.Open(path, readOnly: false))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var columns = new List<ColumnSpec>
                 {

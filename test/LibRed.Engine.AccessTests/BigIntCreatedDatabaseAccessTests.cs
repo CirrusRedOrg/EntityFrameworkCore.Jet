@@ -42,7 +42,7 @@ public class BigIntCreatedDatabaseAccessTests : TempDatabaseTest
         {
             LibRedConnection.CreateDatabase($"Data Source={path}");   // the ACE 12 default, which cannot hold it
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Assert.Equal(JetVersion.Version12_2007, db.Format.Version);
                 var engine = new QueryEngine(db);

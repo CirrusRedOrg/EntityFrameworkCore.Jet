@@ -37,13 +37,13 @@ public class AppendOnlyDropAccessTests
                     command.ExecuteNonQuery();
                 }
                 OleDbConnection.ReleaseObjectPool();
-                using (var db = JetDatabase.Open(libredPath, readOnly: false))
+                using (var db = JetDatabase.Open(libredPath, JetOpenMode.Default))
                     Assert.True(db.DropColumn(table, column));
 
                 Assert.Equal(Catalog(acePath), Catalog(libredPath));
             }
 
-            using var result = JetDatabase.Open(libredPath, readOnly: true);
+            using var result = JetDatabase.Open(libredPath, JetOpenMode.Read);
             TableDefinition t = result.Catalog.FindTable("T")!;
             TableDefinition a = result.Catalog.FindTable("A")!;
             Assert.Equal(["ID"], t.Columns.Select(c => c.Name));
@@ -84,7 +84,7 @@ public class AppendOnlyDropAccessTests
                     command.ExecuteNonQuery();
                 }
                 OleDbConnection.ReleaseObjectPool();
-                using (var db = JetDatabase.Open(libredPath, readOnly: false))
+                using (var db = JetDatabase.Open(libredPath, JetOpenMode.Default))
                     db.AlterColumn(table, column, new ColumnSpec(column, type, length, IsFixedLength: false));
 
                 Assert.Equal(Catalog(acePath), Catalog(libredPath));
@@ -130,7 +130,7 @@ public class AppendOnlyDropAccessTests
     private static string Catalog(string path)
     {
         var lines = new List<string>();
-        using var db = JetDatabase.Open(path, readOnly: true);
+        using var db = JetDatabase.Open(path, JetOpenMode.Read);
         var objects = db.OpenTable("MSysObjects");
         var od = objects.Definition;
         var rows = objects.Rows().ToList();

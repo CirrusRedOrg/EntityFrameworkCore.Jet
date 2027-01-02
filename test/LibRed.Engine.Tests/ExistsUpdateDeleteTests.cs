@@ -20,7 +20,7 @@ public class ExistsUpdateDeleteTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE P (Id long PRIMARY KEY, N long)");
             e.ExecuteNonQuery("CREATE TABLE C (Id long PRIMARY KEY, ParentId long)");

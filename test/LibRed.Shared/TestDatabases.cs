@@ -52,6 +52,176 @@ internal static class TestDatabases
         stream.Write(bytes);
     }
 
+    /// <summary>How long after a statement on its own its deferred write may still be on its way: ACE's goes out 503 to
+    /// 530 ms after the statement (measured, locking.md §8.2), and twice the longest is the bound.</summary>
+    public static readonly TimeSpan DeferredWriteBound = TimeSpan.FromMilliseconds(2 * 530);
+
+    // A deferred write goes out on a timer, whose callback runs on the thread pool — as do the suite's tests, a
+    // collection each, and one waiting out ACE's lock retries keeps its thread. The pool adds a thread a second or so
+    // once all are busy, which would make the timer late by the suite's load and not by the engine: it starts with
+    // threads to spare, so that a wait a test times is the engine's.
+    [System.Runtime.CompilerServices.ModuleInitializer]
+    internal static void KeepTimersPrompt()
+    {
+        ThreadPool.GetMinThreads(out int workers, out int completionPorts);
+        ThreadPool.SetMinThreads(Math.Max(workers, 16 * Environment.ProcessorCount), completionPorts);
+    }
+
+    /// <summary>Whether, as another user of the database at <paramref name="path"/> finds it, nobody holds a lock on
+    /// any of its pages but those in <paramref name="heldByTheTest"/> — pages the test itself holds as another user,
+    /// which it would only find held by itself. A connection's statement on its own holds the pages it wrote, and the
+    /// locks it leaves to go with them, until its deferred write has gone out (locking.md §8.2): free, the write is in
+    /// the file. A database with no lock file has no user holding anything.</summary>
+    public static bool NoPageIsLocked(string path, params int[] heldByTheTest)
+    {
+        if (!OperatingSystem.IsWindows() || !File.Exists(IO.JetLockFile.PathFor(path, FormatOf(path).IsAccdb))) return true;
+        using IO.JetLockFile observer = IO.JetLockFile.Open(IO.JetLockFile.PathFor(path, FormatOf(path).IsAccdb), createIfMissing: false);
+        // The whole of the page-lock region in one range, or in the ranges between the windows of the test's own pages.
+        long from = IO.JetLockLayout.PageWindow(IO.JetLockRegion.WriteRead, 0);
+        long end = IO.JetLockLayout.PageWindow(IO.JetLockRegion.WriteRead, IO.JetLockLayout.MaxPage) + IO.JetLockLayout.PageWindowSize;
+        foreach (int page in heldByTheTest.Distinct().Order())
+        {
+            long window = IO.JetLockLayout.PageWindow(IO.JetLockRegion.WriteRead, page);
+            if (window > from && !IsFree(observer, from, window - from)) return false;
+            from = window + IO.JetLockLayout.PageWindowSize;
+        }
+        return from >= end || IsFree(observer, from, end - from);
+    }
+
+    /// <summary>Asserts that, as this is called, nothing <paramref name="writer"/>'s connection has committed waits to
+    /// be written, as anyone else finds it: the file holds every page as that connection reads it — a page that waits
+    /// is one it reads from what waits, and the file has not — and, where page locks are taken, none is held
+    /// (<see cref="NoPageIsLocked"/>). Not for an exclusive holder, whose file nobody else can read.</summary>
+    /// <remarks>It is the state now, and says nothing of what wrote it: a deferred write goes out by itself about
+    /// 500 ms after its statement, so after a statement meant to write what waited — the connection's next statement,
+    /// a recordset's open — this holds whether that statement wrote it or the wait ran out first, and which of the two
+    /// did cannot be seen from outside afterwards. A caller asserts by it the effect: the file has what the connection
+    /// committed, for another connection or user to read. Off Windows a shared connection is no Jet user: its commits
+    /// never wait and no page lock exists, and the comparison with the file is the whole of the assertion.</remarks>
+    public static void AssertNothingWaits(JetDatabase writer)
+    {
+        string path = writer.Channel.Path;
+        Assert.True(NoPageIsLocked(path), "A page is still locked.");
+        Formats.JetFormatBase format = FormatOf(path);
+        byte[] file;
+        using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        {
+            file = new byte[stream.Length];
+            stream.ReadExactly(file);
+        }
+        Assert.Equal(file.Length / format.PageSize, writer.Channel.PageCount);
+        for (int page = 0; page < file.Length / format.PageSize; page++)
+        {
+            // Page 0 up to the commit slots, which each user writes for itself.
+            int length = page == 0 ? format.CommitByteTableOffset : format.PageSize;
+            Assert.True(writer.Channel.ReadPage(page).Span[..length].SequenceEqual(file.AsSpan(page * format.PageSize, length)),
+                $"Page {page} is not in the file as the connection reads it.");
+        }
+    }
+
+    private static bool IsFree(IO.JetLockFile observer, long offset, long length)
+    {
+        if (!observer.TryLock(offset, length)) return false;
+        observer.Unlock(offset, length);
+        return true;
+    }
+
+    /// <summary>Waits, looking as another user of the database at <paramref name="path"/> does
+    /// (<see cref="NoPageIsLocked"/>), until the deferred write of a connection's last statement on its own has gone
+    /// out — its pages' locks let go — and returns how long that took from now: nothing when nothing was held.
+    /// Fails when a page is still held <see cref="DeferredWriteBound"/> from now.</summary>
+    public static TimeSpan AwaitDeferredWrite(string path, params int[] heldByTheTest) =>
+        AwaitFree(() => NoPageIsLocked(path, heldByTheTest), "A page");
+
+    /// <summary>As <see cref="AwaitDeferredWrite(string, int[])"/>, of one page: for a connection that holds other
+    /// pages meanwhile — inside a transaction, whose early write lets go of the pages it carries and of no other
+    /// (locking.md §8.2).</summary>
+    public static TimeSpan AwaitPageFree(string path, int page)
+    {
+        if (!OperatingSystem.IsWindows() || !File.Exists(IO.JetLockFile.PathFor(path, FormatOf(path).IsAccdb))) return TimeSpan.Zero;
+        using IO.JetLockFile observer = IO.JetLockFile.Open(IO.JetLockFile.PathFor(path, FormatOf(path).IsAccdb), createIfMissing: false);
+        long window = IO.JetLockLayout.PageWindow(IO.JetLockRegion.WriteRead, page);
+        return AwaitFree(() => IsFree(observer, window, IO.JetLockLayout.PageWindowSize), $"Page {page}");
+    }
+
+    private static TimeSpan AwaitFree(Func<bool> free, string what)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        if (free()) return TimeSpan.Zero;
+        while (true)
+        {
+            Thread.Sleep(5);
+            TimeSpan waited = clock.Elapsed;
+            if (free()) return waited;
+            Assert.True(waited < DeferredWriteBound,
+                $"{what} is still locked {waited.TotalMilliseconds:F0} ms on: the deferred write goes out about 500 ms after its statement.");
+        }
+    }
+
+    /// <summary>Has <paramref name="database"/>'s connection read the commit slots now, as its poll does every
+    /// <c>PageTimeout</c> and as DAO's <c>DBEngine.Idle dbRefreshCache</c> has an ACE connection do at once (measured,
+    /// locking.md §9.1): a Jet user reads another connection's commits from then. Nothing for a connection that is no
+    /// Jet user, which shares its page cache with the others.</summary>
+    public static void Poll(JetDatabase database) => database.Channel.Poll();
+
+    /// <summary>Waits until <paramref name="seen"/> says a connection has read another user's commit, which it does
+    /// once its poll has found that user's slot moved — every <c>PageTimeout</c> from its open, as ACE's is
+    /// (measured, locking.md §9.1) — and asserts that it comes within one period.</summary>
+    public static void AwaitPoll(Func<bool> seen) =>
+        Assert.True(WaitUntil(IO.JetEngineSettings.PageTimeout + TimeSpan.FromSeconds(1), seen),
+            "The connection did not read another user's commit within one poll.");
+
+    /// <summary>How long a test gives ACE, or LibRed, to read another user's commit: its refresh of another user's
+    /// pages comes every <c>PageTimeout</c> (5 s by default), and this leaves two seconds over.</summary>
+    public static readonly TimeSpan AceSees = IO.JetEngineSettings.PageTimeout + TimeSpan.FromSeconds(2);
+
+    /// <summary>Asks <paramref name="done"/> until it says true or <paramref name="limit"/> has passed: whether it said
+    /// true in time.</summary>
+    public static bool WaitUntil(TimeSpan limit, Func<bool> done)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (!done())
+        {
+            if (clock.Elapsed > limit) return false;
+            Thread.Sleep(50);
+        }
+        return true;
+    }
+
+    /// <inheritdoc cref="AwaitDeferredWrite(string, int[])"/>
+    /// <remarks>An exclusive holder's deferred write nobody else can see: the file is open to no one, and it has no
+    /// lock file. A test of it watches the holder's own page writes (<c>ILockManager</c>).</remarks>
+    public static TimeSpan AwaitDeferredWrite(JetDatabase database, params int[] heldByTheTest)
+    {
+        Assert.False(database.Channel.IsExclusive, "An exclusive holder's deferred write cannot be seen from outside.");
+        return AwaitDeferredWrite(database.Channel.Path, heldByTheTest);
+    }
+
+    /// <summary>The commit slot of <paramref name="user"/> (0: an exclusive holder's) as the file at
+    /// <paramref name="path"/> has it now: one higher for each batch that user has written.</summary>
+    public static int CommitSlot(string path, int user)
+    {
+        Formats.JetFormatBase format = FormatOf(path);
+        return BitConverter.ToUInt16(ReadPage(path, 0), format.CommitByteTableOffset + user * format.CommitByteSlotSize);
+    }
+
+    /// <summary>Asserts that <paramref name="after"/> is <paramref name="before"/> byte for byte but for one user's
+    /// commit slot (page 0's commit-byte table), whose counter is <paramref name="rise"/> higher — a session's batches
+    /// that left every page as it was.</summary>
+    public static void AssertUnchangedButOneCommitSlotRisenBy(byte[] before, byte[] after, int rise)
+    {
+        using var stream = new MemoryStream(before, writable: false);
+        Formats.JetFormatBase format = Formats.JetFormatBase.Detect(stream);
+        Assert.Equal(before.Length, after.Length);
+        int[] differing = [.. Enumerable.Range(0, before.Length).Where(i => before[i] != after[i])];
+        Assert.NotEmpty(differing);
+        int slot = format.CommitByteTableOffset
+            + (differing[0] - format.CommitByteTableOffset) / format.CommitByteSlotSize * format.CommitByteSlotSize;
+        Assert.InRange(differing[0], format.CommitByteTableOffset, format.PageSize - 1);
+        Assert.All(differing, i => Assert.InRange(i, slot, slot + format.CommitByteSlotSize - 1));
+        Assert.Equal(BitConverter.ToUInt16(before, slot) + rise, BitConverter.ToUInt16(after, slot));
+    }
+
     /// <summary>Points page 0's global map pointer at <paramref name="pointerOffset"/> at
     /// <paramref name="page"/>:<paramref name="row"/>, under the header mask.</summary>
     public static void WriteMapPointer(string path, int pointerOffset, int row, int page)
@@ -94,6 +264,45 @@ internal static class TestDatabases
         (int row, int page) = Pages.DatabaseDefinitionPage.ReadMapPointer(channel.ReadPage(0).Span, pointerOffset, channel.Format);
         (IO.PageBuffer holder, _, Pages.DataPage.RowSlot slot) = Storage.UsageMap.ReadRecord(channel, row, page, "Global map pointer");
         return (row, page, holder.Span.ToArray(), slot);
+    }
+
+    /// <summary>The page holding the pointer of the row of <paramref name="table"/> whose first column is
+    /// <paramref name="id"/>, a row moved out of its page, and the page it was moved to, as the database reads them
+    /// (<see cref="Pages.DataPage.ResolveRelocation"/>).</summary>
+    public static (int Pointer, int Moved) Relocation(JetDatabase database, string table, int id) => database.ReadConsistent(() =>
+    {
+        Storage.Table rows = database.OpenTable(table);
+        var at = rows.Rows().WithIds()
+            .Single(r => Convert.ToInt32(r.Values[0], System.Globalization.CultureInfo.InvariantCulture) == id).Id;
+        Assert.True(Pages.DataPage.TryReadRow(database.Channel.ReadPageShared(at.Page), database.Channel.Format, at.Row,
+            out Pages.DataPage.RowSlot slot, out ReadOnlySpan<byte> bytes) && slot.HasOverflow, $"Row {id} was not moved out of its page.");
+        return (at.Page, Pages.DataPage.ResolveRelocation(database.Channel, rows.Definition.DefinitionPage, slot, bytes).Buffer.PageNumber);
+    });
+
+    /// <summary>On the closed file at <paramref name="path"/>, makes the logical index-info block called
+    /// <paramref name="relationship"/> in <paramref name="table"/>'s definition a plain index's: its relationship byte
+    /// (<see cref="Formats.JetFormatBase.IndexInfoFkTypeOffset"/>) written 0, everything else — the block's name, its
+    /// real index, the <c>MSysRelationships</c> rows — left as it is.</summary>
+    public static void MakeRelationshipBlockPlain(string path, string table, string relationship)
+    {
+        int page;
+        using (JetDatabase database = JetDatabase.Open(path, JetOpenMode.Read))
+            page = database.Catalog.FindTable(table)!.DefinitionPage;
+        Formats.JetFormatBase format = FormatOf(path);
+        byte[] tdef = ReadPage(path, page);
+        Catalog.TableDefinition.Regions regions = Catalog.TableDefinition.Regions.Of(tdef, format);
+        int name = regions.IndexNames;
+        for (int i = 0; i < regions.LogicalCount; i++)
+        {
+            (string found, name) = Catalog.TableDefinition.ReadName(new IO.PageBuffer(tdef, page), name, "logical index", format);
+            if (found != relationship) continue;
+            int type = regions.InfoBlocks + i * format.IndexInfoBlockSize + format.IndexInfoFkTypeOffset;
+            Assert.Contains((Formats.ForeignKeyType)tdef[type], new[] { Formats.ForeignKeyType.Outgoing, Formats.ForeignKeyType.OutgoingNoIndex });
+            tdef[type] = (byte)Formats.ForeignKeyType.None;
+            WritePage(path, page, tdef);
+            return;
+        }
+        Assert.Fail($"'{table}' has no logical index called '{relationship}'.");
     }
 
     /// <summary>Asserts that no page belongs to two owners and that no owned page is free in the global free map —

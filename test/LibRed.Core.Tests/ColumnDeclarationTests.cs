@@ -26,7 +26,7 @@ public class ColumnDeclarationTests
     {
         path = TemporaryDatabase.CreatePath(prefix);
         JetDatabase.Create(path);
-        return JetDatabase.Open(path, readOnly: false);
+        return JetDatabase.Open(path, JetOpenMode.Default);
     }
 
     private static ColumnDef Column(JetDatabase db, string table, string column)

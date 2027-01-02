@@ -23,7 +23,7 @@ public class LvalReclamationTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery("CREATE TABLE T (Id counter PRIMARY KEY, M memo)");
@@ -31,7 +31,7 @@ public class LvalReclamationTests
             }
             long afterInsert = new FileInfo(path).Length;
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 for (int i = 0; i < 30; i++)
@@ -55,7 +55,7 @@ public class LvalReclamationTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery("CREATE TABLE T (Id counter PRIMARY KEY, N long, M memo)");
@@ -63,7 +63,7 @@ public class LvalReclamationTests
             }
             long afterInsert = new FileInfo(path).Length;
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 for (int i = 1; i <= 20; i++) e.ExecuteNonQuery($"UPDATE T SET N = {i} WHERE Id = 1"); // memo untouched
@@ -90,7 +90,7 @@ public class LvalReclamationTests
         try
         {
             long afterInserts;
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery("CREATE TABLE T (Id counter PRIMARY KEY, M memo)");
@@ -103,7 +103,7 @@ public class LvalReclamationTests
             // against ACE with the same loop: +209 pages, then +0.
             void Churn()
             {
-                using var db = JetDatabase.Open(path, readOnly: false);
+                using var db = JetDatabase.Open(path, JetOpenMode.Default);
                 var e = new QueryEngine(db);
                 for (int i = 0; i < 20; i++)
                 {

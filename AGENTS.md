@@ -187,7 +187,12 @@ test/
 
 tools/
   sortkey-table/        Generates the Windows NLS sort-weight table LibRed's index keys use
-  JetLockTrace/         Decodes ACE .laccdb/.ldb locking from a ProcMon capture
+  JetLockTrace/         Decodes ACE .laccdb/.ldb locking from a trace of its file calls — a ProcMon
+                        capture, or JetLockScenario's own; also `probe` (who is connected), `hold`
+                        (take one lock as another user) and `watch` (sample the commit slots)
+  JetLockScenario/      Drives real ACE over OLE DB one command at a time and marks each step in the
+                        trace: a ProcMon capture's, or with `--trace <file.csv>` its own record of
+                        ACE's file calls — for measuring ACE's locking         [Windows + ACE]
   Resources.tt          Resource generation template
 ```
 
@@ -304,8 +309,9 @@ the names are `JetVersion` / `JetDataTypeVersions` / `RaiseFormatFor`:
 - `SchemaEditor.RaiseFormatFor` → `PageChannel.RaiseFormatVersion` **raises the file's version byte** rather than
   refusing the DDL, which is what ACE itself does — in CREATE TABLE, ADD COLUMN and ALTER COLUMN, for the SQL path
   and the Core API alike, once the statement's checks (the read-only refusal among them) have passed. The raise goes
-  through `WritePage`, so it joins the statement's transaction and a failed `CREATE`/`ALTER` takes it back down;
-  both rollback paths re-derive the in-memory `Format` from the version byte then visible, and
+  through `WritePage` and joins the statement's transaction, but it stays once made, as ACE's does (measured): a
+  `CREATE`/`ALTER` that fails after it, or is rolled back, leaves the file raised — both rollback paths make the
+  raise again, after re-deriving the in-memory `Format` from the version byte then visible — and
   `JetDatabase.DefinitionPage` re-reads itself when its version no longer matches. A Jet MDB cannot take an ACE
   version and is refused. `JetDataTypeVersions.EnsureStorable` (in `TableDefinition`) refuses whatever reaches it
   unraised. A stored query's `BIGINT`/`DATETIME2` *parameter* declares no storage: ACE stores it on an ACE 12 file
@@ -334,6 +340,8 @@ updated as the format understanding grows. (`docs/jet-ace-file-format.md` is now
 stub to that folder.) Alongside it: `docs/functions.md` catalogs the supported VBA/Access function surface,
 `docs/design/transactions.md` covers the deferred-write page overlay, `docs/design/catalog-cache.md` what of the
 catalog is cached and what is read live, `docs/design/page-allocation.md` the page-allocation measurements,
+`docs/format/locking.md` is the measured multi-user protocol — the lock file, lock offsets, commit slots — and
+what LibRed does and does not do of it,
 `docs/design/index-key-checksum.md` records how the index-key truncation checksum was pinned down (and why the
 rule it replaced looked verified for years), and `docs/verification-backlog.md` lists every claim the docs
 still call unverified, with how to settle each.
@@ -354,13 +362,90 @@ parser: the lexer/parser are pre-generated and committed under `LibRed.Sql/Gramm
 (managed `Antlr4.Runtime.Standard` runtime only, no build-time codegen), regenerated via
 `LibRed.Sql/Grammar/generate.ps1` after editing `AccessSql.g4`.
 
-> **LibRed is a single-writer engine.** It tolerates extra open handles (a `.accdb` is a shared-file database and
-> EF's own test infra keeps a store connection open), but there is no lock file and no cross-process page/record locking (its page locks are process-local), so
-> two concurrent writers corrupt the file. Transactions use a **deferred-write overlay** per `PageChannel`, not
-> an undo log: writes buffer until commit and publish under a lock, so a reader cannot see another handle's
-> uncommitted pages and a rollback cannot discard another channel's committed work, and a stale writer fails
-> commit with a write-conflict error. See `src/LibRed/README.md` for the full statement of what is and isn't safe
-> before designing anything concurrent on top of it.
+> **LibRed takes part in Jet's multi-user locking on Windows, and nowhere else.** On a shared (non-exclusive)
+> open on Windows it does what ACE does, as measured against ACE 16 (`src/LibRed/docs/format/locking.md` is the
+> specification): it registers as a Jet user in the `.laccdb`/`.ldb` beside the database, and is refused the open
+> while another user bars new connections (connection control), and bars them itself through
+> `JetDatabase.BarsNewConnections`; writes its commit slot on
+> page 0 around every batch of page writes; leaves a statement on its own waiting to be written, its page locks
+> held, and writes it about 500 ms after the statement returns — or sooner at the connection's next statement,
+> `COMMIT`, `ROLLBACK` or close — as ACE does (a `COMMIT` and a design change are written inside the call); keeps
+> a page cache for each connection, reads the slot table every 5 seconds from the connection's open — at no
+> statement, lock or commit — and drops that cache when another user's slot has moved, running meanwhile on what
+> it has read, as ACE does; takes ACE's exclusive page lock when a statement first changes
+> a page (the table's TDEF page first for an INSERT into a table with an AutoNumber, the global maps' page before
+> reserving pages), reads the page from the file as the lock is taken, and goes on from it; and takes
+> table locks — shared for reads and writes, exclusive for a design change — reading the table's definition page
+> from the file under each. A refused lock is retried as ACE
+> retries it and then fails with ACE's own message. No statement is run again. So LibRed and Access can write one
+> file at the same time.
+>
+> - **Where it lives:** `LibRed.Core/IO/JetLockLayout.cs` (the one copy of the lock offsets), `JetLockFile.cs`
+>   (the OS range-lock primitive), `JetUserRegistration.cs` (a connection's user, and the table of the locks it
+>   holds), and the lock and publish paths in `PageChannel` / `BatchPublisher` / `PageCache`
+>   (`BatchPublisher.PublishBatch` is the one place a batch and its slot writes go through, `PageCache.Poll` the one
+>   place the slots are read, `PageChannel.ReadUnderLock` the read of a page as its lock is taken); beside them
+>   `LockLedger.cs` (which of a connection's statement, transaction frames, waiting batch and results holds each
+>   lock — the one record), `TransactionState.cs` (the open transaction's pages), `StatementScope.cs` (the running
+>   statement), `ConnectionLocks.cs` (when a connection takes its table, key and long-value locks, and a result's), `TdefCounters.cs`, `CatalogRewrite.cs` and
+>   `JetEngineSettings.cs` (ACE's settings by ACE's names). Locking is Core's alone: the Engine, ADO and EF layers
+>   hold none of it. One Jet user per connection — per `PageChannel`, each with its own lock-file
+>   handle — as each ACE connection is one, two in one process included (measured), each with a `PageCache` of its own;
+>   the publish gate is still the process's, and channels that are no Jet user share one cache for each file. `ILockManager` / `MonitorLockManager` are only the in-process seam.
+> - **What takes no part:** an exclusive open (no lock file, no range locks — the OS share mode does it, as
+>   ACE's does) and every non-Windows platform. There LibRed is still a **single-writer** engine, and two
+>   processes writing one file corrupt it. On Windows no shared open is writable without being a registered user:
+>   a read-only `.laccdb` makes a writable shared open read-only, one another process holds open sharing nothing
+>   makes it exclusive (both measured, as ACE meets them), and any other failure of the lock file refuses the open.
+> - **Inside one process, connections are users of their own:** on a shared open on Windows a page or table one
+>   connection holds in a transaction refuses another connection's *statement* — ACE's retries, then 3218, 3211 or
+>   3008 — exactly as between two ACE connections in one process (measured), and no longer its COMMIT. A
+>   connection's own design change of a table it has in use (its own open result, or its transaction having
+>   written the table) is refused at once with 3211, on every platform and open mode, as ACE refuses it.
+>   Transactions use a **deferred-write overlay** per `PageChannel`, not an undo log: writes buffer until commit
+>   and publish under a lock, so a reader cannot see another handle's uncommitted pages. Where there is no Jet user
+>   (off Windows) connections stay optimistic among themselves, and a stale writer fails commit with
+>   a write-conflict error.
+> - **The locking is still being learned; the rest is not.** Page reads and writes and the query pipeline are
+>   mature, well tested and understood. The multi-user locking is not: we are still finding out what ACE does. So
+>   do not assume the locking's current behaviour is correct, and do not patch over it, work around it, or bolt
+>   something onto it to make a case pass. Some of it may need redesigning — and a redesign is **planned in full
+>   first**, then implemented, never grown piece by piece out of fixes. Tests of the locking can and probably will
+>   change as we learn more (still only to what ACE is measured to do). Tests that are *not* about locking are a
+>   different matter: be very careful with them — a locking change that breaks one is far more likely to be wrong
+>   than the test is.
+> - **Rule — lock a page before you read what you are going to change.** Take the page's lock
+>   (`PageChannel.LockForUpdate`) *before* reading the bytes a write derives from — a row, a usage map's bit, an
+>   index leaf, a counter — and read them from the file under that lock. Never read first and lock at the write.
+>   A path that read first lost rows against ACE (an `INSERT` appending to a page image it had read before its
+>   lock), and the run-again machinery that used to cover for such paths only hid them. Where ACE takes no lock on
+>   a page it leaves as it is, look first, then lock and read again before changing it.
+> - **A connection reads another's commit up to 5 s late, as ACE's does** — one of its own process included.
+>   Until its poll a table another connection created is not found, one it dropped fails with 3011, one it gave an
+>   index fails with 3159; a test that reads one connection's write through another waits for the poll
+>   (`TestDatabases.Poll` / `AwaitPoll`) or opens the second connection afterwards.
+> - **Still unlike ACE, or unsafe, even on Windows:** a refused long-value read fails the whole row, where
+>   ACE's fails the long-value column; and LibRed's timer always writes a waiting batch, where ACE's leaves about
+>   half of the statements begun within a second of its last deferred write to its next statement or close
+>   (measured; what decides it is not known). Read
+>   `locking.md` and `docs/verification-backlog.md` before relying on any of it — they also list every behaviour
+>   chosen without a measurement.
+> - **Measuring and testing it:** ACE's behaviour is measured from its file calls, decoded by
+>   `tools/JetLockTrace`: `tools/JetLockScenario --trace <file.csv>` drives ACE and records them in-process, and a
+>   ProcMon capture (the user runs ProcMon) does the same from outside. A plain test plays
+>   another user with a second `JetLockFile` handle, guarded to Windows; a test against real ACE goes in the
+>   `*.AccessTests` projects. ACE's deferred write comes about 510 ms after a statement only when that statement
+>   begins a second or more after ACE's previous deferred write; begun sooner, ACE may hold it, locks and all,
+>   until its next statement — a test that waits on ACE's write keeps ACE's statements 1.5 s apart.
+> - **The order of the calls** is held to ACE's by `LockOrderParityAccessTests` (`LibRed.Engine.AccessTests`): each
+>   scenario runs through ACE and through LibRed with the recorder of `tools/JetLockScenario/AceCallTrace.cs`
+>   hooked in, and their lock, unlock and write calls are compared line by line (`locking.md` §8.9 is the model).
+>   A scenario takes about 25 s and there are over a hundred: run the ones a change touches, with
+>   `--filter "FullyQualifiedName~LockOrderParityAccessTests&DisplayName~<scenario>"`. Two runs of unlocks are
+>   compared as sets, by the owner's decision: the tables a join `UPDATE` closes, and the tables a `COMMIT` closes.
+>
+> See `src/LibRed/README.md` for the full statement of what is and isn't safe before designing anything concurrent
+> on top of it.
 
 ## Working in This Repo
 

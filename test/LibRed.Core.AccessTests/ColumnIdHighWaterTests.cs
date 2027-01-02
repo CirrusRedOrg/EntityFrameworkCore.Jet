@@ -42,7 +42,7 @@ public class ColumnIdHighWaterTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "c255l-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             ColumnSpec Short(string n) => new(n, JetDataType.Int16, 2, IsFixedLength: true);
 
             // 254 columns → high-water 254; one more is still allowed (→ 255).

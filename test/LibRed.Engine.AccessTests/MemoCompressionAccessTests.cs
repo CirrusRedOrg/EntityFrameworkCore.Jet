@@ -171,10 +171,10 @@ public class MemoCompressionAccessTests(ITestOutputHelper output) : TempDatabase
             catch (OleDbException) { return null; }
 
             int definitionPage;
-            using (var database = JetDatabase.Open(path, readOnly: true))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Read))
                 definitionPage = database.Catalog.FindTable("W")!.DefinitionPage;
 
-            using var channel = PageChannel.Open(path, readOnly: true);
+            using var channel = PageChannel.Open(path, JetOpenMode.Read);
             JetFormatBase format = channel.Format;
             for (int page = 1; page < channel.PageCount; page++)
             {
@@ -213,7 +213,7 @@ public class MemoCompressionAccessTests(ITestOutputHelper output) : TempDatabase
             AceRun(path, ["CREATE TABLE W (A LONG, M LONGTEXT)",
                 $"INSERT INTO W (A, M) VALUES (1, '{value}')"]);
 
-            using var database = JetDatabase.Open(path, readOnly: true);
+            using var database = JetDatabase.Open(path, JetOpenMode.Read);
             Assert.Equal(value, database.OpenTable("W").Rows().Single()[1] as string);
         }
         finally { TemporaryDatabase.Delete(path); }
@@ -230,10 +230,10 @@ public class MemoCompressionAccessTests(ITestOutputHelper output) : TempDatabase
             catch (OleDbException) { return null; }
 
             int definitionPage;
-            using (var database = JetDatabase.Open(path, readOnly: true))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Read))
                 definitionPage = database.Catalog.FindTable("W")!.DefinitionPage;
 
-            using var channel = PageChannel.Open(path, readOnly: true);
+            using var channel = PageChannel.Open(path, JetOpenMode.Read);
             JetFormatBase format = channel.Format;
             for (int page = 1; page < channel.PageCount; page++)
             {
@@ -266,7 +266,7 @@ public class MemoCompressionAccessTests(ITestOutputHelper output) : TempDatabase
 
     private static void LibRedRun(string path, string[] statements)
     {
-        using var database = JetDatabase.Open(path, readOnly: false);
+        using var database = JetDatabase.Open(path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         foreach (string s in statements) engine.ExecuteNonQuery(s);
     }
@@ -282,10 +282,10 @@ public class MemoCompressionAccessTests(ITestOutputHelper output) : TempDatabase
             catch (OleDbException) { return null; }
 
             int definitionPage;
-            using (var database = JetDatabase.Open(path, readOnly: true))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Read))
                 definitionPage = database.Catalog.FindTable("W")!.DefinitionPage;
 
-            using var channel = PageChannel.Open(path, readOnly: true);
+            using var channel = PageChannel.Open(path, JetOpenMode.Read);
             JetFormatBase format = channel.Format;
             for (int page = 1; page < channel.PageCount; page++)
             {

@@ -84,18 +84,38 @@ A **calculated column** is the third of these, and the lowest: it declares Acces
 `FCMinReadVer`/`FCMinWriteVer`/`FCMinDesignVer` properties, [system-catalog §3.4a](system-catalog.md)), so
 adding one to an ACE 12 file raises `0x14` to **`0x03`**. Three features, three different thresholds.
 
+**The table declares the build as well.** A table that gains a `BIGINT` or a `DATETIME2` column — created with
+it, given it by `ADD COLUMN`, or by `ALTER COLUMN` to the type — carries three table-level properties in its
+`MSysObjects.LvProp` blob ([system-catalog §11](system-catalog.md), *Property blob*): `FCMinReadVer`,
+`FCMinWriteVer` and `FCMinDesignVer`, each Text with the flag byte `0x00`, each **`16.0.7124.1000`** for `BIGINT`
+and **`16.0.12600.10000`** for `DATETIME2` (verified; a calculated column's are `14.0.0000.0000`). They are written
+whether or not the statement raises `0x14` — a second such table in a file already raised gets them — and each
+by a write of its own: the blob is stored again and the one before it freed, so a blob on a long-value page
+leaves two zero-length records behind it. `CREATE TABLE` writes them when it reaches the column, after the
+earlier columns' properties and ahead of the column's own (`Id` `DefaultValue`, the three, `Big` `Required`);
+`ADD COLUMN` ahead of the column's `DefaultValue`. A table that already declares a build at least as high is left
+alone — a `BIGINT` added to a table with a `DATETIME2` column writes no property — and a higher one replaces the
+three. Dropping the column, or altering it to another type, leaves them. LibRed writes them the same
+(`SchemaEditor.DeclareMinimumVersion`).
+
 **LibRed performs this upgrade itself**, as ACE does: DDL introducing a type the open file is too old for
 raises the version byte, and clears the minor, instead of refusing (`SchemaEditor.RaiseFormatFor` →
 `PageChannel.RaiseFormatVersion`, in CREATE TABLE, ADD COLUMN and ALTER COLUMN once the statement's checks —
 the read-only refusal among them — have passed). Three properties are worth recording, because each is a place the
 obvious implementation goes wrong:
 
-- The write goes through `PageChannel.WritePage`, not the stream, so it **joins the statement's transaction**.
-  A `CREATE TABLE` that raises the format and then fails takes the raise back down with it.
-- The in-memory `Format` is *not* transactional on its own, so both rollback paths (`RollbackTransaction`
-  and the savepoint `RestoreOverlay`) re-derive it from the version byte then visible, and `JetDatabase`
-  re-reads `DefinitionPage` whenever its version byte no longer matches that `Format`. Getting only the disk half
-  right leaves an open database claiming a version its file does not have.
+- **A raise stays.** In ACE a statement that fails after it has raised the version leaves the file raised — a
+  `CREATE TABLE` naming a missing table in a `FOREIGN KEY`, declaring two primary keys or naming a column twice,
+  an `ALTER COLUMN` whose `REFERENCES` names a missing table — and so does a `ROLLBACK` of an `ADD COLUMN` that
+  succeeded. A statement refused before the raise leaves the version as it was: a `CREATE TABLE` of a name in
+  use, an `ADD COLUMN` of a name the table has. LibRed keeps the raise the same way: the write goes through
+  `PageChannel.WritePage` and joins the statement's transaction, and a rollback of that transaction, or of the
+  statement inside it, makes the raise again (`PageChannel.RollbackTransaction`, `RollbackToSavepoint`). Not
+  matched: LibRed refuses two primary keys as it parses the statement, before any raise.
+- The in-memory `Format` is *not* transactional on its own, so both rollback paths re-derive it from the version
+  byte then visible before they make the raise again, and `JetDatabase` re-reads `DefinitionPage` whenever its
+  version byte no longer matches that `Format`. Getting only the disk half right leaves an open database
+  claiming a version its file does not have.
 - It is one-way: there is no downgrade, and an Access older than the new format can no longer open the file.
   That is inherent — the column it would find is one it could not read either.
 
@@ -307,11 +327,15 @@ relocated to the end of the larger 4 KB page:
 The first slot (`0xE00`) is the **exclusive-mode** commit state; the remaining 255 are shared-mode users,
 **user *n* at `0xE00 + 2n`** — so the first shared user is `0xE02`. A user's number is its own: it comes from
 the position the connection takes in the `.ldb`/`.laccdb` when it registers, which is what ties this table to
-the lock file and why neither can be written without the other. Each 2-byte value is a commit/lock status Jet
+the lock file and why neither can be written without the other ([locking.md](locking.md) has the lock file and
+its protocol). Each 2-byte value is a commit/lock status Jet
 uses (with the matching user lock in the `.ldb`/`.laccdb`) to coordinate concurrency — this table is only the
-per-user *overall status*; the lock file holds the actual page-level read/write registration. **`00 00` means "mid-write to disk"**, and `01 00` means
-"accessed a corrupted page" — either one *without a matching user lock* makes Jet declare the database
-suspect and demand a repair before it will open.
+per-user *overall status*; the lock file holds the actual page-level read/write registration. **`00 00` means "mid-write to disk"** (the white paper's meaning; ACE 16 writes it around a multi-page batch, [below](#22-the-user-commit-byte-table-0xe00-0xfff)), and `01 00` means
+"accessed a corrupted page". ACE 16 (measured) refuses to open a file with either: a slot at `01 00` at once, a
+slot at `00 00` unless the user of that number is connected — its group-0 byte in the lock file held — and an
+exclusive open, which has no lock file to ask, for either; the error is *"Unrecognized database format"*
+(3343). No user takes a number whose slot holds less than `00 01`
+([locking.md §5.2, §8.7](locking.md#87-a-slot-below-00-01)).
 
 ACE writes `01 00` to the user's slot on two occasions (measured): a global usage-map pointer at `0x18`/`0x1C`
 naming a page past the end of the file ([page-05 §9.1](page-05-usage-maps.md)), and a read of a row whose
@@ -345,25 +369,58 @@ Four properties follow:
   reserved `00 00`/`01 00` status codes, and a freshly compacted file starts there (below).
 - **The on-disk value lags the last write by one.** A statement's increment is not flushed until the *next*
   write, or until the connection closes (which lands the pending one plus its own). So a burst of *n* inserts
-  reads as *n−1* until something follows it.
+  reads as *n−1* until something follows it. The increment is stored by a batch's closing slot write, and an
+  autocommit statement's batch goes out with its deferred page writes — after the statement has returned — or
+  when the next statement runs ([locking.md §8.2](locking.md#82-the-waiting-batch)).
 - **Every committed write costs exactly one**, DDL included. The lag makes this easy to misread: in the
   sequence above `CREATE INDEX` appears to move it by 2 and the first `INSERT` by 0, but the whole
   seven-statement sequence is 722 → 729, exactly +7. The same five inserts with and without a
   `CREATE INDEX` differ by one.
 
-**The slot write brackets every batch of page writes (verified).** A connection's writes reach the file as:
-a 2-byte write to *its own* slot, then the data/index/usage-map pages, then a second 2-byte write to that same
-slot. This holds for a lone statement, for an explicit transaction's commit, and for the final writes at close,
-and it is the on-disk half of the mid-write signal above: the file carries the "this user is writing" state for
-exactly as long as the pages are in flight. (The two values written are not known — only the order and the
-2-byte extent at the slot's offset.)
+**Which slot, and the tie to the lock file (measured: ACE 16, two users).** A user writes **only its own** 2-byte
+slot: `0xE00 + 2n` when it is shared user *n*, `0xE00` when it holds the file exclusively. Each shared user
+writes none but its own slot. The number *n* is the user's number in the lock file — its 64-byte record sits at
+`(n − 1) × 64` and its user locks are the bytes `n` and `n − 1` of groups 0 and 1 of lock region 1 — so the table
+and the lock file are indexed by one number ([locking.md](locking.md)). An exclusive holder creates no lock file
+and takes no lock.
+
+**When the slot is written (measured: ACE 16).** A batch of page writes reaches the
+file in one of two shapes, by how many *existing* pages it holds:
+
+- **one existing page:** the page, then the slot (counter + 1) — `00 00` never appears;
+- **two or more existing pages:** the slot (`00 00`), the pages, the slot (counter + 1).
+
+So the slot reads `00 00` for exactly as long as a multi-page batch's pages are being written — the white paper's
+"mid-write to disk" state. **New** pages — taken from the free pages or a reserved run, past the end of the file
+or inside it — are written first: a 1-byte write at the last byte of the highest new page, then the new pages in
+full, before that leading slot write (`00 00`). Every batch **ends with a
+slot write** storing the user's commit counter plus one, and the batch's page locks are released after it. This
+holds for a lone statement, an explicit transaction's commit (two or more existing pages: `00 00`, pages,
+counter + 1) and the final writes at close (a one-page batch: counter + 1 only). The counter rises by exactly one
+per batch, and from `FF FF` goes to `00 01`; the other users' slots and slot 0 are untouched. The counter is the
+user's own, read from its slot as it connects and kept in memory from then on. An exclusive holder writes slot 0
+by the same rules ([locking.md §8.1](locking.md#81-commit-slots-and-batches)).
+
+**A failed statement** moves the slot only by the batches it still writes (measured: ACE 16): none for an
+`UPDATE` refused at its first row; one, after the statement has returned, for a multi-row `UPDATE` refused at a
+later row — the rows before it, which ACE keeps; one for a refused `INSERT`'s AutoNumber, written before the
+statement returns, and one more after it when the row was refused at a unique index. The cases are in
+[locking.md §8.5](locking.md#85-a-failed-statement).
+
+**The poll.** A shared user reads the whole 512-byte table every 5 seconds from its connect, idle or inside a
+statement, and compares every slot but its own with what it last read there: one that moved drops its page cache
+(measured, [locking.md §9.1](locking.md#91-the-poll)).
 
 **Reopening does not reset it; compacting does.** The counter carries straight across a close and reopen. A
 DAO `CompactDatabase` writes a whole new file and its slot 1 starts at **256**, the idle value, then counts
 normally from there.
 
-LibRed does not read or maintain the table — ACE opens and queries LibRed-created tables with the counter
-untouched.
+**LibRed** writes its own slot with the same rule — slot *n* as shared user *n*, slot 0 holding the file
+exclusively, none when it is neither. A write of page 0 itself is the whole page, as ACE's is (verified, ACE
+16: a format-version raise writes all 4,096 bytes); LibRed takes the table from the file as it writes, so every
+other user's slot stays as the file had it. A registered LibRed user reads the table every 5 seconds from its open, as ACE's does, and
+drops its cached pages when a slot other than its own has moved ([locking.md §9.1](locking.md#91-the-poll)).
+After `FF FF` it goes on from `00 01`, as ACE does.
 
 mdbtools does not document this region. The Microsoft **LDBView** utility (Jet 2/3 only) shows `1` for every
 unregistered slot — matching the idle `00 01`.

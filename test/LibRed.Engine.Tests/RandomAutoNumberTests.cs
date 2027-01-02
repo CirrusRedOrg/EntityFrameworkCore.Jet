@@ -87,6 +87,33 @@ public class RandomAutoNumberTests : TempDatabaseTest
         Assert.Contains("Cannot place this validation expression on this field", ex.Message);
     }
 
+    // A random AutoNumber counts on the table's counter, and an id the INSERT names moves the counter up to it and
+    // never down. ACE 16 (measured, a table DAO made with a random AutoNumber Id and V LONG, these statements, the
+    // counter read from the definition page after each): 1, 5, 6, 6 — the -7 leaves it — 2000000000, 2000000001.
+    [Fact]
+    public void A_named_id_moves_a_random_AutoNumbers_counter_up_and_never_down()
+    {
+        var (e, db) = Fresh();
+        e.ExecuteNonQuery("CREATE TABLE R ( Id COUNTER DEFAULT GenUniqueID(), V LONG )");
+        int definition = db.Catalog.FindTable("R")!.DefinitionPage;
+        int Counter() => db.ReadConsistent(() => System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(
+            db.Channel.ReadPage(definition).Span[db.Channel.Format.TdefLastAutoNumberOffset..]));
+
+        var counters = new List<int>();
+        foreach (string insert in (string[])
+            [
+                "INSERT INTO R (V) VALUES (1)", "INSERT INTO R (Id, V) VALUES (5, 2)", "INSERT INTO R (V) VALUES (3)",
+                "INSERT INTO R (Id, V) VALUES (-7, 4)", "INSERT INTO R (Id, V) VALUES (2000000000, 5)", "INSERT INTO R (V) VALUES (6)",
+            ])
+        {
+            e.ExecuteNonQuery(insert);
+            counters.Add(Counter());
+        }
+
+        Assert.Equal([1, 5, 6, 6, 2000000000, 2000000001], counters);
+        Assert.Equal([5, -7, 2000000000], e.ExecuteQuery("SELECT Id FROM R WHERE V IN (2, 4, 5) ORDER BY V").Rows.Select(r => Convert.ToInt32(r[0])));
+    }
+
     [Fact]
     public void Retrieves_the_generated_random_id_as_identity()
     {

@@ -102,7 +102,7 @@ public class IndexRootSplitByteParityTests
                     cmd.ExecuteNonQuery();
                 }
             int pageSize;
-            using (var db = JetDatabase.Open(libred, readOnly: false))
+            using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
             {
                 pageSize = db.Format.PageSize;
                 var engine = new QueryEngine(db);
@@ -147,7 +147,7 @@ public class IndexRootSplitByteParityTests
                     cmd.ExecuteNonQuery();
                 }
                 int pageSize;
-                using (var db = JetDatabase.Open(libred, readOnly: false))
+                using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
                 {
                     pageSize = db.Format.PageSize;
                     new QueryEngine(db).ExecuteNonQuery(ddl);
@@ -207,7 +207,7 @@ public class IndexRootSplitByteParityTests
                 cmd.ExecuteNonQuery();
             }
             int pageSize;
-            using (var db = JetDatabase.Open(libred, readOnly: false))
+            using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
             {
                 pageSize = db.Format.PageSize;
                 new QueryEngine(db).ExecuteNonQuery(insert);

@@ -64,7 +64,7 @@ public class IndexSplitByteParityTests(ITestOutputHelper output)
                 cmd.ExecuteNonQuery();
             }
 
-            using (var db = JetDatabase.Open(libredCopy, readOnly: false))
+            using (var db = JetDatabase.Open(libredCopy, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery($"INSERT INTO SplitGuard (k) VALUES ({key})");
 
             int tdef;

@@ -1,5 +1,6 @@
 using System.Data.OleDb;
 using LibRed;
+using LibRed.Core.Tests;
 using LibRed.Crypto;
 using LibRed.Engine;
 using Xunit;
@@ -31,7 +32,7 @@ public class ConcurrentAllocationTests
         try
         {
             CreateTable(path);
-            using (var db = JetDatabase.Open(path, readOnly: false, exclusive: true))
+            using (var db = JetDatabase.Open(path, JetOpenMode.ShareExclusive))
                 DatabaseEncryption.SetPassword(db, password, AccessEncryption.Agile);
 
             RunConflictAndRetry(path, password);
@@ -43,8 +44,8 @@ public class ConcurrentAllocationTests
 
     private static void RunConflictAndRetry(string path, string? password = null)
     {
-        using var firstDb = JetDatabase.Open(path, readOnly: false, password: password);
-        using var secondDb = JetDatabase.Open(path, readOnly: false, password: password);
+        using var firstDb = JetDatabase.Open(path, JetOpenMode.Default, password: password);
+        using var secondDb = JetDatabase.Open(path, JetOpenMode.Default, password: password);
         var first = new QueryEngine(firstDb);
         var second = new QueryEngine(secondDb);
         int committedPages = firstDb.OpenTable("ConcurrentAlloc").Channel.PageCount;
@@ -56,31 +57,36 @@ public class ConcurrentAllocationTests
         second.ExecuteNonQuery("BEGIN TRANSACTION");
         first.ExecuteNonQuery(
             $"INSERT INTO ConcurrentAlloc (K, M) VALUES ('first', '{firstMemo}')");
-        second.ExecuteNonQuery(
-            $"INSERT INTO ConcurrentAlloc (K, M) VALUES ('stale', '{staleMemo}')");
 
+        // ACE, two connections in one process, this sequence on this table (measured): the first draws 1; the second's
+        // INSERT draws 2 — the first's INSERT wrote its id ahead of its COMMIT (locking.md §8.3) — and is refused with
+        // 3218 after ACE's retries, 2.2 to 2.7 s; both then commit, the second nothing; and the retry below gets 3.
+        // Each connection is a Jet user of its own, in LibRed as in ACE.
+        var wait = System.Diagnostics.Stopwatch.StartNew();
+        var refused = Assert.Throws<InvalidOperationException>(() => second.ExecuteNonQuery(
+            $"INSERT INTO ConcurrentAlloc (K, M) VALUES ('stale', '{staleMemo}')"));
+        wait.Stop();
+        Assert.Equal("Could not update; currently locked.", refused.Message);
+        Assert.InRange(wait.ElapsedMilliseconds, 1900, 10_000);
         Assert.Equal(1, Identity(first));
-        Assert.Equal(1, Identity(second));
         Assert.True(firstDb.OpenTable("ConcurrentAlloc").Channel.PageCount > committedPages);
-        Assert.True(secondDb.OpenTable("ConcurrentAlloc").Channel.PageCount > committedPages);
 
         first.ExecuteNonQuery("COMMIT");
-        var conflict = Assert.Throws<InvalidOperationException>(() => second.ExecuteNonQuery("COMMIT"));
-        Assert.Contains("write conflict", conflict.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.True(secondDb.InTransaction);
-        second.ExecuteNonQuery("ROLLBACK");
+        second.ExecuteNonQuery("COMMIT");
+        Assert.False(secondDb.InTransaction);
 
         Assert.Single(second.ExecuteQuery("SELECT Id FROM ConcurrentAlloc WHERE K = 'first'").Rows);
         Assert.Empty(second.ExecuteQuery("SELECT Id FROM ConcurrentAlloc WHERE K = 'stale'").Rows);
 
-        // The rolled-back insert's id stays drawn: ACE's retry after the same sequence gets 3 (measured —
-        // RollbackCounterProbeTest.Probe_ids_of_two_connections_when_one_rolls_back).
+        // The refused insert's id stays drawn: ACE's retry after the same sequence gets 3 (measured).
         second.ExecuteNonQuery("BEGIN TRANSACTION");
         second.ExecuteNonQuery(
             $"INSERT INTO ConcurrentAlloc (K, M) VALUES ('retry', '{retryMemo}')");
         Assert.Equal(3, Identity(second));
         second.ExecuteNonQuery("COMMIT");
 
+        // The first reads the second's commit at its poll, as ACE's first connection does (locking.md §9.1).
+        TestDatabases.AwaitPoll(() => first.ExecuteQuery("SELECT Id FROM ConcurrentAlloc").Rows.Count() == 2);
         var rows = first.ExecuteQuery("SELECT Id, K FROM ConcurrentAlloc ORDER BY Id").Rows.ToArray();
         Assert.Equal(2, rows.Length);
         Assert.Equal((1, "first"), (Convert.ToInt32(rows[0][0]), (string)rows[0][1]!));
@@ -89,7 +95,7 @@ public class ConcurrentAllocationTests
 
     private static void CreateTable(string path)
     {
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         var e = new QueryEngine(db);
         e.ExecuteNonQuery("CREATE TABLE ConcurrentAlloc (Id COUNTER PRIMARY KEY, K TEXT(30), M MEMO)");
         e.ExecuteNonQuery("CREATE UNIQUE INDEX UX_ConcurrentAlloc_K ON ConcurrentAlloc (K)");

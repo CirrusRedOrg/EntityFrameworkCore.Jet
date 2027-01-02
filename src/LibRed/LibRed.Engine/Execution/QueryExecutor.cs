@@ -243,6 +243,35 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
             ? [.. columns.Select(c => c.ClrType == typeof(VbaByte) ? c with { ClrType = typeof(byte) } : c)]
             : columns;
 
+    /// <summary>Opens the tables the subqueries under <paramref name="root"/> read — a statement's or a plan's scalar
+    /// subqueries, <c>EXISTS</c> and <c>IN (SELECT …)</c>, in the order written — before the statement opens the tables
+    /// its own FROM names, as ACE opens them (measured: a SELECT, an UPDATE, a DELETE and an INSERT … SELECT each take
+    /// the read byte of their subquery's table first). Opened inside the statement, they are the statement's, or the
+    /// result's it hands back, to its end: the subquery, run as the rows are read, then takes no lock of its own.</summary>
+    internal void OpenSubquerySources(object root)
+    {
+        if (_describing) return;
+        ColumnPruning.Walk(root, node =>
+        {
+            SqlStatement? query = node switch
+            {
+                ScalarSubquery scalar => scalar.Query,
+                ExistsExpression exists => exists.Query,
+                InSubqueryExpression membership => membership.Query,
+                _ => null,
+            };
+            if (query is null) return true;
+            ColumnPruning.Walk(query, inner =>
+            {
+                if (inner is NamedTable table && ExternalDatabases.Open(_database, table.Database) is var source
+                    && source.Catalog.FindTable(table.Name) is not null)
+                    source.OpenSubquerySource(table.Name);
+                return true;
+            });
+            return false;
+        });
+    }
+
     /// <summary>The query's output columns and rows, as <see cref="ExecuteQuery"/> returns them, for a caller in this
     /// engine that reads what the columns already know (a Currency among them) without describing the result.</summary>
     internal (IReadOnlyList<OutputColumn> Columns, IEnumerable<object?[]> Rows) ExecuteOutput(PlanNode plan)
@@ -250,6 +279,7 @@ public sealed class QueryExecutor : IScalarSubqueryRunner
         // Prepared plans enter here too. Prune at the shared execution boundary so every root query
         // decodes only its referenced columns, regardless of which caller built the plan.
         plan = ColumnPruning.Apply(plan, _database.Catalog.Names);
+        OpenSubquerySources(plan);
         var (columns, rows) = Execute(plan, null);
         // A result writes its Variants out as text, as ACE's expression service does (verified vs ACE).
         if (columns.Any(c => c.Variant))

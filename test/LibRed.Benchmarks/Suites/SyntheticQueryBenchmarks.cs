@@ -24,14 +24,19 @@ public class SyntheticQueryBenchmarks
     [ParamsSource(nameof(Cases))]
     public SqlCase Case { get; set; } = null!;
 
+    [ParamsSource(nameof(ModeValues))]
+    public OpenMode Mode { get; set; }
+
     public static IEnumerable<int> ScaleValues => BenchmarkOptions.ScaleFactors;
+
+    public static IEnumerable<OpenMode> ModeValues => BenchmarkOptions.OpenModes;
 
     public static IEnumerable<SqlCase> Cases => SqlCorpus.Synthetic;
 
     [GlobalSetup]
     public void Setup()
     {
-        _database = BenchmarkDatabase.OpenSynthetic(Scale);
+        _database = BenchmarkDatabase.OpenSynthetic(Scale, Mode);
         _engine = new QueryEngine(_database);
         // Touch the query once outside the measurement so the first timed run is not paying for the catalog
         // load, the ANTLR DFA warm-up, or the first read of every page it touches.

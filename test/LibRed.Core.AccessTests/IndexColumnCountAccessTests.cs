@@ -61,7 +61,7 @@ public class IndexColumnCountAccessTests : TempDatabaseTest
     public void LibRed_matches_that_on_the_incremental_path(int indexed, bool accepted)
     {
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "idxcols-libred-");
-        using var database = JetDatabase.Open(path, readOnly: false);
+        using var database = JetDatabase.Open(path, JetOpenMode.Default);
         database.CreateTable("IdxProbe", Specs(), primaryKey: ["Id"]);
 
         var columns = Enumerable.Range(0, indexed).Select(i => ($"C{i}", false)).ToList();

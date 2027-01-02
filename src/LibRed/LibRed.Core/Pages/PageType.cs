@@ -29,8 +29,9 @@ public enum PageType : ushort
     /// table's data page emptied by DELETE and a packed long-value page whose last tenant was deleted —
     /// structurally the same event, and the same one-byte stamp. Every row slot is left a 0-length
     /// deleted+overflow tombstone and the page is given back. A <b>chained</b> long value owns its pages
-    /// outright and they go back at <see cref="DataPage"/> instead. Nothing needs to handle it on read:
-    /// allocation selects on the free map, not on this type.
+    /// outright and they go back at <see cref="DataPage"/> instead. Allocation selects on the free map, not on
+    /// this type; a connection choosing a page for a row or a value from a map it read before another user released
+    /// the page tells by this type, under the page's lock, that the page is no longer the table's.
     /// See <c>docs/format/page-09-released-data.md</c>.</summary>
     ReleasedDataPage = 0x0109,
 }

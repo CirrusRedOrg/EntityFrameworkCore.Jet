@@ -1,3 +1,5 @@
+using LibRed.IO;
+
 namespace LibRed.Engine.Execution;
 
 /// <summary>
@@ -42,6 +44,14 @@ public sealed class ResultSet
     public IEnumerable<object?[]> Rows { get; }
 
     public static ResultSet Empty { get; } = new([], [], []);
+
+    /// <summary>This result as its statement hands it back to its caller, last inside the statement's scope
+    /// (<see cref="JetDatabase.HandBackResult"/>): where the database keeps something for it, its rows are the
+    /// database's to follow the caller's reading of (<see cref="OpenResult.Rows"/>).</summary>
+    internal ResultSet HandedBack(JetDatabase database) =>
+        ReferenceEquals(this, Empty) || database.HandBackResult() is not { } handle
+            ? this
+            : new ResultSet(ColumnNames, handle.Rows(Rows), ColumnTypes, () => Columns);
 }
 
 /// <summary>

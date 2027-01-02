@@ -51,7 +51,7 @@ public class ColumnStorageParityAccessTests(ITestOutputHelper output) : TempData
 
         string libred = Describe(Copy("parity-libred-"), path =>
         {
-            using var database = JetDatabase.Open(path, readOnly: false);
+            using var database = JetDatabase.Open(path, JetOpenMode.Default);
             new QueryEngine(database).ExecuteNonQuery(sql);
         });
 
@@ -73,7 +73,7 @@ public class ColumnStorageParityAccessTests(ITestOutputHelper output) : TempData
             return $"refused ({ex.GetType().Name})";
         }
 
-        using var database = JetDatabase.Open(path, readOnly: true);
+        using var database = JetDatabase.Open(path, JetOpenMode.Read);
         ColumnDef? column = database.Catalog.FindTable("W")?.FindColumn("V");
         return column is null
             ? "no column"

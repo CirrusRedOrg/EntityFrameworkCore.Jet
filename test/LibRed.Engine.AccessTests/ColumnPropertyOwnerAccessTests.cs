@@ -158,7 +158,7 @@ public class ColumnPropertyOwnerAccessTests
     // Rewrites T's LvProp blob through edit.
     private static void Edit(string path, Func<List<PropertyBlob.Property>, List<PropertyBlob.Property>> edit)
     {
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         var objects = db.OpenTable("MSysObjects");
         int name = objects.Definition.FindColumn("Name")!.Index, lvProp = objects.Definition.FindColumn("LvProp")!.Index;
         var (id, values) = objects.Rows().WithIds().Single(r => (string)r.Values[name]! == "T");
@@ -186,7 +186,7 @@ public class ColumnPropertyOwnerAccessTests
     {
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             new QueryEngine(db).ExecuteNonQuery(sql);
             return null;
         }
@@ -238,7 +238,7 @@ public class ColumnPropertyOwnerAccessTests
     {
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             return string.Join(", ", new QueryEngine(db).ExecuteQuery(Select).Rows
                 .Select(r => string.Join(":", r.Select(v => v is null ? "NULL" : Convert.ToString(v)))));
         }
@@ -248,7 +248,7 @@ public class ColumnPropertyOwnerAccessTests
     // Every property of T, owner and value, in the order the blob holds them.
     private static string Owners(string path)
     {
-        using var db = JetDatabase.Open(path, readOnly: true);
+        using var db = JetDatabase.Open(path, JetOpenMode.Read);
         var objects = db.OpenTable("MSysObjects");
         var od = objects.Definition;
         object?[] row = objects.Rows().Single(r => (string)r[od.FindColumn("Name")!.Index]! == "T");

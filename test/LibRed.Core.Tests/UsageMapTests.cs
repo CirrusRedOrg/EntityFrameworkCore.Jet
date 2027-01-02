@@ -39,7 +39,7 @@ public class UsageMapTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "bad-usage-map-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var table = db.OpenTable("MSysObjects");
             PageBuffer tdef = table.Channel.ReadPage(table.Definition.DefinitionPage);
             (int mapRow, int mapPage) = tdef.ReadRecordPointer(db.Format.TdefOwnedPagesOffset);
@@ -137,7 +137,7 @@ public class UsageMapTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "empty-reference-map-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var table = db.OpenTable("MSysObjects");
             PageBuffer tdef = table.Channel.ReadPage(table.Definition.DefinitionPage);
             int mapPage = tdef.ReadRecordPointer(db.Format.TdefOwnedPagesOffset).Page;
@@ -158,7 +158,7 @@ public class UsageMapTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "bad-bitmap-pointer-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var table = db.OpenTable("MSysObjects");
             PageBuffer tdef = table.Channel.ReadPage(table.Definition.DefinitionPage);
             int mapPage = tdef.ReadRecordPointer(db.Format.TdefOwnedPagesOffset).Page;

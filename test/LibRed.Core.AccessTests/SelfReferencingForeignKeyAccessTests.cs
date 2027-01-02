@@ -26,7 +26,7 @@ public class SelfReferencingForeignKeyAccessTests
             { c.CommandText = "CREATE TABLE Emp (EmployeeID LONG CONSTRAINT PK PRIMARY KEY, ReportsTo LONG)"; c.ExecuteNonQuery(); }
 
             // Seed a small hierarchy via LibRed, then add the self-reference (back-filling the ReportsTo index).
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var t = db.OpenTable("Emp");
                 t.Insert([1, null]);   // top of the tree

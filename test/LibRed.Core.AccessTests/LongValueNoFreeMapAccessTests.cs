@@ -26,7 +26,7 @@ public class LongValueNoFreeMapAccessTests
         {
             Execute(ace, "CREATE TABLE L (Id LONG PRIMARY KEY, M LONGTEXT)");
             DropFreeMap(ace, "L", "M");
-            using (var db = JetDatabase.Open(ace, readOnly: false))
+            using (var db = JetDatabase.Open(ace, JetOpenMode.Default))
             {
                 var table = db.OpenTable("L");
                 for (int id = 1; id <= 3; id++) table.Insert([id, new string((char)('a' + id), length)]);
@@ -34,7 +34,7 @@ public class LongValueNoFreeMapAccessTests
             File.Copy(ace, libred);
 
             Execute(ace, "DELETE FROM L WHERE Id = 2");
-            using (var db = JetDatabase.Open(libred, readOnly: false))
+            using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
             {
                 var table = db.OpenTable("L");
                 table.Delete(table.RowsWhere([0], v => (int)v[0]! == 2).Single().Id);
@@ -67,7 +67,7 @@ public class LongValueNoFreeMapAccessTests
     {
         int definitionPage, pageSize, freeOffset;
         byte[] entry;
-        using (var db = JetDatabase.Open(path, readOnly: true))
+        using (var db = JetDatabase.Open(path, JetOpenMode.Read))
         {
             var table = db.OpenTable(tableName);
             var format = table.Channel.Format;

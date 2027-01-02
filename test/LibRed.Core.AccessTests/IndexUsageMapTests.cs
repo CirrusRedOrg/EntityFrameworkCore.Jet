@@ -47,7 +47,7 @@ public class IndexUsageMapTests(ITestOutputHelper output) : TempDatabaseTest
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "idxmap-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             db.CreateTable("T",
                 [new("Id", JetDataType.Int32, 4, IsFixedLength: true), new("V", JetDataType.Int32, 4, IsFixedLength: true)],
                 primaryKey: ["Id"]);
@@ -62,6 +62,11 @@ public class IndexUsageMapTests(ITestOutputHelper output) : TempDatabaseTest
                 table.Insert(row);
             }
 
+            // Rows written one after another with no transaction open wait, and the file has them — and its new
+            // length, which the page scan below goes by — about 500 ms after the last (ACE 16, measured through DAO,
+            // these 4,000 AddNew/Update on this table: no page written while they ran, one batch 521 ms after the
+            // last, the file growing from 355 to 415 pages with it). locking.md §8.
+            Assert.InRange(TestDatabases.AwaitDeferredWrite(db).TotalMilliseconds, 0, 2000);
             SortedSet<int> actual = IndexPagesOwnedByTable(path, table, db.Format);
             SortedSet<int> mapped = UnionOfIndexMaps(table);
 
@@ -135,7 +140,7 @@ public class IndexUsageMapTests(ITestOutputHelper output) : TempDatabaseTest
         }
 
         string libred = TemporaryDatabase.CopyPath(start, "idxmap-dropix-lib-");
-        using (var db = JetDatabase.Open(libred, readOnly: false))
+        using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
             Assert.True(db.DropIndex("T", "IX_V"));
 
         string difference = DropTableParityAccessTests.Difference(ace, libred);
@@ -180,7 +185,7 @@ public class IndexUsageMapTests(ITestOutputHelper output) : TempDatabaseTest
         }
 
         string libred = TemporaryDatabase.CopyPath(start, "idxmap-dropfk-lib-");
-        using (var db = JetDatabase.Open(libred, readOnly: false))
+        using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
             Assert.True(db.DropConstraint("C", "fk"));
 
         string difference = DropTableParityAccessTests.Difference(ace, libred);
@@ -247,7 +252,7 @@ public class IndexUsageMapTests(ITestOutputHelper output) : TempDatabaseTest
         }
 
         string libred = TemporaryDatabase.CopyPath(start, "idxmap-drop-lib-");
-        using (var db = JetDatabase.Open(libred, readOnly: false))
+        using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
             switch (kind)
             {
                 case "primary key": db.CreateIndex("T", index, [(column, false)], isUnique: true, isPrimary: true); break;

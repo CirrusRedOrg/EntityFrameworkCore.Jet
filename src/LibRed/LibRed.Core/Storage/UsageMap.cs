@@ -40,6 +40,9 @@ internal sealed class UsageMap(PageChannel channel, TableDefinition? table = nul
     private int DefinitionPage => _table?.DefinitionPage
         ?? throw new InvalidOperationException("A table definition is required to enumerate its data pages.");
 
+    /// <summary>The (row, page) of the table's map whose TDEF pointer is at <paramref name="pointerOffset"/>.</summary>
+    internal (int Row, int Page) Pointer(int pointerOffset) => _channel.ReadPageShared(DefinitionPage).ReadRecordPointer(pointerOffset);
+
     /// <summary>Yields the page numbers of every data page owned by the table, in ascending order.</summary>
     public IEnumerable<int> DataPages(Dictionary<int, ReadOnlyMemory<byte>>? images = null) =>
         PagesAt(_channel.Format.TdefOwnedPagesOffset, images);
@@ -66,8 +69,7 @@ internal sealed class UsageMap(PageChannel channel, TableDefinition? table = nul
     private int EdgeDataPage(int pointerOffset, bool fromEnd)
     {
         JetFormatBase format = _channel.Format;
-        PageBuffer tdef = _channel.ReadPage(DefinitionPage);
-        (int row, int page) = tdef.ReadRecordPointer(pointerOffset);
+        (int row, int page) = Pointer(pointerOffset);
         ReadOnlySpan<byte> record = ReadRecordAt(row, page);
 
         if (RecordType(record) == UsageMapType.Inline)
@@ -173,6 +175,16 @@ internal sealed class UsageMap(PageChannel channel, TableDefinition? table = nul
             if (images is not null) images[bitmapPage] = bitmap.Data;
             Read(BitmapPageBits(bitmap.Span, format), e * format.UsageMapPagesPerBitmapPage);
         }
+    }
+
+    /// <summary>Drops the cache when the owned-pages map at <paramref name="owned"/>, as a Jet user has it cached, does not
+    /// have <paramref name="page"/>, a page of the owner's: another user has added it since this connection read the map.
+    /// Asked before the page is given back — the map, behind, would seem to have let it go already and keep it
+    /// (<see cref="SetBit"/>), the page in use and free at once — and as a row goes on one.</summary>
+    internal void CatchUpWith((int Row, int Page) owned, int page)
+    {
+        if (_channel.UserNumber is not null && Marks(_channel, ReadRecordAt(owned.Row, owned.Page), page) != true)
+            _channel.DropCache();
     }
 
     /// <summary>The usage-map record a (row, page) pointer out of a TDEF names: <see cref="ReadRecord"/>, and on top
@@ -337,7 +349,13 @@ internal sealed class UsageMap(PageChannel channel, TableDefinition? table = nul
     /// cannot, the map is converted to a reference map — exactly Access's own threshold. A free-pages map is no
     /// different from an owned one here (measured).
     /// </remarks>
-    public void SetBit(int mapRow, int mapPage, int targetPage, bool set)
+    /// <param name="mapRow">The map's record.</param>
+    /// <param name="mapPage">The page holding it.</param>
+    /// <param name="targetPage">The page whose bit it is.</param>
+    /// <param name="set">Whether the bit is set or cleared.</param>
+    /// <param name="locked">The map's page is locked and the record is read under the lock: true only for the call
+    /// this method makes of itself once it has found the bit is to change.</param>
+    public void SetBit(int mapRow, int mapPage, int targetPage, bool set, bool locked = false)
     {
         JetFormatBase format = _channel.Format;
         // The pointer comes out of the file, so the record is located as every reader locates it: a live, non-empty
@@ -357,6 +375,22 @@ internal sealed class UsageMap(PageChannel channel, TableDefinition? table = nul
         int startPage = StartPage(page.AsSpan(mapOffset), format);
         int bitmapBits = (slot.Length - headerSize) * 8;
         int bitIndex = targetPage - startPage;
+
+        // A bit that already reads as asked leaves the map's page alone: ACE locks a usage-map page only when a bit
+        // of it changes (measured: a row deleted from a data page whose free-space bit is set takes no lock on the
+        // table's map page — a catalog table's row among them — and one that sets the bit does).
+        if (bitIndex >= 0 && bitIndex < bitmapBits && BitmapBits.Get(InlineBits(page.AsSpan(mapOffset, slot.Length), format), bitIndex) == set)
+            return;
+
+        // The bit is to change: the page is locked and the record read again under the lock, as ACE locks a page,
+        // reads it from the file and then changes it (locking.md §6.2) — another user may have changed the map since
+        // this connection last read it.
+        if (!locked)
+        {
+            _channel.LockForUpdate(mapPage);
+            SetBit(mapRow, mapPage, targetPage, set, locked: true);
+            return;
+        }
 
         // The inline bitmap covers pages [startPage, startPage + bitmapBits). Clearing a bit outside that
         // window is a no-op — it is already 0.
@@ -435,12 +469,23 @@ internal sealed class UsageMap(PageChannel channel, TableDefinition? table = nul
         if (bitmapPage == 0)
         {
             if (!set) return; // the bit is already clear — no need to materialize the bitmap page
+            // The record is to change: its page is locked and read again under the lock, as ACE's is — another user
+            // may have given the slot its bitmap page meanwhile.
+            _channel.LockForUpdate(mapPage);
+            page = _channel.ReadPage(mapPage).Span.ToArray();
+            record = page.AsSpan(mapOffset);
+            bitmapPage = ReferencePointer(record, slot, format);
+        }
+        if (bitmapPage == 0)
+        {
             bitmapPage = AllocateBitmapPage(slot);
             WriteReferencePointer(record, slot, format, bitmapPage);
             _channel.WritePage(mapPage, page);
         }
 
-        // The pointer comes out of the file, so the page is proven to be a bitmap page before a bit goes into it.
+        // The pointer comes out of the file, so the page is proven to be a bitmap page before a bit goes into it. It is
+        // locked before it is read.
+        _channel.LockForUpdate(bitmapPage);
         byte[] bitmap = ReadBitmapPage(_channel, bitmapPage).Span.ToArray();
         BitmapBits.Set(BitmapPageBits(bitmap, format), targetPage % pagesPerBitmap, set);
         _channel.WritePage(bitmapPage, bitmap);

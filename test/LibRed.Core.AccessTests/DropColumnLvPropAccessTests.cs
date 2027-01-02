@@ -40,7 +40,7 @@ public class DropColumnLvPropAccessTests
             Assert.Equal("5", before.Defaults["B"]);
             Assert.Contains("N", before.Required);
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 Assert.True(db.DropColumn("T", "B")); // drop the defaulted column via LibRed
 
             var after = Props(path, "T");

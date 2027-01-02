@@ -23,17 +23,17 @@ public class TransactionSavepointAndEncryptionAccessTests
         string committedMemo = new('D', 20000);
         try
         {
-            using (var setup = JetDatabase.Open(path, readOnly: false))
+            using (var setup = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 CreatePhysicalTable(setup, "EncryptedCommit");
                 Table table = setup.OpenTable("EncryptedCommit");
                 for (int i = 1; i <= 10; i++) table.Insert([i, $"key-{i}", "short", "short", new string('A', 5000)]);
             }
-            using (var setup = JetDatabase.Open(path, readOnly: false, exclusive: true))
+            using (var setup = JetDatabase.Open(path, JetOpenMode.ShareExclusive))
                 DatabaseEncryption.SetPassword(setup, password, scheme);
             byte[] encryptedBefore = File.ReadAllBytes(path);
 
-            using (var writer = JetDatabase.Open(path, readOnly: false, password: password))
+            using (var writer = JetDatabase.Open(path, JetOpenMode.Default, password: password))
             using (var reader = JetDatabase.Open(path, password: password))
             {
                 Table writerTable = writer.OpenTable("EncryptedCommit");
@@ -45,6 +45,8 @@ public class TransactionSavepointAndEncryptionAccessTests
                 Assert.Equal(10, reader.OpenTable("EncryptedCommit").Rows().Count());
 
                 writer.Commit();
+                // The reader reads the writer's commit at its poll, as ACE's second connection does (locking.md §9.1).
+                TestDatabases.AwaitPoll(() => reader.OpenTable("EncryptedCommit").Rows().Count() == 900);
                 Table readerTable = reader.OpenTable("EncryptedCommit");
                 IndexDef pk = readerTable.Definition.Indexes.Single(i => i.IsPrimaryKey);
                 IndexDef ixK = readerTable.Definition.Indexes.Single(i => i.Name == "IX_K");
@@ -73,7 +75,7 @@ public class TransactionSavepointAndEncryptionAccessTests
         string originalMemo = new('A', 5000);
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 CreatePhysicalTable(db, "SavepointTxn");
                 Table table = db.OpenTable("SavepointTxn");
@@ -130,17 +132,17 @@ public class TransactionSavepointAndEncryptionAccessTests
         string originalMemo = new('A', 5000);
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 CreatePhysicalTable(db, "EncryptedTxn");
                 Table table = db.OpenTable("EncryptedTxn");
                 for (int i = 1; i <= 10; i++) table.Insert([i, $"key-{i}", "short", "short", originalMemo]);
             }
-            using (var db = JetDatabase.Open(path, readOnly: false, exclusive: true))
+            using (var db = JetDatabase.Open(path, JetOpenMode.ShareExclusive))
                 DatabaseEncryption.SetPassword(db, password, scheme);
             byte[] encryptedBefore = File.ReadAllBytes(path);
 
-            using (var db = JetDatabase.Open(path, readOnly: false, password: password))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default, password: password))
             {
                 Table table = db.OpenTable("EncryptedTxn");
                 db.BeginTransaction();

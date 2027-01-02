@@ -18,7 +18,7 @@ public class CompressedColumnAccessTests : TempDatabaseTest
 
         string longAscii = new('a', 1908);   // the last length that stays on one page, so compressed
         string chained = new('b', 1909);     // one more, so chained and never compressed
-        using (var database = JetDatabase.Open(path, readOnly: false))
+        using (var database = JetDatabase.Open(path, JetOpenMode.Default))
         {
             var engine = new QueryEngine(database);
             engine.ExecuteNonQuery(
@@ -55,7 +55,7 @@ public class CompressedColumnAccessTests : TempDatabaseTest
     {
         string path = TemporaryDatabase.CopyPath(
             Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "with-comp-bad-");
-        using var database = JetDatabase.Open(path, readOnly: false);
+        using var database = JetDatabase.Open(path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
 
         var thrown = Assert.Throws<NotSupportedException>(

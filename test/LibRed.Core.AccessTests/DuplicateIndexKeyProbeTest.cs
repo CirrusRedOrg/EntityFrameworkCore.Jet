@@ -87,7 +87,7 @@ public class DuplicateIndexKeyProbeTest(ITestOutputHelper output)
                 }
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var table = db.OpenTable("Dup");
                 IndexDef index = table.Definition.Indexes.Single(i => i.Name == "IX_Dup");

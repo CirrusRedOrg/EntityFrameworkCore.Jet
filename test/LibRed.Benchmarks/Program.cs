@@ -10,6 +10,7 @@ using LibRed.Benchmarks.Harness;
 //   dotnet run -c Release -- --filter "*join.*"    one family of query shapes
 //   dotnet run -c Release -- --filter "*Pipeline*" the parse/plan/execute breakdown
 //   dotnet run -c Release -- --scale 10000,200000  two corpus sizes, to see growth rather than a constant
+//   dotnet run -c Release -- --open shared,exclusive  both open modes, to price the multi-user protocol
 //   dotnet run -c Release -- --long                publishable iteration counts, not the quick loop
 //   dotnet run -c Release -- --validate            run every corpus case once and report rows/failures
 //   dotnet run -c Release -- --filter "*Ace*"      head-to-head against ACE OLE DB (Windows + ACE only)
@@ -38,6 +39,9 @@ for (int i = 0; i < args.Length; i++)
             break;
         case "--scale" when i + 1 < args.Length:
             BenchmarkOptions.ScaleFactors = ParseScales(args[++i]);
+            break;
+        case "--open" when i + 1 < args.Length:
+            BenchmarkOptions.OpenModes = ParseOpenModes(args[++i]);
             break;
         default:
             // Anything else belongs to BenchmarkDotNet (--filter, --list, --job, --runtimes, …), which
@@ -72,4 +76,15 @@ static int[] ParseScales(string value)
             : throw new ArgumentException($"--scale expects positive row counts; got '{part}'."))];
 
     return scales.Length > 0 ? scales : throw new ArgumentException("--scale expects at least one row count.");
+}
+
+static OpenMode[] ParseOpenModes(string value)
+{
+    OpenMode[] modes = [.. value
+        .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        .Select(part => Enum.TryParse(part, ignoreCase: true, out OpenMode mode) && Enum.IsDefined(mode)
+            ? mode
+            : throw new ArgumentException($"--open expects shared or exclusive; got '{part}'."))];
+
+    return modes.Length > 0 ? modes : throw new ArgumentException("--open expects at least one open mode.");
 }

@@ -43,7 +43,7 @@ public class ColumnDescriptorFlagTests
             JetDatabase.Create(path);
             int page;
             byte[] raw;
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("T", [new("Id", JetDataType.Int32, 4, IsFixedLength: true), new ColumnSpec("A", JetDataType.Text, 40, IsFixedLength: false)]);
                 db.OpenTable("T").Insert([1, "plain"]);
@@ -88,7 +88,7 @@ public class ColumnDescriptorFlagTests
         try
         {
             JetDatabase.Create(path);
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateTable("T", [new("Id", JetDataType.Int32, 4, IsFixedLength: true), new ColumnSpec("A", JetDataType.Text, 40, IsFixedLength: false)]);
 
             byte[] seedBytes = Convert.FromHexString(seed);
@@ -97,13 +97,13 @@ public class ColumnDescriptorFlagTests
             seedBytes.CopyTo(file, at);
             File.WriteAllBytes(path, file);
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.OpenTable("T").Insert([1, "row"]);
             Assert.Equal(seed, Convert.ToHexString(File.ReadAllBytes(path), (int)ReservedOffset(path, out _), 4));
 
             for (int n = 1; n <= 2; n++)
             {
-                using (var db = JetDatabase.Open(path, readOnly: false))
+                using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                     db.AddColumn("T", new ColumnSpec($"L{n}", JetDataType.Int32, 4, IsFixedLength: true));
                 Assert.Equal(kept, Convert.ToHexString(File.ReadAllBytes(path), (int)ReservedOffset(path, out _), 4));
             }
@@ -121,7 +121,7 @@ public class ColumnDescriptorFlagTests
         try
         {
             JetDatabase.Create(path);
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("T", [new("Id", JetDataType.Int32, 4, IsFixedLength: true), new ColumnSpec("A", JetDataType.Text, 40, IsFixedLength: false)]);
                 db.CreateIndex("T", "ix", [("A", false)]);
@@ -142,7 +142,7 @@ public class ColumnDescriptorFlagTests
             foreach (long at in Markers()) seeded.AsSpan((int)at, 4).Clear();
             File.WriteAllBytes(path, seeded);
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.AddColumn("T", new ColumnSpec("L", JetDataType.Int32, 4, IsFixedLength: true));
 
             byte[] after = File.ReadAllBytes(path);
@@ -178,14 +178,14 @@ public class ColumnDescriptorFlagTests
         try
         {
             JetDatabase.Create(path);
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateTable("T", [new("Id", JetDataType.Int32, 4, IsFixedLength: true), new ColumnSpec("A", JetDataType.Text, 40, IsFixedLength: false)]);
             long at = ReservedOffset(path, out _);
             byte[] file = File.ReadAllBytes(path);
             file[at] = 0x01;
             File.WriteAllBytes(path, file);
 
-            using var write = JetDatabase.Open(path, readOnly: false);
+            using var write = JetDatabase.Open(path, JetOpenMode.Default);
             Table table = write.OpenTable("T");
             Assert.True(table.Definition.FindColumn("A")!.IsWriteOnce);
             table.Insert([1, "first"]);
@@ -221,7 +221,7 @@ public class ColumnDescriptorFlagTests
             JetDatabase.Create(path);
             int page;
             byte[] raw;
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("T", [new("Id", JetDataType.Int32, 4, IsFixedLength: true), new ColumnSpec("A", JetDataType.Text, 40, IsFixedLength: false)]);
                 var t = db.Catalog.FindTable("T")!;
@@ -238,7 +238,7 @@ public class ColumnDescriptorFlagTests
             int Counter() => TableDefinition.ReadLastAutoNumber(TestDatabases.ReadPage(path, page), format);
             Assert.Equal(0, Counter());
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Table table = db.OpenTable("T");
                 Assert.True(table.Definition.FindColumn("A")!.IsAutoNumber);
@@ -261,7 +261,7 @@ public class ColumnDescriptorFlagTests
             JetDatabase.Create(path);
             int page;
             byte[] raw;
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("T", [new("Id", JetDataType.Int32, 4, IsFixedLength: true), new ColumnSpec("P", JetDataType.Ole, 0, IsFixedLength: false)]);
                 var t = db.Catalog.FindTable("T")!;
@@ -277,7 +277,7 @@ public class ColumnDescriptorFlagTests
             File.WriteAllBytes(path, file);
 
             byte[] value = [1, 2, 3, 4, 5, 6];
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Table table = db.OpenTable("T");
                 Assert.True(table.Definition.FindColumn("P")!.IsAutoNumber);
@@ -307,7 +307,7 @@ public class ColumnDescriptorFlagTests
             JetDatabase.Create(path);
             int page;
             byte[] raw;
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("T", [new("Id", JetDataType.Int32, 4, IsFixedLength: true), new ColumnSpec("V", type, length, IsFixedLength: true)]);
                 var t = db.Catalog.FindTable("T")!;
@@ -328,7 +328,7 @@ public class ColumnDescriptorFlagTests
                 JetDataType.DateTime => DateTime.Parse((string)value, System.Globalization.CultureInfo.InvariantCulture),
                 _ => value,
             };
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Table table = db.OpenTable("T");
                 Assert.True(table.Definition.FindColumn("V")!.IsAutoNumber);
@@ -360,7 +360,7 @@ public class ColumnDescriptorFlagTests
             JetDatabase.Create(path);
             int page;
             byte[] raw;
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("T", [new("Qty", JetDataType.Int32, 4, IsFixedLength: true), ColumnSpec.Calculated("X", JetDataType.Int32, "[Qty]*2")]);
                 db.OpenTable("T").Insert([7, null]);

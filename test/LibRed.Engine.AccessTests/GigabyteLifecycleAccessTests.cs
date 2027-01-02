@@ -13,7 +13,7 @@ public class GigabyteLifecycleAccessTests(ITestOutputHelper output) : TempDataba
     {
         string path = Create();
         byte[] oversized = new byte[1073741824];
-        using (var db = JetDatabase.Open(path, readOnly: false))
+        using (var db = JetDatabase.Open(path, JetOpenMode.Default))
         {
             var engine = new QueryEngine(db);
             Write(engine, "INSERT INTO Boundary VALUES (1, @p)", [1, 2, 3]);
@@ -35,14 +35,14 @@ public class GigabyteLifecycleAccessTests(ITestOutputHelper output) : TempDataba
         byte[] maximum = new byte[1073741823];
         new Random(4321).NextBytes(maximum);
         byte[] small = [7, 8, 9];
-        using (var db = JetDatabase.Open(path, readOnly: false))
+        using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             Write(new QueryEngine(db), "INSERT INTO Boundary VALUES (1, @p)", small);
 
         // A maximum-size insert and a small-to-maximum update must both fully roll back.
         foreach (string sql in new[] { "INSERT INTO Boundary VALUES (2, @p)", "UPDATE Boundary SET Payload = @p WHERE Id = 1" })
         {
             byte[] before = Hash(path);
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.BeginTransaction();
                 Write(new QueryEngine(db), sql, maximum);
@@ -61,7 +61,7 @@ public class GigabyteLifecycleAccessTests(ITestOutputHelper output) : TempDataba
 
         // Roll back reclamation too, preserving the full chain rather than just a small row.
         byte[] largeHash = Hash(path);
-        using (var db = JetDatabase.Open(path, readOnly: false))
+        using (var db = JetDatabase.Open(path, JetOpenMode.Default))
         {
             db.BeginTransaction();
             Write(new QueryEngine(db), "UPDATE Boundary SET Payload = @p WHERE Id = 1", small);
@@ -77,7 +77,7 @@ public class GigabyteLifecycleAccessTests(ITestOutputHelper output) : TempDataba
         Assert.InRange(new FileInfo(path).Length, highWater, highWater + 65536);
         output.WriteLine($"Replacement reused reclaimed pages; fileBytes={new FileInfo(path).Length}");
 
-        using (var db = JetDatabase.Open(path, readOnly: false))
+        using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             Assert.Equal(1, new QueryEngine(db).ExecuteNonQuery("DELETE FROM Boundary WHERE Id = 1"));
         VerifyAce(path, null);
         Mutate(path, "INSERT INTO Boundary VALUES (1, @p)", maximum);
@@ -91,7 +91,7 @@ public class GigabyteLifecycleAccessTests(ITestOutputHelper output) : TempDataba
     private static string Create()
     {
         string path = TemporaryDatabase.CopyPath(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "libred-gib-lifecycle-");
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         new QueryEngine(db).ExecuteNonQuery("CREATE TABLE Boundary (Id LONG PRIMARY KEY, Payload LONGBINARY)");
         return path;
     }
@@ -107,7 +107,7 @@ public class GigabyteLifecycleAccessTests(ITestOutputHelper output) : TempDataba
 
     private static void Mutate(string path, string sql, byte[] payload)
     {
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         Write(new QueryEngine(db), sql, payload);
     }
 

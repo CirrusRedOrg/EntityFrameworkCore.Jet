@@ -32,7 +32,7 @@ public class DeleteCompactionTests
         try
         {
             LibRed.Data.LibRedConnection.CreateDatabase($"Data Source={path}");
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
             engine.ExecuteNonQuery("CREATE TABLE `T` (`Id` LONG, `V` TEXT(20))");
             for (int i = 1; i <= 4; i++)
@@ -60,7 +60,7 @@ public class DeleteCompactionTests
         try
         {
             LibRed.Data.LibRedConnection.CreateDatabase($"Data Source={path}");
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
             engine.ExecuteNonQuery("CREATE TABLE `T` (`Id` LONG, `V` TEXT(200))");
 

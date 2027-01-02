@@ -18,6 +18,11 @@ namespace LibRed.Storage;
 /// </remarks>
 public sealed class LongValueStore(PageChannel channel)
 {
+    /// <summary>The table whose rows' long values this store reads, when it reads for one: a chained value read outside
+    /// every statement is read for the row its table's read or result is on
+    /// (<see cref="ConnectionLocks.ReadLongValue{T}"/>).</summary>
+    internal Table? Table { get; init; }
+
     /// <summary>
     /// A pre-built long-value (memo/OLE) in-row descriptor, written verbatim by the row encoder instead of
     /// inlining. Produced by <see cref="LongValueStore"/> when a value is stored on an LVAL page.
@@ -46,7 +51,14 @@ public sealed class LongValueStore(PageChannel channel)
 
         if (storage == StorageKind.SinglePage)
         {
-            byte[] value = ReadLvalRow(page, row);
+            byte[] value;
+            try { value = ReadLvalRow(page, row); }
+            catch (InvalidDataException) when (_channel.UserNumber is not null)
+            {
+                // The page as a Jet user has it cached may be older than the row: the value is looked for again on the page
+                // as the file has it, as ACE looks (measured, locking.md §9.3).
+                value = _channel.Locks.ReadLongValue(page, Table?.ReadingUnder, () => ReadLvalRow(page, row), again: true);
+            }
             if (value.Length != length)
                 throw new InvalidDataException(
                     $"Single-page long value declares {length} bytes but row {page}:{row} has {value.Length}.");
@@ -54,8 +66,14 @@ public sealed class LongValueStore(PageChannel channel)
             return value;
         }
 
-        VerifyChainStamp(stamp, page);
-        return ReadChain(page, row, length, out pages);
+        // A chain is read under the reader's lock on its first page, as ACE reads one (locking.md §6.5).
+        (byte[] chained, IReadOnlyList<int> chainPages) = _channel.Locks.ReadLongValue(page, Table?.ReadingUnder, () =>
+        {
+            VerifyChainStamp(stamp, page);
+            return (ReadChain(page, row, length, out IReadOnlyList<int> read), read);
+        });
+        pages = chainPages;
+        return chained;
     }
 
     /// <summary>
@@ -67,8 +85,10 @@ public sealed class LongValueStore(PageChannel channel)
     /// <remarks>
     /// ACE enforces this and reports it as <i>"you and another user are attempting to change the same data at
     /// the same time"</i>; the diagnosis is the point, even if the wording is about the cause rather than what
-    /// was found. LibRed is single-writer, so it cannot produce the interleaving ACE guards against, but it
-    /// can be handed a file another engine wrote and must not read a stale chain as though it were live.
+    /// was found. LibRed reads a chain under the reader's lock on its first page only when it is a registered user,
+    /// and holds it no longer than the statement, so it can meet the interleaving ACE guards against — through a
+    /// descriptor read before the lock, or unregistered — and it can be handed a file another engine wrote: either way
+    /// it must not read a stale chain as though it were live.
     /// Only the entry page is checked, because every chunk after it is reached from a page already validated.
     /// </remarks>
     private void VerifyChainStamp(uint declared, int page)
@@ -223,7 +243,11 @@ public sealed class LongValueStore(PageChannel channel)
             throw new ArgumentOutOfRangeException(nameof(row),
                 $"An LVAL row cannot exceed {format.LongValueMaxRowSize} bytes.");
 
+        // Locked before it is read: the row goes into the room the page has as the file has it.
+        _channel.LockForUpdate(pageNumber);
         PageBuffer buffer = _channel.ReadPage(pageNumber);
+        // Another user has emptied it and given it back since this connection read the map that offers it: no room here.
+        if (PageHeader.ReadType(buffer.Span) == PageType.ReleasedDataPage) return null;
         var parsed = new DataPage();
         parsed.Read(buffer, format);
         if (!parsed.IsLongValuePage)
@@ -252,7 +276,14 @@ public sealed class LongValueStore(PageChannel channel)
                 $"LVAL page {pageNumber} declares {parsed.FreeSpace} free bytes but its row geometry has {physicalFree}.");
         // Row data + its directory entry; a compressed value needs room for its uncompressed bytes.
         int needed = Math.Max(row.Length, uncompressed?.Length ?? 0) + slotSize;
-        if (physicalFree < needed) return null;
+        if (physicalFree < needed)
+        {
+            // The page was taken to be written and is left as it was: inside a transaction its place among the page
+            // locks is the one it has here, whatever changes it later, as ACE keeps a page it tried a value on and
+            // then freed the row's old value from (measured, locking.md §8.9). Nothing of it is written.
+            if (_channel.InTransaction) _channel.WritePage(pageNumber, page);
+            return null;
+        }
 
         uncompressed?.CopyTo(page.AsSpan(lowest - uncompressed.Length));
         DataPage.TryAppendRow(page, format, row, RowSlotFlags.None, out int newRow); // room proven above

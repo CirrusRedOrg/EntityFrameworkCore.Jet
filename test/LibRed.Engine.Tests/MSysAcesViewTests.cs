@@ -21,7 +21,7 @@ public class MSysAcesViewTests
         string path = TemporaryDatabase.CopyPath(northwind, "aces-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             new QueryEngine(db).ExecuteNonQuery("CREATE VIEW VAces AS SELECT ProductID FROM Products");
 
             // Find the new query object's id.

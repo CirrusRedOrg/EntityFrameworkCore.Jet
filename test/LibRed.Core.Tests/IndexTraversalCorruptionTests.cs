@@ -155,7 +155,7 @@ public class IndexTraversalCorruptionTests
             JetDatabase.Create(path);
             int page;
             byte[] a, b;
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("T", [new("Id", JetDataType.Int32, 4, IsFixedLength: true),
                     new ColumnSpec("A", JetDataType.Text, 40, IsFixedLength: false),
@@ -172,7 +172,7 @@ public class IndexTraversalCorruptionTests
             a.AsSpan(format.ColumnVariableIndexOffset, 2).CopyTo(file.AsSpan(page * format.PageSize + at + format.ColumnVariableIndexOffset));
             File.WriteAllBytes(path, file);
 
-            using var damaged = JetDatabase.Open(path, readOnly: false);
+            using var damaged = JetDatabase.Open(path, JetOpenMode.Default);
             Table table = damaged.OpenTable("T");
             (RowId id, object?[] row) = table.Rows().WithIds().Single();
             Assert.Equal([1, "aa", "aa"], row);

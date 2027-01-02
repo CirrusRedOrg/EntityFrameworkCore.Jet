@@ -422,7 +422,7 @@ public class IndexUniqueEntryCountAccessTests(ITestOutputHelper output)
 
     private static void LibRed(string path, string sql)
     {
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         new QueryEngine(db).ExecuteNonQuery(sql);
     }
 

@@ -189,7 +189,7 @@ public class RollbackCounterProbeTest(ITestOutputHelper output)
         string snapshot = TemporaryDatabase.CopyPath(path, "rollback-tdef-live-");
         try
         {
-            using var database = JetDatabase.Open(snapshot, readOnly: true);
+            using var database = JetDatabase.Open(snapshot, JetOpenMode.Read);
             JetFormatBase format = database.Format;
             var text = new System.Text.StringBuilder(label + ":");
             foreach (string table in tables.Length > 0 ? tables : ["MSysObjects", "MSysACEs", "U"])
@@ -240,7 +240,7 @@ public class RollbackCounterProbeTest(ITestOutputHelper output)
                 }
             }
             OleDbConnection.ReleaseObjectPool();
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             Storage.Table objects = db.OpenTable("MSysObjects");
             Catalog.TableDefinition mo = objects.Definition;
             foreach (object?[] row in objects.Rows().Where(r => (string?)r[mo.RequireColumn("Name").Index] is "D" or "S"))
@@ -296,7 +296,7 @@ public class RollbackCounterProbeTest(ITestOutputHelper output)
 
     private void Report(string path, string table, string label)
     {
-        using var database = JetDatabase.Open(path, readOnly: true);
+        using var database = JetDatabase.Open(path, JetOpenMode.Read);
         JetFormatBase format = database.Format;
         Catalog.TableDefinition definition = database.Catalog.FindTable(table)!;
         ReadOnlySpan<byte> tdef = database.Channel.ReadPage(definition.DefinitionPage).Span;

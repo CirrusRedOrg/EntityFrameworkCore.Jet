@@ -20,7 +20,7 @@ public class CalculatedColumnSqlAccessTests(ITestOutputHelper output) : TempData
         try
         {
             JetDatabase.Create(path);
-            using (var database = JetDatabase.Open(path, readOnly: false))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(database);
                 engine.ExecuteNonQuery(
@@ -58,7 +58,7 @@ public class CalculatedColumnSqlAccessTests(ITestOutputHelper output) : TempData
         try
         {
             JetDatabase.Create(path);
-            using var database = JetDatabase.Open(path, readOnly: false);
+            using var database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             engine.ExecuteNonQuery("CREATE TABLE T (Id LONG, K DATETIME2, C DATETIME2 AS ([K]))");
             string[] Read() => [.. engine.ExecuteQuery("SELECT K, C FROM T").Rows.Select(r => $"{r[0]:o} {r[1]:o}")];
@@ -92,7 +92,7 @@ public class CalculatedColumnSqlAccessTests(ITestOutputHelper output) : TempData
         try
         {
             JetDatabase.Create(path);
-            using (var database = JetDatabase.Open(path, readOnly: false))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(database);
                 engine.ExecuteNonQuery("""
@@ -133,7 +133,7 @@ public class CalculatedColumnSqlAccessTests(ITestOutputHelper output) : TempData
         try
         {
             JetDatabase.Create(path);
-            using (var database = JetDatabase.Open(path, readOnly: false))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(database);
                 engine.ExecuteNonQuery(
@@ -165,7 +165,7 @@ public class CalculatedColumnSqlAccessTests(ITestOutputHelper output) : TempData
                 while (reader.Read()) rows.Add($"{reader.GetString(0)}:{(reader.GetBoolean(1) ? "N" : "R")}");
                 libredInformationSchema = string.Join(" ", rows);
             }
-            using (var database = JetDatabase.Open(path, readOnly: true))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Read))
                 libredStoreType = string.Join(" ", database.Catalog.FindTable("T")!.Columns
                     .Select(c => c.Name + ":" + (Schema.JetStoreType.IsNullable(c) ? "N" : "R")));
 
@@ -191,7 +191,7 @@ public class CalculatedColumnSqlAccessTests(ITestOutputHelper output) : TempData
         try
         {
             JetDatabase.Create(path);
-            using (var database = JetDatabase.Open(path, readOnly: false))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(database);
                 engine.ExecuteNonQuery(
@@ -252,11 +252,11 @@ public class CalculatedColumnSqlAccessTests(ITestOutputHelper output) : TempData
         try
         {
             JetDatabase.Create(path);
-            using (var database = JetDatabase.Open(path, readOnly: false))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Default))
                 new QueryEngine(database).ExecuteNonQuery(
                     "CREATE TABLE `T` (`Id` integer, `Qty` integer, CONSTRAINT `ck` CHECK (`Qty` > 0))");
 
-            using (var database = JetDatabase.Open(path, readOnly: true))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Read))
             {
                 (string Name, string Expression) check =
                     Assert.Single(database.Catalog.FindTable("T")!.CheckConstraints);
@@ -293,13 +293,13 @@ public class CalculatedColumnSqlAccessTests(ITestOutputHelper output) : TempData
         try
         {
             JetDatabase.Create(path);
-            using (var database = JetDatabase.Open(path, readOnly: false))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Default))
                 new QueryEngine(database).ExecuteNonQuery(
                     $"CREATE TABLE T (N LONG, B LONG, Y LONG AS ([X]+[B]), X LONG AS ([N]*2), CONSTRAINT ck CHECK ({rule}))");
             copy = TemporaryDatabase.CopyPath(path, "calc-chain-check-libred-");
 
             using var connection = AceTestDatabase.Open(path);
-            using var libred = JetDatabase.Open(copy, readOnly: false);
+            using var libred = JetDatabase.Open(copy, JetOpenMode.Default);
             var engine = new QueryEngine(libred);
             foreach (string sql in new[]
                      {
@@ -338,7 +338,7 @@ public class CalculatedColumnSqlAccessTests(ITestOutputHelper output) : TempData
         try
         {
             JetDatabase.Create(path);
-            using var database = JetDatabase.Open(path, readOnly: false);
+            using var database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             engine.ExecuteNonQuery("CREATE TABLE T (Id integer, Qty integer, C integer AS ([Qty]*2))");
 
@@ -360,7 +360,7 @@ public class CalculatedColumnSqlAccessTests(ITestOutputHelper output) : TempData
         try
         {
             JetDatabase.Create(path);
-            using var database = JetDatabase.Open(path, readOnly: false);
+            using var database = JetDatabase.Open(path, JetOpenMode.Default);
             var ex = Assert.ThrowsAny<Exception>(() => { new QueryEngine(database).ExecuteNonQuery(sql); });
             output.WriteLine($"  {ex.Message}");
             Assert.Contains("calculated column 'C'", ex.Message, StringComparison.Ordinal);
@@ -384,7 +384,7 @@ public class CalculatedColumnSqlAccessTests(ITestOutputHelper output) : TempData
         try
         {
             JetDatabase.Create(path);
-            using var database = JetDatabase.Open(path, readOnly: false);
+            using var database = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             var ex = Assert.ThrowsAny<Exception>(() => { engine.ExecuteNonQuery(sql); });
             output.WriteLine($"  {ex.Message}");

@@ -28,7 +28,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Assert.Equal(JetVersion.Version12_2007, db.Format.Version);
 
@@ -50,7 +50,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery("CREATE TABLE `T` (`Id` INTEGER PRIMARY KEY, `V` INTEGER)");
@@ -66,17 +66,17 @@ public class DdlDmlTests
         finally { TemporaryDatabase.Delete(path); }
     }
 
-    // The upgrade rides in the statement's own transaction, so a CREATE that fails after the format was
-    // raised must take the raise back down with it — on disk AND in memory. Getting only the disk half right
-    // would leave the open database claiming a version its file does not have, and the next DATETIME2 column
-    // would then be written into a file that never got upgraded.
+    // A CREATE of a name in use is refused before the format is raised, and leaves it as it was — on disk AND in
+    // memory (ACE 16, measured, these two statements: the version byte reads 0x02 after the second). Getting only
+    // the disk half right would leave the open database claiming a version its file does not have, and the next
+    // DATETIME2 column would then be written into a file that never got upgraded.
     [Fact]
     public void A_failed_statement_does_not_leave_the_format_raised()
     {
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery("CREATE TABLE `T` (`Id` INTEGER PRIMARY KEY)");
@@ -95,6 +95,51 @@ public class DdlDmlTests
         finally { TemporaryDatabase.Delete(path); }
     }
 
+    // Once a statement has raised the format, the raise stays: a statement that fails after it, on its own or in a
+    // transaction then committed, and a ROLLBACK of one that succeeded, leave the file raised. ACE 16 (measured, S made
+    // so in an ACE 12 file, each statement in a session of its own): the version byte reads 0x05 after each of these but
+    // the ADD COLUMN of a name the table has, which is refused before the raise and leaves 0x02.
+    [Theory]
+    [InlineData("alone", "ALTER TABLE S ADD COLUMN V BIGINT", 0x02)]
+    [InlineData("commit", "ALTER TABLE S ADD COLUMN V BIGINT", 0x02)]
+    [InlineData("alone", "CREATE TABLE Q1 (Id LONG, B BIGINT, CONSTRAINT fkQ FOREIGN KEY (B) REFERENCES Missing (Id))", 0x05)]
+    [InlineData("commit", "CREATE TABLE Q1 (Id LONG, B BIGINT, CONSTRAINT fkQ FOREIGN KEY (B) REFERENCES Missing (Id))", 0x05)]
+    [InlineData("alone", "ALTER TABLE S ALTER COLUMN V BIGINT NOT NULL CONSTRAINT fkS REFERENCES Missing (Id)", 0x05)]
+    [InlineData("commit", "ALTER TABLE S ALTER COLUMN V BIGINT NOT NULL CONSTRAINT fkS REFERENCES Missing (Id)", 0x05)]
+    [InlineData("alone", "CREATE TABLE Q3 (Id LONG, B BIGINT, B BIGINT)", 0x05)]
+    [InlineData("commit", "CREATE TABLE Q3 (Id LONG, B BIGINT, B BIGINT)", 0x05)]
+    [InlineData("rollback", "ALTER TABLE S ADD COLUMN Big BIGINT", 0x05)]
+    public void A_format_raise_stays_when_its_statement_fails_or_is_rolled_back(string how, string statement, int version)
+    {
+        string path = CopyToTemp();
+        try
+        {
+            using (var setup = JetDatabase.Open(path, JetOpenMode.Default))
+            {
+                var e = new QueryEngine(setup);
+                e.ExecuteNonQuery("CREATE TABLE S (Id LONG CONSTRAINT pkS PRIMARY KEY, V LONG)");
+                e.ExecuteNonQuery("INSERT INTO S VALUES (1, 1)");
+            }
+
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
+            {
+                var e = new QueryEngine(db);
+                if (how != "alone") e.ExecuteNonQuery("BEGIN TRANSACTION");
+                if (how == "rollback") e.ExecuteNonQuery(statement);
+                else Assert.ThrowsAny<Exception>(() => e.ExecuteNonQuery(statement));
+                if (how != "alone") e.ExecuteNonQuery(how == "rollback" ? "ROLLBACK" : "COMMIT");
+
+                Assert.Equal(version, (int)db.Format.Version);
+                Assert.Equal(version, db.DefinitionPage.JetVersion);
+                Assert.Equal(["Id", "V"], db.OpenTable("S").Definition.Columns.Select(c => c.Name));
+            }
+
+            using (var reopened = JetDatabase.Open(path))
+                Assert.Equal(version, (int)reopened.Format.Version);
+        }
+        finally { TemporaryDatabase.Delete(path); }
+    }
+
     // BIGINT written by LibRed rather than read from an ACE fixture, including through an index so the key
     // encoder runs on our own writes. Both extremes and both signs: the key transform is a sign-bit flip, so
     // positives alone would pass against almost any encoding.
@@ -106,7 +151,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery("CREATE TABLE `B` (`Id` INTEGER PRIMARY KEY, `V` BIGINT NULL)");
@@ -170,7 +215,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.EnsureFormatAtLeast(JetVersion.Version17_2019);
                 var e = new QueryEngine(db);
@@ -203,7 +248,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             db.EnsureFormatAtLeast(JetVersion.Version17_2019);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE `E` (`Id` INTEGER PRIMARY KEY, `V` DATETIME2 NULL)");
@@ -242,7 +287,7 @@ public class DdlDmlTests
             using (var created = JetDatabase.Open(path))
                 Assert.Equal(createdByte, (byte)created.Format.Version);
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery("CREATE TABLE `E` (`Id` INTEGER PRIMARY KEY, `V` DATETIME2 NULL)");
@@ -264,7 +309,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
 
             engine.ExecuteNonQuery("CREATE TABLE `M` (`Id` INTEGER PRIMARY KEY, `Note` LONGCHAR NULL)");
@@ -289,7 +334,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
 
             engine.ExecuteNonQuery(
@@ -318,7 +363,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
 
             engine.ExecuteNonQuery("CREATE TABLE `S` (`Id` INTEGER PRIMARY KEY, `N` TEXT(10));");
@@ -338,7 +383,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
 
             engine.ExecuteNonQuery("CREATE TABLE `Auto` (`Id` COUNTER PRIMARY KEY, `V` TEXT(20))");
@@ -360,7 +405,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
 
             engine.ExecuteNonQuery(
@@ -390,7 +435,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
 
             engine.ExecuteNonQuery("CREATE TABLE `P` (`Id` INTEGER PRIMARY KEY, `Name` TEXT(50))");
@@ -409,7 +454,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
 
             engine.ExecuteNonQuery(
@@ -445,7 +490,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
 
             // integer4 = Int32, integer2 = Int16, integer1 = Byte, and the two-word CHARACTER VARYING.
@@ -473,7 +518,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             new QueryEngine(db).ExecuteNonQuery("CREATE TABLE `B` (`Id` INTEGER, `Flag` LOGICAL1)");
             Assert.Equal(LibRed.Catalog.JetDataType.Boolean, db.Catalog.FindTable("B")!.FindColumn("Flag")!.Type);
         }
@@ -493,7 +538,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             new QueryEngine(db).ExecuteNonQuery($"CREATE TABLE `D` (`Id` INTEGER, `V` {typeName})");
             Assert.Equal(expected, db.Catalog.FindTable("D")!.FindColumn("V")!.Type);
         }
@@ -506,7 +551,7 @@ public class DdlDmlTests
         string path = CopyToTemp();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
 
             engine.ExecuteNonQuery("CREATE TABLE `NoPk` (`A` INTEGER, `B` TEXT(20))");

@@ -44,7 +44,7 @@ public class BitmapPageHeaderAccessTests : TempDatabaseTest
         Assert.Equal(new byte[] { 0x05, 0x01, 0xA5, 0x5A }, TestDatabases.ReadPage(path, bitmap)[..4]);
 
         // So does LibRed.
-        using (var database = JetDatabase.Open(path, readOnly: false))
+        using (var database = JetDatabase.Open(path, JetOpenMode.Default))
         {
             Table table = database.OpenTable("R");
             var values = new object?[8];

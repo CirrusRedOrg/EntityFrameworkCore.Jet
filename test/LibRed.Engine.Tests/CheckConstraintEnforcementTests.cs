@@ -38,6 +38,39 @@ public class CheckConstraintEnforcementTests : TempDatabaseTest
         Assert.Equal(75.0, Convert.ToDouble(e.ExecuteQuery("SELECT Amount FROM tblInvoices WHERE ID = 1").Rows.Single()[0]));
     }
 
+    // A row that breaks two rules is refused by its CHECK before any index, and otherwise by the first index, in the
+    // table's index order, that refuses it. ACE 16 (measured, these tables — the constraints added in this order —
+    // these rows and statements, each in a session of its own): a CHECK beside a missing parent or a duplicate reports
+    // the CHECK (3316); a missing parent beside a duplicate in the unique index that follows the relationship's
+    // reports the parent (3201); a duplicate primary key beside a missing parent reports the duplicate (3022).
+    [Theory]
+    [InlineData("INSERT INTO C2 VALUES (11, 7, 11, 5000, 'a')", "validation rule 'ckW'")]
+    [InlineData("INSERT INTO C2 VALUES (11, 7, 1, 5, 'a')", "foreign key 'fkC2'")]
+    [InlineData("INSERT INTO C2 VALUES (1, 7, 11, 5, 'a')", "the same primary key")]
+    [InlineData("INSERT INTO C2 VALUES (11, 1, 1, 5000, 'a')", "validation rule 'ckW'")]
+    [InlineData("UPDATE C2 SET Pid = 7, W = 5000 WHERE Id = 2", "validation rule 'ckW'")]
+    [InlineData("UPDATE C2 SET Pid = 7, X = 1 WHERE Id = 2", "foreign key 'fkC2'")]
+    [InlineData("UPDATE C2 SET Id = 1, Pid = 7 WHERE Id = 2", "the same primary key")]
+    [InlineData("UPDATE C2 SET X = 1, W = 5000 WHERE Id = 2", "validation rule 'ckW'")]
+    public void A_row_breaking_two_rules_is_refused_by_its_CHECK_first_and_then_by_the_first_index_in_order(string statement, string rule)
+    {
+        var e = Fresh();
+        e.ExecuteNonQuery("CREATE TABLE P (Id LONG CONSTRAINT pkP PRIMARY KEY)");
+        e.ExecuteNonQuery("CREATE TABLE C2 (Id LONG CONSTRAINT pkC2 PRIMARY KEY, Pid LONG, X LONG, W LONG, T TEXT(10))");
+        e.ExecuteNonQuery("ALTER TABLE C2 ADD CONSTRAINT fkC2 FOREIGN KEY (Pid) REFERENCES P (Id)");
+        e.ExecuteNonQuery("ALTER TABLE C2 ADD CONSTRAINT uqX UNIQUE (X)");
+        e.ExecuteNonQuery("ALTER TABLE C2 ADD CONSTRAINT ckW CHECK (W < 1000)");
+        e.ExecuteNonQuery("INSERT INTO P VALUES (1)");
+        e.ExecuteNonQuery("INSERT INTO P VALUES (2)");
+        e.ExecuteNonQuery("INSERT INTO C2 VALUES (1, 1, 1, 5, 'a')");
+        e.ExecuteNonQuery("INSERT INTO C2 VALUES (2, 2, 2, 5, 'b')");
+
+        // The rule that refuses, named in LibRed's own wording of the three errors.
+        Assert.Contains(rule, Assert.ThrowsAny<InvalidOperationException>(() => e.ExecuteNonQuery(statement)).Message);
+        Assert.Equal("1,1,1,5,a ; 2,2,2,5,b", string.Join(" ; ",
+            e.ExecuteQuery("SELECT Id, Pid, X, W, T FROM C2 ORDER BY Id").Rows.Select(r => string.Join(",", r))));
+    }
+
     [Fact]
     public void Null_value_passes_the_check()
     {

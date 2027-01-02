@@ -35,7 +35,7 @@ public class LibRedConnectionTests
         try
         {
             JetDatabase.Create(path, version: 0x01);
-            using (JetDatabase db = JetDatabase.Open(path, readOnly: false, exclusive: true))
+            using (JetDatabase db = JetDatabase.Open(path, JetOpenMode.ShareExclusive))
                 DatabaseEncryption.SetJetPassword(db, "abc");
 
             AssertPasswordHandling(path);
@@ -50,7 +50,7 @@ public class LibRedConnectionTests
         try
         {
             JetDatabase.Create(path);
-            using (JetDatabase db = JetDatabase.Open(path, readOnly: false, exclusive: true))
+            using (JetDatabase db = JetDatabase.Open(path, JetOpenMode.ShareExclusive))
                 DatabaseEncryption.SetPassword(db, "abc", AccessEncryption.Agile);
 
             AssertPasswordHandling(path);
@@ -98,7 +98,7 @@ public class LibRedConnectionTests
         try
         {
             JetDatabase.Create(path, version: 0x01);
-            using (JetDatabase db = JetDatabase.Open(path, readOnly: false, exclusive: true))
+            using (JetDatabase db = JetDatabase.Open(path, JetOpenMode.ShareExclusive))
                 DatabaseEncryption.SetJetPassword(db, "abc");
 
             // Deliberate precedence: "Password" is read first, so the Jet OLEDB key only counts when it is absent.

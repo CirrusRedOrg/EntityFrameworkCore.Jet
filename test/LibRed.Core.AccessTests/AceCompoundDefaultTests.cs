@@ -29,7 +29,7 @@ public class AceCompoundDefaultTests
                 ? new ColumnSpec("V", JetDataType.Text, 20, IsFixedLength: false)
                 : new ColumnSpec("V", JetDataType.Int32, 4, IsFixedLength: true);
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateTable("T",
                     [new ColumnSpec("K", JetDataType.Int32, 4, IsFixedLength: true), v],
                     primaryKey: ["K"],

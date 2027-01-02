@@ -26,7 +26,7 @@ public class RenameIndexParityAccessTests(ITestOutputHelper output) : TempDataba
         Assert.Equal("renamed", DaoRename(ace, table, index, newName));
 
         string libred = TemporaryDatabase.CopyPath(start, "rnix-lib-");
-        using (var db = JetDatabase.Open(libred, readOnly: false))
+        using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
             Assert.True(db.RenameIndex(table, index, newName));
 
         string difference = DropTableParityAccessTests.Difference(ace, libred);
@@ -47,7 +47,7 @@ public class RenameIndexParityAccessTests(ITestOutputHelper output) : TempDataba
         Assert.NotEqual("renamed", DaoRename(ace, table, index, newName));
 
         string libred = TemporaryDatabase.CopyPath(start, "rnix-lib-");
-        using (var db = JetDatabase.Open(libred, readOnly: false))
+        using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
             Assert.Throws<InvalidOperationException>(() => db.RenameIndex(table, index, newName));
 
         Assert.Equal("", DropTableParityAccessTests.Difference(start, ace));

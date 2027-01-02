@@ -20,7 +20,7 @@ public class RequiredColumnTests
     // The LibRed CreateTable equivalent of Ddl.
     private static void CreateViaLibRed(string path)
     {
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         db.CreateTable("T",
         [
             new("Id", JetDataType.Int32, 4, IsFixedLength: true, IsAutoNumber: true),

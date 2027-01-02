@@ -15,7 +15,7 @@ namespace LibRed;
 public sealed class JetDatabase : IDisposable
 {
     private readonly PageChannel _channel;
-    private bool _disposed;
+    private int _disposed;   // set by the first Dispose, on whichever thread makes it
 
     /// <summary>The channel this database reads and writes through — for the operations that act on the file
     /// as a whole rather than on its contents, such as changing the encryption.</summary>
@@ -33,7 +33,8 @@ public sealed class JetDatabase : IDisposable
 
         // Find MSysObjects via the page-0 bootstrap pointer: its page is also its own MSysObjects Id, but that row
         // can only be read once the table has been found.
-        Catalog = new JetCatalog(channel, DefinitionPage);
+        _catalog = new JetCatalog(channel, DefinitionPage);
+        if (channel.UserNumber is not null) _catalog.ReadAtConnect();
     }
 
     /// <summary>The decoded database definition page (page 0) — re-read whenever the format version has moved
@@ -181,23 +182,22 @@ public sealed class JetDatabase : IDisposable
 
         // Reopen through the normal stack and self-register the four core tables, so the catalog then finds
         // them and every other table can go through SchemaEditor.
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         JetCatalog.InitializeBootstrap(db, sidUsers, sidAdmin, sidEngine, sidCreator);
     }
 
     /// <summary>Opens a database file (read-only by default). For a password-encrypted ACCDB, supply
     /// <paramref name="password"/>; writable opens encrypt modified pages again before publishing them.</summary>
-    /// <remarks><c>exclusive</c> takes the file for this database alone, as ACE's <c>Mode=Share Exclusive</c>
-    /// does: the open fails while anything else holds it, and nothing else can open it until this one closes.
-    /// With <paramref name="readOnly"/> it keeps out writers alone, as ACE's <c>Mode=Share Deny Write</c> does.
-    /// Changing the password or the page encoding needs such a database, because it rewrites the whole
-    /// file — see <see cref="Crypto.DatabaseEncryption"/>.</remarks>
-    public static JetDatabase Open(string path, bool readOnly = true, string? password = null, bool exclusive = false)
+    /// <remarks><paramref name="mode"/> is one of ACE's five opens (<see cref="JetOpenMode"/>).
+    /// <see cref="JetOpenMode.ShareExclusive"/> takes the file for this database alone: the open fails while anything
+    /// else holds it, and nothing else can open it until this one closes. Changing the password or the page encoding
+    /// needs such a database, because it rewrites the whole file — see <see cref="Crypto.DatabaseEncryption"/>.</remarks>
+    public static JetDatabase Open(string path, JetOpenMode mode = JetOpenMode.Read, string? password = null)
     {
         // Coordinate page access between every handle open on this file (EF holds several connections on one
         // .accdb): readers share a page, a writer excludes them. PageChannel shares one per-path manager
         // (refcounted, freed on the last close). Process-local for now; the file-based managers replace it.
-        var channel = PageChannel.Open(path, readOnly, password, locks: null, exclusive);
+        var channel = PageChannel.Open(path, mode, password);
         try
         {
             return new JetDatabase(channel);
@@ -232,14 +232,55 @@ public sealed class JetDatabase : IDisposable
     /// <summary>Whether a transaction is currently open.</summary>
     public bool InTransaction => _channel.InTransaction;
 
+    private bool _barsNewConnections;
+
+    /// <summary>
+    /// Bars new connections to the file while true, and admits them again when set back to false — ACE's session
+    /// property <c>Jet OLEDB:Connection Control</c> set to 1 or 2 ("passive shutdown"), done the way ACE does it
+    /// (docs/format/locking.md §5.4). False when opened. While it bars, any other open of the file — by Access, by ACE
+    /// or by LibRed, shared or read-only — is refused with ACE's 3734 naming this connection's computer and
+    /// <c>'Admin'</c>; users already connected are unaffected, and so are this database's own statements and
+    /// transactions. The bar ends when it is set back to false or the database is closed.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>Reading true does not mean new connections are barred.</b> As with ACE's property, only the first user
+    /// to bar connections holds the bar. Set while another connected user already bars them, the property takes
+    /// nothing and raises nothing, yet reads back true; when that other user lets its bar go, new connections are
+    /// admitted although this property still reads true. Setting it to true again then bars them. Likewise, set while
+    /// a byte of the group is held by anyone else, a user or not, it bars nothing (measured).</para>
+    /// <para>Setting it to true again while this database bars counts: the bar is held until it has been set back to
+    /// false as many times (or the database closes), although the property reads false after the first. ACE's
+    /// property behaves so (measured). A <c>false</c> while this database bars nothing does nothing.</para>
+    /// <para>A bool, where ACE's property is an integer, because ACE accepts only its two values — 1 and 2; any other
+    /// is refused as an invalid property value (measured).</para>
+    /// <para>An exclusive open takes the value and reads it back but does nothing with it: nobody else can open the
+    /// file anyway, and there is no lock file to hold a bar in — what ACE's exclusive connection does (measured). So
+    /// does every other open that is not a Jet user: one made read-only or exclusive because its lock file could not
+    /// be opened — ACE's connection to a database it opened read-only so makes no lock-file call either (measured) —
+    /// and any open off Windows, where there is no lock file and no ACE.</para>
+    /// <para>Like the rest of a database's state, not thread-safe: set it from one thread at a time.</para>
+    /// </remarks>
+    public bool BarsNewConnections
+    {
+        get => _barsNewConnections;
+        set
+        {
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            _channel.SetConnectionControl(value);
+            _barsNewConnections = value;
+        }
+    }
+
     /// <summary>Runs a logical read without allowing a concurrent multi-page commit to publish halfway through.
-    /// Shared — reads on this file run concurrently with each other.</summary>
-    public T ReadConsistent<T>(Func<T> action) => _channel.ReadConsistent(action);
+    /// Shared — reads on this file run concurrently with each other. A statement: the connection's waiting batch is written
+    /// before it begins (<see cref="PageChannel.ReadConsistent{T}"/>).</summary>
+    public T ReadConsistent<T>(Func<T> action) => _channel.ReadConsistent(action, own: true);
 
     /// <summary>Runs a logical write with every other reader and writer on this file excluded, so a reader
     /// never observes it half-published. Writing statements must use this rather than
-    /// <see cref="ReadConsistent{T}"/>: the shared scope cannot be upgraded.</summary>
-    public T WriteExclusive<T>(Func<T> action) => _channel.WriteExclusive(action);
+    /// <see cref="ReadConsistent{T}"/>: the shared scope cannot be upgraded. A statement, as
+    /// <see cref="ReadConsistent{T}"/> is.</summary>
+    public T WriteExclusive<T>(Func<T> action) => _channel.WriteExclusive(action, own: true);
 
     /// <summary>Begins a page-level transaction; writes are undoable until <see cref="Commit"/>.</summary>
     public void BeginTransaction() => _channel.BeginTransaction();
@@ -260,7 +301,7 @@ public sealed class JetDatabase : IDisposable
         _channel.RollbackTransaction(failed);
     }
 
-    /// <inheritdoc cref="IO.PageChannel.AcceptCounters"/>
+    /// <inheritdoc cref="PageChannel.AcceptCounters"/>
     public void AcceptCounters() => _channel.AcceptCounters();
 
     /// <summary>Opens a savepoint within the current transaction (used to make a single statement atomic
@@ -335,8 +376,17 @@ public sealed class JetDatabase : IDisposable
         _txnDepth--;
     }
 
-    /// <summary>The system catalog, used to enumerate and resolve tables.</summary>
-    public JetCatalog Catalog { get; }
+    /// <summary>The system catalog, used to enumerate and resolve tables. Consulting it inside a scope is something
+    /// the scope's statement has asked for (<see cref="PageChannel.StatementSerial"/>).</summary>
+    public JetCatalog Catalog
+    {
+        get
+        {
+            return _catalog;
+        }
+    }
+
+    private readonly JetCatalog _catalog;
 
     /// <summary>
     /// The values a complex (multi-value / attachment) column holds for one record — the rows of the column's
@@ -609,13 +659,14 @@ public sealed class JetDatabase : IDisposable
     /// its long-value usage maps at the same time. Returns false if the column already exists.</summary>
     public bool AddColumn(string table, Catalog.ColumnSpec column, string? defaultValue = null)
     {
-        if (column.CalculatedExpression is null)
+        // A table that is not there is the design change's to refuse, as every ALTER TABLE's is.
+        if (column.CalculatedExpression is null || Catalog.FindTable(table) is not { } existing)
             return new Catalog.SchemaEditor(_channel, Catalog, Collation).AddColumn(table, column, defaultValue);
 
-        // An added column can read the ones already there, and itself is now among them.
-        Catalog.TableDefinition definition = OpenTable(table).Definition;
-        ValidateCalculated(definition.Name, [column],
-            [.. definition.Columns.Select(c => (c.Name, c.ReportedType)), (column.Name, column.Type)]);
+        // An added column can read the ones already there, and itself is now among them. The table is not opened to
+        // list them: the design lock is its first lock, as ACE's is when DAO adds a calculated column (measured).
+        ValidateCalculated(existing.Name, [column],
+            [.. existing.Columns.Select(c => (c.Name, c.ReportedType)), (column.Name, column.Type)]);
 
         // One unit, so a row the expression fails on takes the column back out with it.
         bool ownTransaction = !_channel.InTransaction;
@@ -659,9 +710,10 @@ public sealed class JetDatabase : IDisposable
     }
 
     /// <summary>Drops an index — DROP INDEX … ON table. Removes its TDEF blocks and frees its B-tree root.
-    /// Returns false if the index doesn't exist; throws if it backs a relationship.</summary>
-    public bool DropIndex(string table, string index) =>
-        new Catalog.SchemaEditor(_channel, Catalog, Collation).DropIndex(table, index);
+    /// Returns false if the index doesn't exist; throws if it backs a relationship. <paramref name="asConstraint"/>
+    /// says the statement is <c>ALTER TABLE … DROP CONSTRAINT</c> (<see cref="Catalog.SchemaEditor.DropIndex"/>).</summary>
+    public bool DropIndex(string table, string index, bool asConstraint = false) =>
+        new Catalog.SchemaEditor(_channel, Catalog, Collation).DropIndex(table, index, asConstraint);
 
     /// <summary>Drops a table — DROP TABLE. Removes its MSysObjects + MSysACEs rows and frees its pages.
     /// Returns false if the table doesn't exist; throws if it is in a relationship.</summary>
@@ -738,7 +790,7 @@ public sealed class JetDatabase : IDisposable
     /// </summary>
     public JetDatabase External(string path, string? password, bool writable)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
         string key = FileIdentity.Key(path);
         if (key == FileIdentity.Key(_channel.Path))
             return this;
@@ -749,9 +801,11 @@ public sealed class JetDatabase : IDisposable
 
         lock (_external)
         {
+            // Under the lock the close takes its list under (Dispose): none is opened after that list is taken.
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
             if (_external.TryGetValue(key, out JetDatabase? database) && (!writable || !database._channel.IsReadOnly))
                 return database;
-            _external[key] = database = Open(path, readOnly: !writable, password);
+            _external[key] = database = Open(path, writable ? JetOpenMode.Default : JetOpenMode.Read, password);
             _externalOpened.Add(database);
             return database;
         }
@@ -759,36 +813,111 @@ public sealed class JetDatabase : IDisposable
 
     /// <summary>Opens a table by name for row access. A missing one is refused with ACE's message for a table a
     /// statement reads — the one DAO's <c>OpenRecordset</c> gives too (verified).</summary>
-    public Table OpenTable(string name)
+    /// <remarks>Every table a statement reads or writes is opened here, and a registered user takes ACE's table-read
+    /// lock on it, and its table-write locks on its first write (<see cref="IO.PageChannel.LockTable"/>): held for
+    /// the statement, or the transaction it runs in, and by a query's result until its rows have been read. Opened
+    /// outside both, the table is locked for each read and enumeration of its rows instead
+    /// (<see cref="Table.LockForRead"/>), and here only for the open itself. The catalog's own reads of its tables do
+    /// not come here and take none.</remarks>
+    public Table OpenTable(string name) => OpenTableFor(name, TableUse.Read);
+
+    /// <summary>Opens the table <paramref name="name"/> names as one a subquery of the running statement reads, as
+    /// <see cref="OpenTable(string)"/> opens a table: ahead of the tables the statement's own FROM names, where ACE
+    /// opens it, and closed after them where the statement closes what it read its rows from (measured:
+    /// <see cref="IO.ConnectionLocks.CloseSources"/>).</summary>
+    public Table OpenSubquerySource(string name) => OpenTableFor(name, TableUse.Subquery);
+
+    /// <summary>Opens the table <paramref name="name"/> names as one end of a relationship: the parent a row being
+    /// written to the relationship's other table is checked against (<see cref="Table.Insert"/>'s and
+    /// <see cref="Table.Update(RowId, object?[], IReadOnlySet{int}, IReadOnlyCollection{int}?, Action{object?[]}?, Func{object?[], LogicalIndexDef, string?}?)"/>'s
+    /// <c>reference</c>), or the child a parent row's children are looked for in
+    /// (<see cref="Table.BeginChildSearch"/>).</summary>
+    /// <remarks>Nothing is locked at the open: ACE takes the parent's read byte as it looks a row's key up and lets it
+    /// go right after, for each row it checks (measured, locking.md §6.4), and so does the seek of a reference check
+    /// (<see cref="Table.SeekRowsWithIds"/>); the child it opens for writing as it looks for a parent row's children,
+    /// and not before. Any other read of the table through it is locked as a table opened by
+    /// <see cref="OpenTable(string)"/> is, from that read on.</remarks>
+    public Table OpenReferenced(string name) => Opened(Find(name));
+
+    /// <summary>States that an <c>INSERT</c> is about to add rows to the table <paramref name="name"/> names, its target,
+    /// and opens it, as <see cref="OpenTable(string)"/> opens a table, for them.</summary>
+    /// <remarks>ACE opens an <c>INSERT</c>'s target once, for writing — its table-write locks taken here, inside a
+    /// transaction, and its read byte, refused by another user's design change, retried one round rather than the two of
+    /// a table opened for reading (measured). This is that statement's open and no other: a refused lock ends as an
+    /// <c>INSERT</c>'s does, and a read-only database refuses it, with ACE's message for an <c>INSERT</c>, once the
+    /// table is open, as ACE's read-only user's <c>INSERT</c> is refused (measured). A row written through
+    /// <see cref="Table.Insert"/> to a table opened by <see cref="OpenTable(string)"/> is a recordset's
+    /// instead.</remarks>
+    public Table BeginInsert(string name)
     {
-        TableDefinition def = Catalog.FindTable(name)
-            ?? throw new ArgumentException(
-                $"The Microsoft Access database engine cannot find the input table or query '{name}'. Make sure it "
-                + "exists and that its name is spelled correctly.", nameof(name));
-        return new Table(_channel, def, Catalog, Collation);
+        Table table = OpenTableFor(name, TableUse.Insert);
+        _channel.RefuseIfReadOnly(ReadOnlyWrite.Row);
+        return table;
     }
 
-    /// <summary>Closes the database. A writable handle first returns the pages it released to the global free
-    /// map, as ACE does only at close (docs/format/page-05-usage-maps.md §9.1). A transaction still open is
-    /// discarded, as it would be by the close anyway, so the pages it released stay unreleased.</summary>
+    /// <summary>The body of <see cref="OpenTable(string)"/> and <see cref="BeginInsert"/>: the table found, locked for
+    /// <paramref name="use"/> and opened.</summary>
+    private Table OpenTableFor(string name, TableUse use)
+    {
+        TableDefinition def = Find(name);
+        _channel.LockTable(def.DefinitionPage, def.Name, use, out OpenResult? forTheOpen);
+        forTheOpen?.Dispose();
+        // The table is the one its definition page says it is as read under the lock (PageChannel.ReadUnderLock), as
+        // ACE reads that page at every statement's open: another user's design change shows at once, and a table
+        // another user has dropped, which this connection's catalog still names, is refused with ACE's 3011
+        // (JetCatalog.ReadTableDefinition).
+        TableDefinition asRead = Find(name);
+        Catalog.Opening(asRead, toInsert: use == TableUse.Insert);
+        return Opened(asRead);
+    }
+
+    // The two halves every open of a table by name is made of: the definition the name finds, and the table over it.
+    private TableDefinition Find(string name) => Catalog.FindTable(name) ?? throw MissingTable(name);
+
+    private Table Opened(TableDefinition definition) => new(_channel, definition, Catalog, Collation, locked: true);
+
+    private static ArgumentException MissingTable(string name) => new(
+        $"The Microsoft Access database engine cannot find the input table or query '{name}'. Make sure it "
+        + "exists and that its name is spelled correctly.", nameof(name));
+
+    /// <summary>The running statement hands back a result whose rows its caller reads after the statement has returned:
+    /// the handle through which the caller reports that reading — <see cref="OpenResult.BeginReading"/> as it begins,
+    /// <see cref="OpenResult.Dispose"/> as it ends — or null when there is nothing to keep for it. Called by the
+    /// statement last, inside its outermost scope (<see cref="ReadConsistent{T}"/>, <see cref="WriteExclusive{T}"/>).</summary>
+    /// <remarks>What is kept for it is the table locks the statement took (<see cref="PageChannel.HandBackResult"/>).</remarks>
+    internal OpenResult? HandBackResult() => _channel.HandBackResult();
+
+    /// <summary>Closes the database: the external databases its statements opened, then its own file. A writable
+    /// handle first rolls back a transaction still open — so the pages it released stay unreleased — then writes what
+    /// waits to be written and returns the pages it released to the global free map — or, with another user
+    /// connected, puts them in the released-pages map — as ACE does only at close
+    /// (docs/format/page-05-usage-maps.md §9.1), in one batch with MSysACEs' and MSysObjects' definition pages when it
+    /// has written a system table's rows as a Jet user (<see cref="PageChannel.Closing"/>,
+    /// <see cref="CatalogRewrite.Close"/>). Each step is made whatever the one before it met, and what they met is
+    /// reported once the file is closed. Once: a second call, and one made while another thread is still inside the
+    /// first, returns at once.</summary>
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        List<Exception>? met = null;
+        JetDatabase[] externals;
         lock (_external)
         {
-            foreach (JetDatabase external in _externalOpened)
-                external.Dispose();
+            externals = [.. _externalOpened];
             _externalOpened.Clear();
             _external.Clear();
         }
+        foreach (JetDatabase external in externals)
+        {
+            try { external.Dispose(); }
+            catch (Exception failure) { (met ??= []).Add(failure); }
+        }
         try
         {
+            // With the catalog's definition pages a session that has written a system table's rows rewrites at close,
+            // ahead of page 1, as ACE's does (locking.md §7).
             if (!_channel.IsReadOnly)
-            {
-                _channel.RollbackTransaction();
-                _channel.Allocator.ReturnReleasedPages();
-            }
+                _channel.Closing(() => _channel.CatalogRewrite.Close(_channel.Allocator.ReturnReleasedPages));
         }
         catch (Exception e) when (e is InvalidDataException or NotSupportedException)
         {
@@ -797,9 +926,11 @@ public sealed class JetDatabase : IDisposable
             // unreusable, which Compact reclaims — better than a close that throws out of a using block and hides
             // whatever was already unwinding.
         }
-        finally
-        {
-            _channel.Dispose();
-        }
+        catch (Exception failure) { (met ??= []).Add(failure); }
+        try { _channel.Dispose(); }
+        catch (Exception failure) { (met ??= []).Add(failure); }
+
+        if (met is [var only]) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(only);
+        if (met is { Count: > 1 }) throw new AggregateException("Closing the database met more than one failure.", met);
     }
 }

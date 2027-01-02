@@ -135,7 +135,7 @@ public class AllocatorAndLvalOwnershipTests
 
         public Fixture()
         {
-            _database = JetDatabase.Open(_path, readOnly: false);
+            _database = JetDatabase.Open(_path, JetOpenMode.Default);
             Table = _database.OpenTable("Categories");
         }
 

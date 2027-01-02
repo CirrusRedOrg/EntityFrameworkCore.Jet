@@ -90,7 +90,7 @@ public class DateLiteralAccessTests
 
             var differences = new List<string>();
             using OleDbConnection connection = AceTestDatabase.Open(path);
-            using var database = JetDatabase.Open(path, readOnly: true);
+            using var database = JetDatabase.Open(path, JetOpenMode.Read);
             var engine = new QueryEngine(database);
             // Bare, and in parentheses: a select item cuts a literal at a comma before reading it, parentheses keep it
             // whole (A_comma_cuts_a_date_literal_where_ace_splits_a_list).
@@ -208,7 +208,7 @@ public class DateLiteralAccessTests
             File.Copy(path, mirror, overwrite: true);
             var differences = new List<string>();
             using OleDbConnection connection = AceTestDatabase.Open(path);
-            using var database = JetDatabase.Open(mirror, readOnly: false);
+            using var database = JetDatabase.Open(mirror, JetOpenMode.Default);
             var engine = new QueryEngine(database);
             foreach (string sql in CommaStatements)
             {
@@ -308,7 +308,7 @@ public class DateLiteralAccessTests
                     ace.Add(string.Join(" | ", Enumerable.Range(0, reader.FieldCount).Select(i => Describe(reader.GetValue(i)))));
             }
             var libred = new List<string>();
-            using (var database = JetDatabase.Open(mirror, readOnly: false))
+            using (var database = JetDatabase.Open(mirror, JetOpenMode.Default))
             {
                 var lr = new QueryEngine(database);
                 foreach (string sql in inserts)
@@ -360,7 +360,7 @@ public class DateLiteralAccessTests
 
             var differences = new List<string>();
             using OleDbConnection connection = AceTestDatabase.Open(path);
-            using var database = JetDatabase.Open(path, readOnly: true);
+            using var database = JetDatabase.Open(path, JetOpenMode.Read);
             var engine = new QueryEngine(database);
             foreach (string text in Literals.Concat(CdateTexts).Distinct())
             {

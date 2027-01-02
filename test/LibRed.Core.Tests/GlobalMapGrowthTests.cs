@@ -9,21 +9,24 @@ namespace LibRed.Core.Tests;
 public class GlobalMapGrowthTests : TempDatabaseTest
 {
     // ACE keeps the session's reservation through a rollback — to a savepoint (a nested transaction, a failed
-    // statement) as of the transaction — and puts the pages the undone writes took from it in the free map rather
-    // than back into it, so the next page is the reservation's next (measured: RollbackAllocationProbeTest).
+    // statement) as of the transaction — and does not put the pages the undone writes took from it back into it, so
+    // the next page is the reservation's next (measured: RollbackAllocationProbeTest). A rollback to a savepoint
+    // locks and writes nothing: those pages are in no map until the session next looks at the maps (ACE 16, measured,
+    // the file calls traced: a nested transaction's rollback made no call, the file of a process killed before the
+    // COMMIT had the undone pages in neither map, and the COMMIT locked and wrote page 1 with them free).
     [Fact]
     public void Rollback_keeps_the_reservation_and_frees_the_pages_it_took()
     {
         // A fresh file, so the reservation the first page opens holds the pages after it, as in every case measured.
         string path = TemporaryDatabase.CreatePath("allocation-rollback-");
         JetDatabase.Create(path);
-        using var channel = PageChannel.Open(path, readOnly: false);
+        using var channel = PageChannel.Open(path, JetOpenMode.Default);
         channel.BeginTransaction();
         int first = channel.Allocator.Allocate();
         var savepoint = channel.CreateSavepoint();
         int second = channel.Allocator.Allocate();
         channel.RollbackToSavepoint(savepoint);
-        Assert.Contains(second, GlobalFree(channel));
+        Assert.DoesNotContain(second, GlobalFree(channel));
         Assert.Equal(second + 1, channel.Allocator.Allocate());
         channel.RollbackTransaction();
         HashSet<int> free = GlobalFree(channel);
@@ -46,7 +49,7 @@ public class GlobalMapGrowthTests : TempDatabaseTest
     {
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "global-limit-");
         byte[] before = File.ReadAllBytes(path);
-        using (var channel = PageChannel.Open(path, readOnly: false))
+        using (var channel = PageChannel.Open(path, JetOpenMode.Default))
         {
             int pages = channel.PageCount;
             if (transactional) channel.BeginTransaction();
@@ -63,7 +66,7 @@ public class GlobalMapGrowthTests : TempDatabaseTest
     public void Growth_matches_measured_ACE_geometry_and_rolls_back()
     {
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "global-growth-");
-        using var channel = PageChannel.Open(path, readOnly: false);
+        using var channel = PageChannel.Open(path, JetOpenMode.Default);
         var allocator = channel.Allocator;
         int pagesPerBitmapPage = channel.Format.UsageMapPagesPerBitmapPage;
         int window = channel.Format.UsageMapInlineBitmapSize * 8;

@@ -24,7 +24,7 @@ public class UsageMapGrowthTests
         string big = new('x', 255);
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var cols = new List<ColumnSpec> { new("Id", JetDataType.Int32, 4, IsFixedLength: true, IsAutoNumber: true) };
                 for (int c = 0; c < 7; c++) cols.Add(new ColumnSpec($"C{c}", JetDataType.Text, 255 * 2, IsFixedLength: false));

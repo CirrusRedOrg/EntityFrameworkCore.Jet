@@ -13,7 +13,7 @@ public class CalculatedEvaluateBitTests : TempDatabaseTest
     {
         string path = TemporaryDatabase.CreatePath("calc-evalbit-");
         JetDatabase.Create(path);
-        using (var db = JetDatabase.Open(path, readOnly: false))
+        using (var db = JetDatabase.Open(path, JetOpenMode.Default))
         {
             var engine = new QueryEngine(db);
             engine.ExecuteNonQuery($"CREATE TABLE T (Id LONG, Qty LONG, A TEXT(20), Price CURRENCY, X {column})");
@@ -51,7 +51,7 @@ public class CalculatedEvaluateBitTests : TempDatabaseTest
         string path = Create("TEXT(40) AS ([A] & '-x')");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
 
             Assert.ThrowsAny<Exception>(() => engine.ExecuteQuery("SELECT X FROM T").Rows.ToList());
@@ -75,7 +75,7 @@ public class CalculatedEvaluateBitTests : TempDatabaseTest
         try
         {
             JetDatabase.Create(path);
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(db);
                 engine.ExecuteNonQuery("CREATE TABLE T (Id LONG, Qty LONG, Price CURRENCY, X LONG AS ([Qty]*2))");
@@ -90,7 +90,7 @@ public class CalculatedEvaluateBitTests : TempDatabaseTest
             file[at] = 94;
             File.WriteAllBytes(path, file);
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(db);
                 Assert.ThrowsAny<Exception>(() => engine.ExecuteQuery("SELECT X FROM T").Rows.ToList());
@@ -111,7 +111,7 @@ public class CalculatedEvaluateBitTests : TempDatabaseTest
         string path = Create("LONG AS ([Qty]*2)");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(db);
                 Assert.ThrowsAny<Exception>(() => engine.ExecuteQuery("SELECT X FROM T").Rows.ToList());

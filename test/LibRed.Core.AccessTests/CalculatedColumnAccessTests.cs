@@ -64,7 +64,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
             // Opening the catalog at all is half the regression: ACE gives a calculated Memo a long-value
             // map entry while declaring it Text, and the catalog reads EVERY table definition — so a guard
             // that rejected the entry made every table in the database unreadable, not just that one.
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             Assert.NotEmpty(db.Catalog.Tables);
 
             var mismatches = new List<string>();
@@ -118,7 +118,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                 insert.ExecuteNonQuery();
             }
 
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             Table table = db.OpenTable("T_C");
             ColumnDef column = table.Definition.FindColumn("C")!;
 
@@ -174,7 +174,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                 insert.ExecuteNonQuery();
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Table t = db.OpenTable(table);
                 var values = new object?[t.Definition.Columns.Count];
@@ -229,7 +229,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                 insert.ExecuteNonQuery();
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Table t = db.OpenTable("T_CDec");
                 Assert.Equal(decimal.Parse(expected, System.Globalization.CultureInfo.InvariantCulture),
@@ -278,7 +278,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                 insert.ExecuteNonQuery();
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Table t = db.OpenTable(table);
                 var values = new object?[t.Definition.Columns.Count];
@@ -297,7 +297,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
             // A bare 12-byte descriptor with a non-inline flag is the proof it spilled; an inline slot would
             // carry its payload with it and the test would be passing on a value that never left the row.
             LibRed.Formats.JetFormatBase format;
-            using (var db = JetDatabase.Open(path, readOnly: true)) format = db.Format;
+            using (var db = JetDatabase.Open(path, JetOpenMode.Read)) format = db.Format;
             Assert.Equal(format.LongValueDescriptorSize, fromAce.Length);
             Assert.Equal(format.LongValueDescriptorSize, fromLibRed.Length);
             Assert.NotEqual(
@@ -382,7 +382,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                 insert.ExecuteNonQuery();
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 if (operation == "add")
                     db.AddColumn(table, new ColumnSpec("Extra", JetDataType.Int32, 4, IsFixedLength: true));
@@ -390,7 +390,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                     db.DropColumn(table, "Price");
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: true))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Read))
             {
                 ColumnDef column = db.OpenTable(table).Definition.FindColumn(name)!;
                 output.WriteLine($"after {operation}: calculated={column.IsCalculated} "
@@ -446,7 +446,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                 Assert.Contains("not updateable", aceUpdate, StringComparison.OrdinalIgnoreCase);
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Table t = db.OpenTable(table);
                 ColumnDef calculated = t.Definition.FindColumn(name)!;
@@ -513,7 +513,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
         try
         {
             JetDatabase.Create(path);
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("T", [
                     new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
@@ -530,7 +530,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
 
             // A calculated column forces the Access 2010 floor its own FCMinReadVer declares, so the file
             // must have been raised from the 2007 version byte it was created with.
-            using (var db = JetDatabase.Open(path, readOnly: true))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Read))
             {
                 Assert.True(db.Format.Version >= LibRed.Formats.JetVersion.Version14_2010,
                     $"version {db.Format.Version}");
@@ -599,7 +599,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
             AppendCalculatedTable(database, "CLong", daoType, 0, "[Qty]*2");
             Invoke(database, "Close");
 
-            using (var db = JetDatabase.Open(libPath, readOnly: false))
+            using (var db = JetDatabase.Open(libPath, JetOpenMode.Default))
                 db.CreateTable("T_CLong", [
                     new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
                     new ColumnSpec("Qty", JetDataType.Int32, 4, IsFixedLength: true),
@@ -627,7 +627,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
 
     private static byte[] PageZero(string path)
     {
-        using var channel = LibRed.IO.PageChannel.Open(path, readOnly: true);
+        using var channel = LibRed.IO.PageChannel.Open(path, JetOpenMode.Read);
         return channel.ReadPage(0).Span.ToArray();
     }
 
@@ -649,7 +649,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
         try
         {
             JetDatabase.Create(path);
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var ex = Assert.Throws<LibRed.Storage.Calculated.CalculatedExpressionException>(
                 () => db.CreateTable("T", [
                 new ColumnSpec("Qty", JetDataType.Int32, 4, IsFixedLength: true),
@@ -685,7 +685,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
         try
         {
             JetDatabase.Create(path);
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateTable("T", [
                     new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
                     new ColumnSpec("N", JetDataType.Int32, 4, IsFixedLength: true),
@@ -702,7 +702,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
             using (var connection = AceTestDatabase.Open(path))
                 foreach ((int id, int n, string? a) in rows)
                     Execute(connection, $"INSERT INTO T (Id, N, B, A) VALUES ({id}, {n}, 1, {(a is null ? "NULL" : $"'{a}'")})");
-            using (var db = JetDatabase.Open(copy, readOnly: false))
+            using (var db = JetDatabase.Open(copy, JetOpenMode.Default))
                 foreach ((int id, int n, string? a) in rows)
                     db.OpenTable("T").Insert([id, n, 1, a, null, null, null, null]);
             Assert.Equal(Slots(path), Slots(copy));
@@ -710,7 +710,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
             foreach ((string column, int value) in new[] { ("B", 2), ("N", 5), ("Id", 9) })
             {
                 using (var connection = AceTestDatabase.Open(path)) Execute(connection, $"UPDATE T SET {column} = {value}");
-                using (var db = JetDatabase.Open(copy, readOnly: false))
+                using (var db = JetDatabase.Open(copy, JetOpenMode.Default))
                 {
                     Table t = db.OpenTable("T");
                     int index = t.Definition.FindColumn(column)!.Index;
@@ -733,7 +733,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
         static string[] Slots(string file)
         {
             System.Data.OleDb.OleDbConnection.ReleaseObjectPool();
-            using var db = JetDatabase.Open(file, readOnly: true);
+            using var db = JetDatabase.Open(file, JetOpenMode.Read);
             Table t = db.OpenTable("T");
             var reader = new RowInserter(t.Channel, t.Definition, databaseCollation: null);
             return [.. t.Rows().WithIds().Select(r =>
@@ -754,7 +754,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
         try
         {
             JetDatabase.Create(path);
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("T", [
                     new ColumnSpec("N", JetDataType.Int32, 4, IsFixedLength: true),
@@ -774,7 +774,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
             copy = TemporaryDatabase.CopyPath(path, "calc-stale-libred-");
 
             using (var connection = AceTestDatabase.Open(path)) Execute(connection, "UPDATE T SET B = 5");
-            using (var db = JetDatabase.Open(copy, readOnly: false))
+            using (var db = JetDatabase.Open(copy, JetOpenMode.Default))
             {
                 Table t = db.OpenTable("T");
                 (RowId id, object?[] values) = t.Rows().WithIds().Single();
@@ -863,7 +863,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
         try
         {
             JetDatabase.Create(path);
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("A", [
                     new ColumnSpec("A", JetDataType.Int32, 4, IsFixedLength: true),
@@ -893,7 +893,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
             }
             Assert.StartsWith("error", AceScalar(path, "SELECT C FROM U"), StringComparison.Ordinal);
             System.Data.OleDb.OleDbConnection.ReleaseObjectPool();
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 Assert.Throws<LibRed.Storage.Calculated.CalculatedExpressionException>(() => db.OpenTable("U").Insert([5, null]));
         }
         finally { TemporaryDatabase.Delete(path); }
@@ -1119,7 +1119,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
         // The descriptor, and each row's envelope in Id order.
         static (string Column, string[] Rows) Stored(string file)
         {
-            using var db = JetDatabase.Open(file, readOnly: true);
+            using var db = JetDatabase.Open(file, JetOpenMode.Read);
             Table t = db.OpenTable("T");
             ColumnDef c = t.Definition.FindColumn("C")!;
             int id = t.Definition.FindColumn("Id")!.Index;
@@ -1169,7 +1169,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
 
     private static string LibRedAdd(string path, ColumnSpec column, string to = "T")
     {
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         try
         {
             return db.AddColumn(to, column) ? "ACCEPTED" : "exists";
@@ -1197,7 +1197,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                 insert.ExecuteNonQuery();
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Table t = db.OpenTable("T_C");
                 ColumnDef a = t.Definition.FindColumn("A")!;
@@ -1258,7 +1258,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                 fromAce = read is DBNull ? null : read;
             }
 
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             Table t = db.OpenTable("T_C");
             object? fromLibRed = t.Rows().Single()[t.Definition.FindColumn("C")!.Index];
 
@@ -1295,7 +1295,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                 insert.ExecuteNonQuery();
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Table t = db.OpenTable("T_C");
                 var values = new object?[t.Definition.Columns.Count];
@@ -1315,7 +1315,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                 while (reader.Read()) fromAce.Add(reader.GetString(0));
             }
 
-            using var check = JetDatabase.Open(path, readOnly: true);
+            using var check = JetDatabase.Open(path, JetOpenMode.Read);
             Table table = check.OpenTable("T_C");
             int index = table.Definition.FindColumn("C")!.Index;
             List<object?> fromLibRed = [.. table.Rows().Select(r => r[index])];
@@ -1331,7 +1331,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
     /// <summary>The raw stored slot for the calculated column of rows 1 and 2 — ACE's, then LibRed's.</summary>
     private static (byte[] Ace, byte[] LibRed) StoredEnvelopes(string path, string table, string column)
     {
-        using var db = JetDatabase.Open(path, readOnly: true);
+        using var db = JetDatabase.Open(path, JetOpenMode.Read);
         Table t = db.OpenTable(table);
         int index = t.Definition.FindColumn(column)!.Index;
         ColumnDef id = t.Definition.FindColumn("Id")!;
@@ -1370,14 +1370,14 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
             Assert.Contains("CMemo", created);
             SeedAndReadWithAce(path, ["CMemo"]);
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Table table = db.OpenTable("T_CMemo");
                 RowId first = table.Rows().WithIds().First().Id;
                 table.Delete(first);
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: true))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Read))
             {
                 Table table = db.OpenTable("T_CMemo");
                 int index = table.Definition.FindColumn("CMemo")!.Index;
@@ -1634,7 +1634,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
 
             // And LibRed must not read an error back as Null: the payload is empty in both cases, so only
             // the status tells them apart, and a wrong answer here is invisible.
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             var ex = Assert.Throws<LibRed.Storage.Calculated.CalculatedExpressionException>(
                 () => db.OpenTable("T_CvNull").Rows().ToList());
             output.WriteLine($"  LibRed reads it as: {ex.Message}");
@@ -1679,14 +1679,14 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
             Assert.Equal(11u, BitConverter.ToUInt32(sevenByZero, 0));
             Assert.Equal(6u, BitConverter.ToUInt32(zeroByZero, 0));
 
-            using (var db = JetDatabase.Open(path, readOnly: true))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Read))
             {
                 var read = Assert.Throws<LibRed.Storage.Calculated.CalculatedExpressionException>(
                     () => db.OpenTable("T_Div0").Rows().ToList());
                 output.WriteLine($"  LibRed reads it as: {read.Message}");
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Table t = db.OpenTable("T_Div0");
                 var values = new object?[t.Definition.Columns.Count];
@@ -1726,7 +1726,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                 }
             Invoke(database, "Close");
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 foreach ((string name, _, _, _) in LikeColumns)
                 {
                     Table t = db.OpenTable("T_" + name);
@@ -1926,7 +1926,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
             }
             Invoke(database, "Close");
 
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             var lengths = new List<int>();
             foreach (string name in made)
             {
@@ -2207,7 +2207,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                     }
 
                 var refused = new HashSet<int>();
-                using (var db = JetDatabase.Open(path, readOnly: false))
+                using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 {
                     Table t = db.OpenTable(table);
                     foreach (var row in Matrix)
@@ -2382,7 +2382,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
                     }
 
                 var refused = new HashSet<int>();
-                using (var db = JetDatabase.Open(path, readOnly: false))
+                using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 {
                     Table t = db.OpenTable(table);
                     foreach (var row in SearchRows)
@@ -2707,7 +2707,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
             // Dropping a column an expression READS is refused -- deliberately unlike ACE, which accepts it
             // and leaves a calculated column nothing can evaluate or repair. Dropping the calculated column
             // first is the way through, and then the referenced column goes freely.
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var refused = Assert.Throws<InvalidOperationException>(
                     () => db.DropColumn("T_LibRetype", "Qty"));
@@ -2721,7 +2721,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
 
             void Apply(string label, Action<JetDatabase> operation)
             {
-                using var db = JetDatabase.Open(path, readOnly: false);
+                using var db = JetDatabase.Open(path, JetOpenMode.Default);
                 operation(db);
                 output.WriteLine($"  {label} applied");
             }
@@ -2738,7 +2738,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "calc-rewrite-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("CalcRewrite",
                 [
@@ -2811,7 +2811,7 @@ public class CalculatedColumnAccessTests(ITestOutputHelper output)
     {
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             ColumnDef? c = db.OpenTable(table).Definition.FindColumn(column);
             if (c is null) return "(column gone)";
             return $"{c.CalculatedExpression ?? "(none)"} / {c.CalculatedResultType?.ToString() ?? "(none)"}";

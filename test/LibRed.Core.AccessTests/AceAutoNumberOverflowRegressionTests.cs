@@ -31,7 +31,7 @@ public class AceAutoNumberOverflowRegressionTests(ITestOutputHelper output)
     {
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             var col = db.Catalog.FindTable("T")!.Columns.First(c => c.IsAutoNumber);
             return (col.Seed - col.Increment).ToString();
         }
@@ -82,7 +82,7 @@ public class AceAutoNumberOverflowRegressionTests(ITestOutputHelper output)
             output.WriteLine($"ACE COUNTER(1, 0): {refusal ?? "accepted"}");
             Assert.NotNull(refusal);
 
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var refused = Assert.Throws<NotSupportedException>(() =>
                 db.CreateTable("T", [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true,
                     IsAutoNumber: true, Seed: 1, Increment: 0)], primaryKey: ["Id"]));
@@ -233,7 +233,7 @@ public class AceAutoNumberOverflowRegressionTests(ITestOutputHelper output)
         try
         {
             output.WriteLine($"LibRed  COUNTER({seed}, {increment})");
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("T",
                     [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true, IsAutoNumber: true, Seed: seed, Increment: increment),
@@ -288,7 +288,7 @@ public class AceAutoNumberOverflowRegressionTests(ITestOutputHelper output)
         try
         {
             output.WriteLine("LibRed  plain COUNTER, explicit insert of int.MaxValue, then auto inserts");
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             db.CreateTable("T",
                 [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true, IsAutoNumber: true),
                  new ColumnSpec("V", JetDataType.Text, 10, IsFixedLength: false)], // 10 bytes = the ACE arm's TEXT(5)

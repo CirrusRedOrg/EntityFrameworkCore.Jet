@@ -21,7 +21,7 @@ public class BinaryComparisonTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             // VARBINARY (variable length) — the test stores byte arrays of differing lengths and checks
             // length-sensitive ordering/equality. (A fixed BINARY(50) would pad every value to 50 bytes.)

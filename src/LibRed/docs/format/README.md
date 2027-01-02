@@ -46,6 +46,7 @@ reuse, file growth and release. Catalog records, properties and stored queries a
 | [page-09-released-data.md](page-09-released-data.md) | Released data page (type `0x0109`): a table data page emptied by DELETE, or a packed LVAL page emptied of its values |
 | [long-values.md](long-values.md) | Memo / OLE long values, LVAL pages, and the per-column usage-map list |
 | [data-types.md](data-types.md) | Data-type codes and their decode, plus compressed Unicode |
+| [locking.md](locking.md) | The `.laccdb` lock file and ACE's locking protocol — lock offsets and shapes, user registration, lifetimes, conflicts, and the commit-slot write order (cross-cutting; the slot table itself is in [page-00 §2.2](page-00-database.md)) |
 | [system-catalog.md](system-catalog.md) | `MSysObjects` / `MSysACEs` / `MSysQueries` / `MSysRelationships`, the `LvProp` property blob, views & procedures, relationships |
 | [appendix-structures.md](appendix-structures.md) | Consolidated field-layout tables for every on-disk structure — quick reference, no prose |
 
@@ -78,9 +79,10 @@ catalogued one level up in [`../functions.md`](../functions.md).
   | `0x0108` | `08 01` | Released table definition (a dropped table's TDEF) | `TableDefinition.MarkReleased` | [page-08](page-08-released-tdef.md) |
   | `0x0109` | `09 01` | Released data page (emptied by DELETE, or of its packed long values) | `DataPage.MarkReleased` | [page-09](page-09-released-data.md) |
 
-  `0x0108` and `0x0109` mark pages that have been **given back**. Neither needs handling on read — allocation
-  selects on the global free map, not on the type — but both are written, so a file LibRed produces carries
-  the same markers Access would. They are states of their original page classes, with only the type's low
+  `0x0108` and `0x0109` mark pages that have been **given back**. Allocation selects on the global free map, not
+  on the type, but both are written, so a file LibRed produces carries the same markers Access would, and a
+  connection whose cache is behind meets them: it reads a `0x0109` page as a data page whose rows are all
+  deleted, and puts no row on one ([page-09](page-09-released-data.md)). They are states of their original page classes, with only the type's low
   byte changing when marked; they have no separate parser or layout class. The unknown `0x0106` and
   `0x0107` layouts remain unimplemented. A page never written reads as all zeros, word `0x0000`.
 
@@ -123,6 +125,7 @@ table says which file each section lives in.
 | §10 | Index B-tree pages | [page-03-04-index-btree.md](page-03-04-index-btree.md) |
 | §11 | System catalog | [system-catalog.md](system-catalog.md) |
 | §12 | Version differences | this README (below) |
+| — | Locking (lock file, lock offsets, commit-slot write order) | [locking.md](locking.md) — no §-number |
 
 ---
 

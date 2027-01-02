@@ -195,7 +195,7 @@ public class TextSearchAccessTests
         try
         {
             JetDatabase.Create(path, collation: collation);
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
             return [.. expressions.Select(expression =>
             {

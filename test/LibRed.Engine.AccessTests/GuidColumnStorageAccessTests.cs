@@ -18,7 +18,7 @@ public class GuidColumnStorageAccessTests : TempDatabaseTest
     public void Guid_and_uniqueidentifier_both_declare_a_variable_column()
     {
         string path = Copy("guid-mapping-");
-        using var database = JetDatabase.Open(path, readOnly: false);
+        using var database = JetDatabase.Open(path, JetOpenMode.Default);
         new QueryEngine(database).ExecuteNonQuery(
             "CREATE TABLE `W` (`Id` INTEGER PRIMARY KEY, `G` GUID NULL, `H` UNIQUEIDENTIFIER NULL)");
 
@@ -38,7 +38,7 @@ public class GuidColumnStorageAccessTests : TempDatabaseTest
     {
         var value = Guid.Parse("11111111-1111-1111-1111-111111111111");
         string path = Copy("guid-wide-");
-        using (var database = JetDatabase.Open(path, readOnly: false))
+        using (var database = JetDatabase.Open(path, JetOpenMode.Default))
         {
             var engine = new QueryEngine(database);
             engine.ExecuteNonQuery("CREATE TABLE `W` (`Id` INTEGER PRIMARY KEY, " + string.Join(", ",

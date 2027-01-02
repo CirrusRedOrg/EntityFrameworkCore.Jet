@@ -25,7 +25,7 @@ public class StringLiteralEscapeTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE S (Id LONG, V TEXT(50))");
             e.ExecuteNonQuery($"INSERT INTO S (Id, V) VALUES (1, {literal})");

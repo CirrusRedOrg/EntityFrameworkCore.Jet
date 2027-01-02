@@ -18,7 +18,7 @@ public class DateTimeDefaultAccessTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "nowdef-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateTable("T",
                 [
                     new ColumnSpec("K", JetDataType.Int32, 4, IsFixedLength: true),

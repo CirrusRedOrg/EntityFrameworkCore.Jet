@@ -60,9 +60,9 @@ public class JetPasswordSidAccessTests
             JetDatabase.Create(plain, version: (byte)Formats.JetVersion.Version4);
             File.Copy(plain, set, overwrite: true);
             File.Copy(plain, setBare, overwrite: true);
-            using (var db = JetDatabase.Open(set, readOnly: false, exclusive: true))
+            using (var db = JetDatabase.Open(set, JetOpenMode.ShareExclusive))
                 DatabaseEncryption.SetJetPassword(db, "abc ");
-            using (var db = JetDatabase.Open(setBare, readOnly: false, exclusive: true))
+            using (var db = JetDatabase.Open(setBare, JetOpenMode.ShareExclusive))
                 DatabaseEncryption.SetJetPassword(db, "abc");
 
             foreach ((string path, string? password) in new[]
@@ -110,7 +110,7 @@ public class JetPasswordSidAccessTests
             Invoke(database, "Close");
             AceTestDatabase.ReleaseAbandonedComObjects();
 
-            using (var db = JetDatabase.Open(byLibRed, readOnly: false, exclusive: true))
+            using (var db = JetDatabase.Open(byLibRed, JetOpenMode.ShareExclusive))
                 DatabaseEncryption.SetJetPassword(db, Password);
 
             List<byte[]> access = StoredSids(byAccess), ours = StoredSids(byLibRed);

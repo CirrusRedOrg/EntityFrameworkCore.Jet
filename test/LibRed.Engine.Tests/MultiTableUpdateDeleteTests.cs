@@ -34,7 +34,7 @@ public class MultiTableUpdateDeleteTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = Seed(db);
 
             int affected = e.ExecuteNonQuery(
@@ -62,7 +62,7 @@ public class MultiTableUpdateDeleteTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE S (X long, Y long)");
             e.ExecuteNonQuery("INSERT INTO S (X, Y) VALUES (1, 2)");
@@ -81,7 +81,7 @@ public class MultiTableUpdateDeleteTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = Seed(db);
 
             e.ExecuteNonQuery("UPDATE P INNER JOIN C ON P.Id = C.ParentId SET C.CName = P.PName, P.PName = C.CName WHERE C.Id = 12");
@@ -104,7 +104,7 @@ public class MultiTableUpdateDeleteTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = Seed(db);
 
             Assert.Equal(affected, e.ExecuteNonQuery(update));
@@ -122,7 +122,7 @@ public class MultiTableUpdateDeleteTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = Seed(db);
 
             var error = Assert.Throws<InvalidOperationException>(() => e.ExecuteNonQuery(update));
@@ -138,7 +138,7 @@ public class MultiTableUpdateDeleteTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = Seed(db);
 
             // Delete the children of parents named 'p1' — only C rows go, P stays.
@@ -178,7 +178,7 @@ public class MultiTableUpdateDeleteTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = SeedThree(db);
 
             Assert.Equal(3, e.ExecuteNonQuery("UPDATE A LEFT JOIN B ON A.Id = B.Id SET A.X = 1, B.V = A.X + 100"));
@@ -200,7 +200,7 @@ public class MultiTableUpdateDeleteTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = SeedThree(db);
             e.ExecuteNonQuery("CREATE TABLE R (Id long, V long, Req long NOT NULL)");
 
@@ -229,7 +229,7 @@ public class MultiTableUpdateDeleteTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = SeedThree(db);
 
             Assert.Equal(affected, e.ExecuteNonQuery(statement));
@@ -263,7 +263,7 @@ public class MultiTableUpdateDeleteTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = SeedThree(db);
 
             Assert.Equal(affected, e.ExecuteNonQuery(statement));
@@ -289,7 +289,7 @@ public class MultiTableUpdateDeleteTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = SeedThree(db);
 
             Assert.Throws(error, () => e.ExecuteNonQuery(statement));
@@ -304,7 +304,7 @@ public class MultiTableUpdateDeleteTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = SeedThree(db);
 
             Assert.Equal(2, e.ExecuteNonQuery("UPDATE (SELECT * FROM A INNER JOIN B ON A.Id = B.Id) SET V = X, X = V"));
@@ -330,7 +330,7 @@ public class MultiTableUpdateDeleteTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = SeedThree(db);
             e.ExecuteNonQuery("CREATE TABLE D (Id long, Z long)");
             e.ExecuteNonQuery("INSERT INTO D (Id, Z) VALUES (1, 0)");
@@ -350,7 +350,7 @@ public class MultiTableUpdateDeleteTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = SeedThree(db);
 
             Assert.Equal(5, e.ExecuteNonQuery(
@@ -369,7 +369,7 @@ public class MultiTableUpdateDeleteTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = SeedThree(db);
 
             Assert.Throws<NotSupportedException>(() => e.ExecuteNonQuery(statement));
@@ -385,7 +385,7 @@ public class MultiTableUpdateDeleteTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = Seed(db);
 
             // Single table: bare `*` deletes matching rows.
@@ -410,7 +410,7 @@ public class MultiTableUpdateDeleteTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE TA (Id LONG)");
             e.ExecuteNonQuery("CREATE TABLE TB (Id LONG)");

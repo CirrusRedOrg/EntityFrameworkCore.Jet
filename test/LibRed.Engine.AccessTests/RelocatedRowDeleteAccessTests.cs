@@ -90,7 +90,7 @@ public class RelocatedRowDeleteAccessTests : TempDatabaseTest
 
     private static void LibRedRun(string path, string[] statements)
     {
-        using var database = JetDatabase.Open(path, readOnly: false);
+        using var database = JetDatabase.Open(path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         foreach (string s in statements) engine.ExecuteNonQuery(s);
     }
@@ -105,10 +105,10 @@ public class RelocatedRowDeleteAccessTests : TempDatabaseTest
             run(path, statements);
 
             int definitionPage;
-            using (var database = JetDatabase.Open(path, readOnly: true))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Read))
                 definitionPage = database.Catalog.FindTable("W")!.DefinitionPage;
 
-            using var channel = PageChannel.Open(path, readOnly: true);
+            using var channel = PageChannel.Open(path, JetOpenMode.Read);
             JetFormatBase format = channel.Format;
             var pages = new List<string>();
             for (int page = 1; page < channel.PageCount; page++)

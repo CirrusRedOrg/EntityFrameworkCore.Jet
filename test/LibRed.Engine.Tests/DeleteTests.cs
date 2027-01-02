@@ -18,7 +18,7 @@ public class DeleteTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE T (Id counter PRIMARY KEY, N long)");
             for (int i = 1; i <= 5; i++) e.ExecuteNonQuery($"INSERT INTO T (N) VALUES ({i * 10})");
@@ -53,7 +53,7 @@ public class DeleteTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             foreach (string name in new[] { "del1", "del2", "del3", "del4" })
                 e.ExecuteNonQuery($"INSERT INTO Shippers (CompanyName, Phone) VALUES ('{name}', '555')");

@@ -88,7 +88,7 @@ public class ColumnNumberingAccessTests
                     cmd.CommandText = sql;
                     cmd.ExecuteNonQuery();
                 }
-                using (var db = JetDatabase.Open(libred, readOnly: false))
+                using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
                     new QueryEngine(db).ExecuteNonQuery(sql);
 
                 Assert.Equal(Describe(ace), Describe(libred));

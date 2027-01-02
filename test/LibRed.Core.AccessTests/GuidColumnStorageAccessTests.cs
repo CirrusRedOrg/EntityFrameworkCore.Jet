@@ -33,7 +33,7 @@ public class GuidColumnStorageAccessTests : TempDatabaseTest
             create.ExecuteNonQuery();
         }
 
-        using var database = JetDatabase.Open(path, readOnly: true);
+        using var database = JetDatabase.Open(path, JetOpenMode.Read);
         TableDefinition table = database.Catalog.FindTable("W")!;
         Assert.All(table.Columns.Where(c => c.Name.StartsWith('G')), column =>
         {
@@ -54,7 +54,7 @@ public class GuidColumnStorageAccessTests : TempDatabaseTest
     {
         var value = Guid.Parse("11111111-1111-1111-1111-111111111111");
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "wideguid-row-");
-        using var database = JetDatabase.Open(path, readOnly: false);
+        using var database = JetDatabase.Open(path, JetOpenMode.Default);
         database.CreateTable("W", [.. Enumerable.Range(0, 252)
             .Select(i => new ColumnSpec($"G{i}", JetDataType.Guid, 16, IsFixedLength: false))]);
 
@@ -81,7 +81,7 @@ public class GuidColumnStorageAccessTests : TempDatabaseTest
     [InlineData("BuiltInDataTypes.accdb")]
     public void Aces_own_complex_type_system_table_declares_it_fixed(string fixtureName)
     {
-        using var database = JetDatabase.Open(TestDatabases.Data(fixtureName), readOnly: true);
+        using var database = JetDatabase.Open(TestDatabases.Data(fixtureName), JetOpenMode.Read);
         ColumnDef value = database.Catalog.FindTable("MSysComplexType_GUID")!.FindColumn("Value")!;
 
         Assert.True(value.IsFixedLength);
@@ -97,7 +97,7 @@ public class GuidColumnStorageAccessTests : TempDatabaseTest
     {
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "guid-value-");
         var value = Guid.Parse("0f7b3c2a-1111-4222-8333-abcdef012345");
-        using (var database = JetDatabase.Open(path, readOnly: false))
+        using (var database = JetDatabase.Open(path, JetOpenMode.Default))
         {
             database.CreateTable("W",
                 [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),

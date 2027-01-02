@@ -19,7 +19,7 @@ public class ArithmeticTypeTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE One (Id LONG)");
             e.ExecuteNonQuery("INSERT INTO One (Id) VALUES (1)");

@@ -15,7 +15,7 @@ public class BooleanComparisonTests
         string path = TemporaryDatabase.CopyPath(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "boolcmp-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
 
             engine.ExecuteNonQuery("CREATE TABLE `Ent` (`Id` INTEGER PRIMARY KEY, `BoolA` SMALLINT, `NullableBoolB` SMALLINT NULL)");

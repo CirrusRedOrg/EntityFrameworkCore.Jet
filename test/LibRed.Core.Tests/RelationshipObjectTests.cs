@@ -14,7 +14,7 @@ public class RelationshipObjectTests : TempDatabaseTest
     private static string Database()
     {
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "relobj-");
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         db.CreateTable("P", [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true)], primaryKey: ["Id"]);
         db.CreateTable("C", [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true), new ColumnSpec("PId", JetDataType.Int32, 4, IsFixedLength: true)]);
         return path;
@@ -34,7 +34,7 @@ public class RelationshipObjectTests : TempDatabaseTest
     {
         string path = Database();
         int highest;
-        using (var db = JetDatabase.Open(path, readOnly: false))
+        using (var db = JetDatabase.Open(path, JetOpenMode.Default))
         {
             highest = Objects(db).Select(o => Convert.ToInt32(o["Id"])).Where(id => id < 0).Max();
             db.AddForeignKey("C", Fk);
@@ -59,7 +59,7 @@ public class RelationshipObjectTests : TempDatabaseTest
     public void Dropping_the_relationship_removes_its_object_and_the_next_one_takes_its_id()
     {
         string path = Database();
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         db.AddForeignKey("C", Fk);
         int id = Convert.ToInt32(Objects(db).Single(o => Equals(o["Name"], "fkCP"))["Id"]);
 
@@ -75,7 +75,7 @@ public class RelationshipObjectTests : TempDatabaseTest
     public void Dropping_the_referencing_table_removes_the_relationship_object()
     {
         string path = Database();
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         db.AddForeignKey("C", Fk);
 
         Assert.True(db.DropTable("C"));
@@ -86,7 +86,7 @@ public class RelationshipObjectTests : TempDatabaseTest
     public void A_relationship_may_share_a_tables_name_but_not_another_relationships()
     {
         string path = Database();
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         db.AddForeignKey("C", Fk with { Name = "P" });
         Assert.Contains(Objects(db), o => Equals(o["Name"], "P") && Equals(o["Type"], (short)8));
 

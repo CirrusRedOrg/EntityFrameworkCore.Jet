@@ -277,9 +277,22 @@ public class Ace16TypeTests
         child.Insert([instant]);
         var (childId, row) = Assert.Single(child.Rows().WithIds());
 
-        using var concurrent = JetDatabase.Open(fixture.Path, readOnly: false);
+        using var concurrent = JetDatabase.Open(fixture.Path, JetOpenMode.Default);
         writer.BeginTransaction();
         child.Update(childId, row, new HashSet<int>(), new HashSet<int> { 0 });
+
+        if (writer.Channel.UserNumber is not null)
+        {
+            // Two Jet users: the child's check holds the shared byte on the parents' index page until COMMIT, and the
+            // other connection's delete — which writes that page — is refused, as in
+            // A_child_insert_cannot_commit_after_its_parent_is_deleted_by_another_connection (ACE measured there, on a
+            // LONG key).
+            var refused = Assert.Throws<InvalidOperationException>(() => concurrent.OpenTable("ParentDates").Delete(parentId));
+            Assert.Equal(IO.JetUserRegistration.CurrentlyLockedMessage, refused.Message);
+            writer.Commit();
+            return;
+        }
+
         concurrent.OpenTable("ParentDates").Delete(parentId);
         Assert.Throws<InvalidOperationException>(() => writer.Commit());
         writer.Rollback();

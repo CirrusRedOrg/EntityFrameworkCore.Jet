@@ -129,12 +129,12 @@ public class QueryNamesTests : TempDatabaseTest
     public void A_stored_query_declaring_a_form_control_executes()
     {
         string path = TemporaryDatabase.CopyPath(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "names-proc-");
-        using (var db = JetDatabase.Open(path, readOnly: false))
+        using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             new QueryEngine(db).ExecuteNonQuery(
                 "CREATE PROCEDURE ByCity [Forms]![frmMenu]![txtCity] Text(20) AS " +
                 "SELECT CustomerID FROM Customers WHERE City = Forms!frmMenu!txtCity");
 
-        using (var db = JetDatabase.Open(path, readOnly: true))
+        using (var db = JetDatabase.Open(path, JetOpenMode.Read))
         {
             Assert.Equal("Forms!frmMenu!txtCity", db.Catalog.FindQuery("ByCity")!.Parameters.Single().Name);
             Assert.Equal(["ALFKI"], Column(new QueryEngine(db), "EXECUTE ByCity 'Berlin'"));

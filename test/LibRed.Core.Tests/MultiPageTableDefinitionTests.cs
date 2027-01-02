@@ -56,7 +56,7 @@ public class MultiPageTableDefinitionTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.WideTableAccdb, "bad-tdef-chain-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var table = db.OpenTable("WideTable");
             var channel = table.Channel;
             int firstPage = table.Definition.DefinitionPage;

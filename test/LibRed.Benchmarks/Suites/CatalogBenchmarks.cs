@@ -1,6 +1,7 @@
 using BenchmarkDotNet.Attributes;
 using LibRed.Benchmarks.Harness;
 using LibRed.Catalog;
+using LibRed.Engine;
 
 namespace LibRed.Benchmarks.Suites;
 
@@ -21,20 +22,39 @@ public class CatalogBenchmarks
 {
     private string _path = null!;
 
+    [ParamsSource(nameof(ModeValues))]
+    public OpenMode Mode { get; set; }
+
+    public static IEnumerable<OpenMode> ModeValues => BenchmarkOptions.OpenModes;
+
     [GlobalSetup]
     public void Setup()
     {
         _path = Corpus.EnsureBuilt(BenchmarkOptions.SmallestScale);
-        using JetDatabase warm = JetDatabase.Open(_path);
+        using JetDatabase warm = Open();
         _ = warm.Catalog.Tables.Count;
+        Consume.Drain(new QueryEngine(warm).ExecuteQuery(PointQuery));   // the parser's warm-up, outside the timing
     }
+
+    private JetDatabase Open() => BenchmarkDatabase.Open(_path, readOnly: true, Mode);
+
+    private const string PointQuery = "SELECT Id, K, Label FROM Bench WHERE Id = 4242";
 
     /// <summary>Open, force the catalog to load, close. The per-connection floor.</summary>
     [Benchmark]
     public int OpenAndLoadCatalog()
     {
-        using JetDatabase database = JetDatabase.Open(_path);
+        using JetDatabase database = Open();
         return database.Catalog.Tables.Count;
+    }
+
+    /// <summary>Open, one point query, close: a connection that lives for a single statement, which is what an
+    /// unpooled caller makes of every query.</summary>
+    [Benchmark]
+    public long OpenQueryClose()
+    {
+        using JetDatabase database = Open();
+        return Consume.Drain(new QueryEngine(database).ExecuteQuery(PointQuery));
     }
 
     /// <summary>Open alone, without touching the catalog — page 0 and the format decode. The difference
@@ -42,7 +62,7 @@ public class CatalogBenchmarks
     [Benchmark]
     public int OpenOnly()
     {
-        using JetDatabase database = JetDatabase.Open(_path);
+        using JetDatabase database = Open();
         return database.Format.PageSize;
     }
 
@@ -51,7 +71,7 @@ public class CatalogBenchmarks
     [Benchmark]
     public int EnumerateSchema()
     {
-        using JetDatabase database = JetDatabase.Open(_path);
+        using JetDatabase database = Open();
         int total = 0;
         foreach (TableDefinition table in database.Catalog.UserTables)
             total += table.Columns.Count + table.Indexes.Count;

@@ -47,7 +47,7 @@ public class AceCoreApiShapeProbeTests(ITestOutputHelper output) : TempDatabaseT
         {
             LibRedConnection.CreateDatabase($"Data Source={path}", collation: null, version: definition.Version);
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable(AceWriteTarget,
                 [

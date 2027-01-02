@@ -134,17 +134,17 @@ public class QueryNamesAccessTests(ITestOutputHelper output) : TempDatabaseTest
             Invoke(database, "CreateQueryDef", "ByCity", $"PARAMETERS [Forms]![frmMenu]![txtCity] Text ( 20 ); {body}");
             Invoke(database, "Close");
 
-            using (var db = JetDatabase.Open(byLibRed, readOnly: false))
+            using (var db = JetDatabase.Open(byLibRed, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery($"CREATE PROCEDURE ByCity [Forms]![frmMenu]![txtCity] Text(20) AS {body}");
 
             string aceSql, libredSql;
-            using (var db = JetDatabase.Open(byAce, readOnly: true))
+            using (var db = JetDatabase.Open(byAce, JetOpenMode.Read))
             {
                 aceSql = db.Catalog.FindQuery("ByCity")!.Sql!;
                 Assert.Equal("Forms!frmMenu!txtCity", db.Catalog.FindQuery("ByCity")!.Parameters.Single().Name);
                 Assert.Equal(["ALFKI"], new QueryEngine(db).ExecuteQuery("EXECUTE ByCity 'Berlin'").Rows.Select(r => r[0]));
             }
-            using (var db = JetDatabase.Open(byLibRed, readOnly: true))
+            using (var db = JetDatabase.Open(byLibRed, JetOpenMode.Read))
                 libredSql = db.Catalog.FindQuery("ByCity")!.Sql!;
             output.WriteLine($"ACE    {aceSql}\nLibRed {libredSql}");
             Assert.Equal(aceSql, libredSql);
@@ -199,7 +199,7 @@ public class QueryNamesAccessTests(ITestOutputHelper output) : TempDatabaseTest
             }
 
             string libred;
-            using (var database = JetDatabase.Open(path, readOnly: true))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Read))
             {
                 var result = new QueryEngine(database).ExecuteQuery(query, parameters);
                 libred = Describe([.. result.ColumnNames.Zip(result.ColumnTypes, (n, t) => $"{n}:{t.Name}")], result.Rows);

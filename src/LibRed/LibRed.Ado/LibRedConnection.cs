@@ -162,7 +162,7 @@ public sealed class LibRedConnection : DbConnection
     // creation must do the same or those queries fail to bind.
     private static void CreateDualTable(string path)
     {
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         db.CreateTable(
             DualTableName,
             [new LibRed.Catalog.ColumnSpec("ID", LibRed.Catalog.JetDataType.Int32, 4, IsFixedLength: true, IsNullable: false)],
@@ -206,20 +206,16 @@ public sealed class LibRedConnection : DbConnection
         if (string.IsNullOrEmpty(path))
             throw new InvalidOperationException("Connection string is missing a Data Source.");
 
-        (bool ReadOnly, bool Exclusive)? mode = builder.Mode;
+        JetOpenMode? mode = builder.Mode;
         try
         {
-            _database = JetDatabase.Open(path, mode?.ReadOnly ?? false, builder.Password, mode?.Exclusive ?? false);
+            _database = JetDatabase.Open(path, mode ?? JetOpenMode.Default, builder.Password);
         }
-        // With no Mode, ACE opens read-only a file it cannot open for writing: keeping writers out in its turn where
-        // another handle does, and sharing the file where it is the file that cannot be written.
-        catch (IOException) when (mode is null)
-        {
-            _database = JetDatabase.Open(path, readOnly: true, builder.Password, exclusive: true);
-        }
+        // With no Mode, ACE opens read-only a file it cannot open for writing, sharing it where it is the file that
+        // cannot be written. One another handle keeps writers out of, the open itself tries read-only (PageChannel.Open).
         catch (UnauthorizedAccessException) when (mode is null)
         {
-            _database = JetDatabase.Open(path, readOnly: true, builder.Password);
+            _database = JetDatabase.Open(path, JetOpenMode.Read, builder.Password);
         }
         Engine = new QueryEngine(_database);
         _state = ConnectionState.Open;

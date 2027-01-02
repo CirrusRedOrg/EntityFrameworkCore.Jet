@@ -51,7 +51,7 @@ public class LibRedConnectionStringBuilder : DbConnectionStringBuilder
     /// Read with Share Exclusive, which read and keep writers out; and Share Exclusive, which keeps everyone out. Any
     /// other combination is refused, and so is a word or number that is no mode.
     /// </summary>
-    internal (bool ReadOnly, bool Exclusive)? Mode
+    internal JetOpenMode? Mode
     {
         get
         {
@@ -68,10 +68,10 @@ public class LibRedConnectionStringBuilder : DbConnectionStringBuilder
             return mode switch
             {
                 0 => null,
-                1 => (true, false),
-                3 or 16 or 19 => (false, false),
-                8 or 13 => (true, true),
-                12 => (false, true),
+                1 => JetOpenMode.Read,
+                3 or 16 or 19 => JetOpenMode.ReadWrite,
+                8 or 13 => JetOpenMode.ShareDenyWrite,
+                12 => JetOpenMode.ShareExclusive,
                 _ => throw new NotSupportedException($"A database cannot be opened with Mode={text}."),
             };
         }

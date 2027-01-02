@@ -28,6 +28,9 @@ public sealed class TableCursor(Table table, bool[]? decode = null) : IEnumerabl
     /// reference the row (e.g. back-filling an index over existing data).</summary>
     public IEnumerable<(RowId Id, object?[] Values)> WithIds()
     {
+        // Outside every statement and transaction, the enumeration holds the table's read lock until it ends, and a
+        // row's chained long values' locks until it moves to the next row (ConnectionLocks.KeepForRow).
+        using OpenResult? held = _table.LockForRead(lasting: true);
         RowCodec decoder = _table.NewDecoder(_decode, StoredDateTimes);
 
         foreach (int pageNumber in _table.UsageMap.DataPages())
@@ -35,27 +38,33 @@ public sealed class TableCursor(Table table, bool[]? decode = null) : IEnumerabl
             // Zero-copy read: the scan only reads this page and consumes each row immediately, so serve it from
             // the shared cache instead of allocating a fresh 4 KB buffer per page. Copy-on-write Store keeps the
             // returned array stable even if decoding a row triggers a long-value read that evicts this page.
-            PageBuffer buffer = _table.Channel.ReadPageShared(pageNumber);
             var page = new DataPage();
-            page.Read(buffer, _table.Channel.Format);
+            page.Read(_table.Channel.ReadPageShared(pageNumber), _table.Channel.Format);
 
             for (int i = 0; i < page.RowCount; i++)
             {
                 DataPage.RowSlot slot = page.Rows[i];
                 if (slot.IsDeleted) continue; // deleted, or a relocated row's hidden target (reached via its pointer)
 
-                // A relocated row: the slot holds a 4-byte pointer (page<<8 | row) to the real row, which lives
-                // on another page flagged "deleted" so scans skip it there. The row id stays this slot's, so
-                // index entries keep pointing here. Follow the pointer and decode the target's bytes.
-                if (slot.HasOverflow)
+                var id = new RowId(pageNumber, i);
+                object?[] values;
+                try
                 {
-                    DataPage.RelocatedRow target = DataPage.ResolveRelocation(
-                        _table.Channel, _table.Definition.DefinitionPage, slot, page.GetRow(i));
-                    yield return (new RowId(pageNumber, i), decoder.Decode(target.Bytes));
-                    continue;
+                    // A relocated row: the slot holds a 4-byte pointer (page<<8 | row) to the real row, which lives
+                    // on another page flagged "deleted" so scans skip it there. The row id stays this slot's, so
+                    // index entries keep pointing here. Follow the pointer and decode the target's bytes.
+                    values = decoder.Decode(slot.HasOverflow
+                        ? DataPage.ResolveRelocation(_table.Channel, _table.Definition.DefinitionPage, slot, page.GetRow(i)).Bytes
+                        : page.GetRow(i));
                 }
-
-                yield return (new RowId(pageNumber, i), decoder.Decode(page.GetRow(i)));
+                catch (InvalidDataException) when (_table.CanReadAgain)
+                {
+                    // The scan goes on from the page as read with the row: the rows after it on the page it had are as old.
+                    values = _table.ReadAgain(id, decoder);
+                    page.Read(_table.Channel.ReadPageShared(pageNumber), _table.Channel.Format);
+                }
+                yield return (id, values);
+                held?.NextRow();
             }
         }
     }

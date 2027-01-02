@@ -16,7 +16,7 @@ public class TransactionPhysicalRollbackAccessTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "rollback-split-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("SplitTxn",
                     [new("Id", JetDataType.Int32, 4, IsFixedLength: true),
@@ -27,7 +27,7 @@ public class TransactionPhysicalRollbackAccessTests
             }
             byte[] before = File.ReadAllBytes(path);
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Table table = db.OpenTable("SplitTxn");
                 db.BeginTransaction();
@@ -44,7 +44,10 @@ public class TransactionPhysicalRollbackAccessTests
                 Assert.Equal("base-10", Value(table, table.SeekRows(restoredPk, [10]).Single(), "S"));
             }
 
-            Assert.Equal(before, File.ReadAllBytes(path));
+            // ACE's own session on this file — BEGIN, the same 1290 INSERTs, ROLLBACK, close — leaves every page as it
+            // was and its commit slot two higher (measured: 750 to 752): a batch writing page 1 when the INSERTs reserve
+            // a run, which the rollback keeps, and one at close giving the run back.
+            TestDatabases.AssertUnchangedButOneCommitSlotRisenBy(before, File.ReadAllBytes(path), 2);
             using var connection = AceTestDatabase.Open(path);
             AssertScalar(connection, "SELECT COUNT(*) FROM SplitTxn", 10);
             AssertScalar(connection, "SELECT COUNT(*) FROM SplitTxn WHERE Id = 1300", 0);
@@ -61,7 +64,7 @@ public class TransactionPhysicalRollbackAccessTests
         {
             const string oldKey = "key-3";
             string large = new('R', 255);
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("RelocateTxn",
                 [
@@ -76,7 +79,7 @@ public class TransactionPhysicalRollbackAccessTests
             }
             byte[] before = File.ReadAllBytes(path);
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Table table = db.OpenTable("RelocateTxn");
                 IndexDef pk = table.Definition.Indexes.Single(i => i.IsPrimaryKey);
@@ -117,7 +120,7 @@ public class TransactionPhysicalRollbackAccessTests
             string original = new('A', 20000);
             string replacement = new('B', 24000);
             int[] ownedBefore;
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("LvalTxn",
                     [new("Id", JetDataType.Int32, 4, IsFixedLength: true),
@@ -129,7 +132,7 @@ public class TransactionPhysicalRollbackAccessTests
             }
             byte[] before = File.ReadAllBytes(path);
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Table table = db.OpenTable("LvalTxn");
                 IndexDef pk = table.Definition.Indexes.Single(i => i.IsPrimaryKey);
@@ -152,7 +155,10 @@ public class TransactionPhysicalRollbackAccessTests
                 Assert.Equal(ownedBefore, table.UsageMap.DataPages().ToArray());
             }
 
-            Assert.Equal(before, File.ReadAllBytes(path));
+            // ACE's own session on this file — BEGIN, the same UPDATE and INSERT, ROLLBACK, close — leaves every page as
+            // it was and its commit slot two higher (measured: 741 to 743): a batch writing page 1 when the long values
+            // reserve a run, which the rollback keeps, and one at close giving the run back.
+            TestDatabases.AssertUnchangedButOneCommitSlotRisenBy(before, File.ReadAllBytes(path), 2);
             using var connection = AceTestDatabase.Open(path);
             AssertScalar(connection, "SELECT COUNT(*) FROM LvalTxn", 1);
             Assert.Equal(original, ExecuteScalar(connection, "SELECT M FROM LvalTxn WHERE Id = 1"));
@@ -185,7 +191,7 @@ public class TransactionPhysicalRollbackAccessTests
         };
         using var native = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "txn-refused-ace-");
         if (type == "DATETIME2")
-            using (var db = JetDatabase.Open(native.Path, readOnly: false)) db.EnsureFormatAtLeast(Formats.JetVersion.Version17_2019);
+            using (var db = JetDatabase.Open(native.Path, JetOpenMode.Default)) db.EnsureFormatAtLeast(Formats.JetVersion.Version17_2019);
         using (var connection = AceTestDatabase.Open(native.Path))
         {
             ExecuteScalar(connection, $"CREATE TABLE U (Id LONG, K {type}, S TEXT(20))");
@@ -210,7 +216,7 @@ public class TransactionPhysicalRollbackAccessTests
                 command.ExecuteNonQuery();
             }
         }
-        using (var db = JetDatabase.Open(managed.Path, readOnly: false))
+        using (var db = JetDatabase.Open(managed.Path, JetOpenMode.Default))
         {
             Table table = db.OpenTable("U");
             db.BeginTransaction();

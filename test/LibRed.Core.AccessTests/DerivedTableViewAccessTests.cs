@@ -26,7 +26,7 @@ public class DerivedTableViewAccessTests
 
     private static void CreateView(string path, string name)
     {
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         db.CreateView(name, new ViewSpec(
             Distinct: false,
             Columns: [new ViewColumnSpec("u.City", null), new ViewColumnSpec("u.CompanyName", null), new ViewColumnSpec("u.ContactName", null), new ViewColumnSpec("u.Relationship", null)],
@@ -44,7 +44,7 @@ public class DerivedTableViewAccessTests
             CreateView(path, "CSbyCity2");
 
             // One Attribute=5 table row with Expression (subquery) + Name2 (alias), no Name1; 4 column rows.
-            using var ch = PageChannel.Open(path, readOnly: true);
+            using var ch = PageChannel.Open(path, JetOpenMode.Read);
             var (attr, expr, n1, n2) = QueryRowsFor(ch, "CSbyCity2");
             var tableRows = attr.Select((a, i) => (a, i)).Where(x => x.a == 5).ToList();
             Assert.Single(tableRows);

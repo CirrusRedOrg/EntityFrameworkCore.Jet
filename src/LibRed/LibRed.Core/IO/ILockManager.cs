@@ -1,24 +1,23 @@
 namespace LibRed.IO;
 
 /// <summary>
-/// Coordinates page access between the handles that share one database file — eventually across processes,
-/// so LibRed can hold a live <c>.accdb</c> open alongside Access. This is the seam the concurrency work fills
-/// in: <see cref="PageChannel"/> acquires a shared lock around every read and an exclusive lock around every
-/// write, and the implementation decides what that means.
-///
-/// <para>Implementations:
-/// <list type="bullet">
-/// <item><see cref="MonitorLockManager"/> — process-local reader/writer locks (LibRed↔LibRed within one
-/// process); the reference behaviour the file-based managers must match.</item>
-/// <item>(later) a self-consistent byte-range manager for cross-process LibRed↔LibRed, then a Jet-exact one
-/// (the <c>LockFileEx</c> offset bands + page-0 commit-byte table) for live co-residency with Access — see
-/// <c>docs/design/transactions.md</c>.</item>
-/// </list></para>
+/// Coordinates page access between the handles of <b>one process</b> that share a database file:
+/// <see cref="PageChannel"/> acquires a shared lock around every page read from disk and an exclusive lock around
+/// every page it publishes, and the implementation decides what that means. <see cref="MonitorLockManager"/> is
+/// the one in use — process-local reader/writer locks — and tests inject their own to observe or fail a write.
 ///
 /// <para>Locks are <b>operation-scoped</b>: acquired and released around a single page read or write, which
 /// prevents a reader from seeing a half-written page. Transaction overlays use optimistic committed-page
-/// validation at publish time, so overlapping writers fail deterministically instead of losing an update.
-/// Strict two-phase/cross-process locking remains a later refinement layered on the same seam.</para>
+/// validation at publish time, so overlapping writers in one process fail deterministically instead of losing
+/// an update.</para>
+///
+/// <para>The locks other users see — other processes, and the other channels of this one — are not here. Each
+/// channel registered as a Jet user takes ACE's byte-range locks on the lock file (<c>docs/format/locking.md</c>):
+/// its user bytes in <see cref="JetUserRegistration"/>, and a write lock on each page it changes, taken by
+/// <see cref="PageChannel"/> when the page is first locked and held until the batch that writes it ends or the
+/// change is rolled back, and the table locks of every table a statement uses
+/// (<see cref="PageChannel.LockTable"/>), through the table of its own locks <see cref="JetUserRegistration.Lock"/>
+/// keeps — see <c>docs/design/transactions.md</c>.</para>
 /// </summary>
 /// <remarks>The API is <c>Enter</c>/<c>Exit</c> (not a disposable handle) so the hot path — a page read takes
 /// and releases a shared lock — allocates nothing; <see cref="PageChannel"/> pairs each Enter with an Exit in a

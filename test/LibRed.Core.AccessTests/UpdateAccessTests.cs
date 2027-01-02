@@ -23,7 +23,7 @@ public class UpdateAccessTests
         try
         {
             RowId before, after;
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("T",
                 [
@@ -71,7 +71,7 @@ public class UpdateAccessTests
         string mid = new('m', 80), big = new('X', 255);
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("T",
                 [
@@ -136,7 +136,7 @@ public class UpdateAccessTests
         string Big(char c) => new(c, 20000); // chained (dedicated pages), so each update frees + reuses pages
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("T",
                     [new("Id", JetDataType.Int32, 4, IsFixedLength: true, IsAutoNumber: true), new("M", JetDataType.Memo, 0, IsFixedLength: false)],
@@ -186,7 +186,7 @@ public class UpdateAccessTests
 
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("LvalChurn",
                 [
@@ -239,7 +239,7 @@ public class UpdateAccessTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "upd-key-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("T",
                     [new("Id", JetDataType.Int32, 4, IsFixedLength: true), new("N", JetDataType.Int32, 4, IsFixedLength: true)],
@@ -323,7 +323,7 @@ public class UpdateAccessTests
 
         using var native = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "upd-count-ace-");
         if (type == "DATETIME2")
-            using (var db = JetDatabase.Open(native.Path, readOnly: false)) db.EnsureFormatAtLeast(Formats.JetVersion.Version17_2019);
+            using (var db = JetDatabase.Open(native.Path, JetOpenMode.Default)) db.EnsureFormatAtLeast(Formats.JetVersion.Version17_2019);
         using (var connection = OpenOleDb(native.Path))
         {
             Exec(connection, $"CREATE TABLE T (Id LONG, K {type}, Txt TEXT(20))");
@@ -333,7 +333,7 @@ public class UpdateAccessTests
         }
         using var managed = TemporaryDatabase.CopyOf(native.Path, "upd-count-lr-");
 
-        using (var db = JetDatabase.Open(managed.Path, readOnly: false))
+        using (var db = JetDatabase.Open(managed.Path, JetOpenMode.Default))
         {
             Table table = db.OpenTable("T");
             int idColumn = table.Definition.RequireColumn("Id").Index, k = table.Definition.RequireColumn("K").Index;
@@ -391,7 +391,7 @@ public class UpdateAccessTests
         [
             ("K=K", ["K"]), ("Txt=Txt", ["Txt"]), ("K2=K2", ["K2"]), ("K=K, K2=K2", ["K", "K2"]), ("K=K, Txt=Txt", ["K", "Txt"]),
         ];
-        using (var db = JetDatabase.Open(managed.Path, readOnly: false))
+        using (var db = JetDatabase.Open(managed.Path, JetOpenMode.Default))
         {
             Table table = db.OpenTable("T");
             foreach ((string sql, string[] columns) in steps)

@@ -45,7 +45,7 @@ public class DateTime2CreatedDatabaseAccessTests : TempDatabaseTest
             // Created at the DEFAULT format — ACE 12, the one that cannot hold the type.
             LibRedConnection.CreateDatabase($"Data Source={path}");
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Assert.Equal(JetVersion.Version12_2007, db.Format.Version);
                 var engine = new QueryEngine(db);
@@ -87,7 +87,7 @@ public class DateTime2CreatedDatabaseAccessTests : TempDatabaseTest
         {
             LibRedConnection.CreateDatabase($"Data Source={path}", version: JetVersion.Version17_2019);
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(db);
                 engine.ExecuteNonQuery("CREATE TABLE `E` (`Id` INTEGER PRIMARY KEY, `V` DATETIME2 NULL)");
@@ -150,7 +150,7 @@ public class DateTime2CreatedDatabaseAccessTests : TempDatabaseTest
             ];
             var differences = new List<string>();
             using (var connection = AceTestDatabase.Open(path))
-            using (var db = JetDatabase.Open(path, readOnly: true))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Read))
             {
                 var engine = new QueryEngine(db);
                 foreach (string sql in queries)
@@ -185,7 +185,7 @@ public class DateTime2CreatedDatabaseAccessTests : TempDatabaseTest
         try
         {
             LibRedConnection.CreateDatabase($"Data Source={path}", version: JetVersion.Version17_2019);
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(db);
                 engine.ExecuteNonQuery("CREATE TABLE `E` (`Id` INTEGER PRIMARY KEY, `V` DATETIME2 NULL)");

@@ -55,7 +55,7 @@ public class PropertyNamePoolOrderTests
             }
 
             List<string> pool;
-            using (var db = JetDatabase.Open(path, readOnly: true))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Read))
             {
                 int page = db.Catalog.FindTable("PN")!.DefinitionPage;
                 var msys = db.Catalog.FindTable("MSysObjects")!;

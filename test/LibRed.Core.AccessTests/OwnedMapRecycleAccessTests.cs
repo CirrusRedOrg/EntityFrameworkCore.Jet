@@ -57,7 +57,7 @@ public class OwnedMapRecycleAccessTests(ITestOutputHelper output) : TempDatabase
                 Exec(connection, "ALTER TABLE T ALTER COLUMN B DOUBLE");
 
             File.Copy(start, libred, overwrite: true);
-            using (var database = JetDatabase.Open(libred, readOnly: false))
+            using (var database = JetDatabase.Open(libred, JetOpenMode.Default))
                 database.AlterColumn("T", "B", new ColumnSpec("B", JetDataType.Double, 8, IsFixedLength: true));
 
             output.WriteLine($"{label}: comparing {new FileInfo(ace).Length / Format.PageSize} pages");

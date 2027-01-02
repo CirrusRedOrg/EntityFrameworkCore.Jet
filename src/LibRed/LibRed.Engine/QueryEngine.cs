@@ -43,7 +43,7 @@ public sealed class QueryEngine
         // Parse outside the gate — it touches no pages, and holding a file-wide scope across it would
         // serialize parsing for no isolation benefit. The parsed shape then picks the scope.
         SqlStatement parsed = _parser.ParseStatement(sql);
-        return Scoped(parsed, () => ExecuteQueryCore(parsed, parameters));
+        return Scoped(parsed, () => ExecuteQueryCore(parsed, parameters).HandedBack(_database));
     }
 
     /// <summary>Runs <paramref name="action"/> in the page scope <paramref name="statement"/> needs: shared
@@ -71,9 +71,10 @@ public sealed class QueryEngine
             return ResultSet.Empty;
         }
         var executor = new QueryExecutor(_database, parameters, _session);
-        return bound.Statement is SystemVariableSelectStatement sysSelect
-            ? executor.ExecuteSystemVariableSelect(sysSelect)
-            : executor.ExecuteQuery(PlanWithIndexes(bound));
+        if (bound.Statement is SystemVariableSelectStatement sysSelect) return executor.ExecuteSystemVariableSelect(sysSelect);
+        // From the statement as written: the plan may have made a join of a subquery.
+        executor.OpenSubquerySources(bound.Statement);
+        return executor.ExecuteQuery(PlanWithIndexes(bound));
     }
 
     /// <summary>
@@ -122,7 +123,7 @@ public sealed class QueryEngine
     }
 
     public int ExecuteNonQuery(string sql, IReadOnlyDictionary<string, object?>? parameters = null)
-        => Execute(sql, parameters).RecordsAffected;
+        => Run(sql, parameters, rowsRead: false).RecordsAffected;
 
     /// <summary>
     /// True when <paramref name="sql"/> holds no statement — blank, or nothing but comments. The ADO batch
@@ -134,14 +135,15 @@ public sealed class QueryEngine
     /// <summary>Executes a stored action query (a CREATE PROCEDURE body that is not a SELECT) by name — the
     /// read-back counterpart of <see cref="JetDatabase.CreateActionQuery"/>. The query is reconstructed from
     /// its catalog rows and run; a kind LibRed cannot execute (e.g. INSERT … SELECT) throws
-    /// <see cref="NotSupportedException"/>, and an unknown name throws <see cref="InvalidOperationException"/>.</summary>
-    public int ExecuteStoredActionQuery(string name)
+    /// <see cref="NotSupportedException"/>, and an unknown name throws <see cref="InvalidOperationException"/>.
+    /// One statement, in the exclusive scope an action query needs: finding the query is part of running it.</summary>
+    public int ExecuteStoredActionQuery(string name) => _database.WriteExclusive(() =>
     {
         StoredQuery query = Procedure(name);
         if (!query.IsAction)
             throw new InvalidOperationException($"No stored action query named '{name}'.");
         return ExecuteNonQuery(query.RequireSql());
-    }
+    });
 
     /// <summary>
     /// Parses and binds once, then routes by statement kind: a query (<c>SELECT</c> / set operation)
@@ -151,13 +153,24 @@ public sealed class QueryEngine
     /// EF Core executes inserts through the reader path to read results back.
     /// </summary>
     public CommandResult Execute(string sql, IReadOnlyDictionary<string, object?>? parameters = null)
+        => Run(sql, parameters, rowsRead: true);
+
+    /// <param name="sql">The statement.</param>
+    /// <param name="parameters">Its parameter values.</param>
+    /// <param name="rowsRead">Whether the caller reads the rows the statement returns, which are then handed back to it
+    /// (<see cref="ResultSet.HandedBack"/>); a caller that drops them hands nothing back.</param>
+    private CommandResult Run(string sql, IReadOnlyDictionary<string, object?>? parameters, bool rowsRead)
     {
         // As in ExecuteQuery: nothing to parse, nothing to run. Reported as zero rows affected rather than
         // the -1 a query returns, since a comment is an action that did nothing, not a result set.
         if (_parser.IsStatementless(sql)) return new CommandResult(ResultSet.Empty, RecordsAffected: 0);
 
         SqlStatement parsed = _parser.ParseStatement(sql);
-        return Scoped(parsed, () => ExecuteCore(parsed, parameters));
+        return Scoped(parsed, () =>
+        {
+            CommandResult result = ExecuteCore(parsed, parameters);
+            return rowsRead ? result with { Rows = result.Rows.HandedBack(_database) } : result;
+        });
     }
 
     private CommandResult ExecuteCore(SqlStatement parsed, IReadOnlyDictionary<string, object?>? parameters)
@@ -198,8 +211,9 @@ public sealed class QueryEngine
             case SelectStatement { Into: not null }:
                 return ExecuteWritingStatement(statement, parameters);
             case SelectStatement or SetOperationStatement or TransformStatement:
-                return new CommandResult(
-                    new QueryExecutor(_database, parameters, _session).ExecuteQuery(PlanWithIndexes(new BoundStatement(statement))), -1);
+                var executor = new QueryExecutor(_database, parameters, _session);
+                executor.OpenSubquerySources(statement);   // from the statement as written (ExecuteQuery)
+                return new CommandResult(executor.ExecuteQuery(PlanWithIndexes(new BoundStatement(statement))), -1);
             case TransactionControlStatement txnControl:
                 // Transaction control manages the transaction itself — it must NOT go through the implicit
                 // per-statement wrap below (which would open/commit a transaction around it).

@@ -99,7 +99,7 @@ public class TdefByteParityAccessTests(ITestOutputHelper output) : TempDatabaseT
 
     private static void LibRedCreate(string path, string sql)
     {
-        using var database = JetDatabase.Open(path, readOnly: false);
+        using var database = JetDatabase.Open(path, JetOpenMode.Default);
         new QueryEngine(database).ExecuteNonQuery(sql);
     }
 
@@ -146,7 +146,7 @@ public class TdefByteParityAccessTests(ITestOutputHelper output) : TempDatabaseT
             try { create(path, sql); }
             catch (OleDbException) { return null; }
 
-            using var database = JetDatabase.Open(path, readOnly: true);
+            using var database = JetDatabase.Open(path, JetOpenMode.Read);
             (PageBuffer buffer, _) = TableDefinition.ReadChain(database.Channel, database.Catalog.FindTable("W")!.DefinitionPage);
             var parsed = new TableDefinition();
             parsed.Read(buffer, database.Format);

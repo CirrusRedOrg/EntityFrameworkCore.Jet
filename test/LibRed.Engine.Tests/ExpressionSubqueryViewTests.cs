@@ -26,7 +26,7 @@ public class ExpressionSubqueryViewTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery(
                     "CREATE VIEW `LondonCust` AS SELECT CustomerID FROM Customers WHERE City = 'London'");
 
@@ -58,7 +58,7 @@ public class ExpressionSubqueryViewTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE VIEW `LondonCust` AS SELECT CustomerID FROM Customers WHERE City = 'London'");
             e.ExecuteNonQuery("CREATE TABLE CopyOf (CustomerID TEXT(5))");

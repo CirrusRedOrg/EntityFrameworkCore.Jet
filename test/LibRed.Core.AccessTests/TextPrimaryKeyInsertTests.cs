@@ -17,7 +17,7 @@ public class TextPrimaryKeyInsertTests
         try
         {
             // Insert a new Customers row (text PK 'CustomerID') through LibRed.
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var table = db.OpenTable("Customers");
                 var values = new object?[table.Definition.Columns.Count];

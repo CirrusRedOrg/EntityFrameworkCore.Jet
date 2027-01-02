@@ -13,7 +13,7 @@ public class PublicTableWriteTests
         try
         {
             JetDatabase.Create(path);
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             db.CreateTable("T", [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true)], primaryKey: ["Id"]);
             Table table = db.OpenTable("T");
             IndexDef index = table.Definition.Indexes.Single(i => i.IsPrimaryKey);

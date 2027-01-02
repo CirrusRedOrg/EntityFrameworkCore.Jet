@@ -57,7 +57,7 @@ public class LongValueOrderProbeTest(ITestOutputHelper output)
                 command.ExecuteNonQuery();
             }
             int pageSize;
-            using (var database = JetDatabase.Open(libred, readOnly: false))
+            using (var database = JetDatabase.Open(libred, JetOpenMode.Default))
             {
                 pageSize = database.Format.PageSize;
                 new QueryEngine(database).ExecuteNonQuery(sql);
@@ -113,7 +113,7 @@ public class LongValueOrderProbeTest(ITestOutputHelper output)
                     command.ExecuteNonQuery();
                 }
             JetFormatBase format;
-            using (var database = JetDatabase.Open(libred, readOnly: false))
+            using (var database = JetDatabase.Open(libred, JetOpenMode.Default))
             {
                 format = database.Format;
                 var queries = new QueryEngine(database);
@@ -153,7 +153,7 @@ public class LongValueOrderProbeTest(ITestOutputHelper output)
     /// its value occupies, first to last, with the file length.</summary>
     private static string Describe(string path)
     {
-        using var database = JetDatabase.Open(path, readOnly: true);
+        using var database = JetDatabase.Open(path, JetOpenMode.Read);
         Table doc = database.OpenTable("Doc");
         (RowId id, _) = doc.Rows().WithIds().Single();
         var page = new DataPage();

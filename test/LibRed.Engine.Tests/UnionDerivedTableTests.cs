@@ -42,7 +42,7 @@ public class UnionDerivedTableTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery(ViewSql);
 
             // Reopen so the view is read back from MSysQueries (reconstructed) and expanded on query.

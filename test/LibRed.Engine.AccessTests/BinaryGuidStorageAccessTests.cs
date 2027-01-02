@@ -518,7 +518,7 @@ public class BinaryGuidStorageAccessTests : TempDatabaseTest
     private static string LibRedRun(string path, string[] statements)
     {
         var outcome = new List<string>();
-        using var database = JetDatabase.Open(path, readOnly: false);
+        using var database = JetDatabase.Open(path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         foreach (string s in statements)
         {

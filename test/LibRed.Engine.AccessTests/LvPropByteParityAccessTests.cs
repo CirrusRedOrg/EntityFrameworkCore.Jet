@@ -148,7 +148,7 @@ public class LvPropByteParityAccessTests : TempDatabaseTest
 
     private static void LibRedRun(string path, string[] statements)
     {
-        using var database = JetDatabase.Open(path, readOnly: false);
+        using var database = JetDatabase.Open(path, JetOpenMode.Default);
         var engine = new QueryEngine(database);
         foreach (string s in statements) engine.ExecuteNonQuery(s);
     }
@@ -170,7 +170,7 @@ public class LvPropByteParityAccessTests : TempDatabaseTest
     /// <summary>The LvProp blob on table W's MSysObjects row.</summary>
     private static byte[]? Blob(string path)
     {
-        using var database = JetDatabase.Open(path, readOnly: true);
+        using var database = JetDatabase.Open(path, JetOpenMode.Read);
         TableDefinition objects = database.Catalog.FindTable("MSysObjects")!;
         int nameCol = objects.Columns.Single(c => c.Name == "Name").Index;
         int lvCol = objects.Columns.Single(c => c.Name == "LvProp").Index;

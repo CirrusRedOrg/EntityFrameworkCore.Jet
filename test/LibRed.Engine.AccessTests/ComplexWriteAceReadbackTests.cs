@@ -51,7 +51,7 @@ public class ComplexWriteAceReadbackTests(ITestOutputHelper output)
         try
         {
             string before = Remains(path);
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery(statement);
 
             string libredLeft = Remains(path);
@@ -88,7 +88,7 @@ public class ComplexWriteAceReadbackTests(ITestOutputHelper output)
         }
 
         string libred = TemporaryDatabase.CopyPath(Source, "complex-drop-lib-");
-        using (var db = JetDatabase.Open(libred, readOnly: false))
+        using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
             new QueryEngine(db).ExecuteNonQuery("DROP TABLE Table1");
 
         string aceLeft = Remains(ace), libredLeft = Remains(libred);
@@ -117,7 +117,7 @@ public class ComplexWriteAceReadbackTests(ITestOutputHelper output)
 
         string libred = TemporaryDatabase.CopyPath(Source, "complex-dropcol-lib-");
         Exception? libredRefusal = null;
-        using (var db = JetDatabase.Open(libred, readOnly: false))
+        using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
         {
             try { new QueryEngine(db).ExecuteNonQuery("ALTER TABLE Table1 DROP COLUMN att2"); }
             catch (Exception e) { libredRefusal = e; }
@@ -182,7 +182,7 @@ public class ComplexWriteAceReadbackTests(ITestOutputHelper output)
             int inserted, deletedRecordId, complexColumnCount;
             var idsBefore = new List<int>();
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(db);
                 TableDefinition table = db.Catalog.FindTable("Table1")!;

@@ -22,7 +22,7 @@ public class ExternalDatabaseTests : TempDatabaseTest
     private static (QueryEngine Engine, string External, string Path) FreshWithPath()
     {
         string external = TemporaryDatabase.CopyPath(Northwind, "in-ext-");
-        using (var db = JetDatabase.Open(external, readOnly: false))
+        using (var db = JetDatabase.Open(external, JetOpenMode.Default))
         {
             var setup = new QueryEngine(db);
             setup.ExecuteNonQuery("CREATE TABLE ExtT (Id LONG, Label TEXT(20))");
@@ -120,7 +120,7 @@ public class ExternalDatabaseTests : TempDatabaseTest
         (QueryEngine engine, string external) = Fresh();
         // Each file's Dup is indexed on a different column, so a seek chosen from the wrong file's catalog, or run
         // against the wrong file, shows up in the plan or in the rows.
-        using (var db = JetDatabase.Open(external, readOnly: false))
+        using (var db = JetDatabase.Open(external, JetOpenMode.Default))
             new QueryEngine(db).ExecuteNonQuery("CREATE INDEX IX_Dup_Id ON Dup (Id)");
         engine.ExecuteNonQuery("CREATE INDEX IX_Dup_Label ON Dup (Label)");
 
@@ -246,7 +246,7 @@ public class ExternalDatabaseTests : TempDatabaseTest
     {
         (QueryEngine engine, string external) = Fresh();
         // The other file's Shippers numbered on past this one's, so the two ids differ.
-        using (var db = JetDatabase.Open(external, readOnly: false))
+        using (var db = JetDatabase.Open(external, JetOpenMode.Default))
             new QueryEngine(db).ExecuteNonQuery("INSERT INTO Shippers (CompanyName) VALUES ('pad1'), ('pad2')");
 
         engine.ExecuteNonQuery($"INSERT INTO Shippers (CompanyName) IN '{external}' VALUES ('x')");

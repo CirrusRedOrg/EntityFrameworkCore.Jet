@@ -52,7 +52,7 @@ public class LongValueFreeMapAccessTests(ITestOutputHelper output) : TempDatabas
                     command.CommandText = sql;
                     command.ExecuteNonQuery();
                 }
-            using (var db = JetDatabase.Open(libred, readOnly: false))
+            using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(db);
                 foreach (string sql in statements) engine.ExecuteNonQuery(sql);
@@ -74,7 +74,7 @@ public class LongValueFreeMapAccessTests(ITestOutputHelper output) : TempDatabas
     /// bytes, and whether its free-pages map still names it.</summary>
     private static string Maps(string path)
     {
-        using var db = JetDatabase.Open(path, readOnly: true);
+        using var db = JetDatabase.Open(path, JetOpenMode.Read);
         Table table = db.OpenTable("L");
         var tdef = new TableDefinition();
         tdef.Read(table.Channel.ReadPage(table.Definition.DefinitionPage), table.Channel.Format);

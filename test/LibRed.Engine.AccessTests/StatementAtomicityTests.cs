@@ -75,7 +75,7 @@ public class StatementAtomicityTests : TempDatabaseTest
         string path = TemporaryDatabase.CopyPath(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "atomic-split-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery(
@@ -87,7 +87,7 @@ public class StatementAtomicityTests : TempDatabaseTest
             }
             byte[] before = File.ReadAllBytes(path);
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 Assert.Throws<InvalidOperationException>(() =>
@@ -97,7 +97,10 @@ public class StatementAtomicityTests : TempDatabaseTest
                 Assert.Equal("k900", e.ExecuteQuery("SELECT Code FROM AtomicSplit WHERE Id = 900").Rows.Single()[0]);
             }
 
-            Assert.Equal(before, File.ReadAllBytes(path));
+            // ACE's own session on this file, the same failed UPDATE and a close, moves its commit slot by two (measured:
+            // 1625 to 1627) — a batch for the rollback, which puts the global map right for the run it reserved, and one
+            // at close, which gives the run back.
+            Core.Tests.TestDatabases.AssertUnchangedButOneCommitSlotRisenBy(before, File.ReadAllBytes(path), 2);
             using var connection = AceTestDatabase.Open(path);
             AssertScalar(connection, "SELECT COUNT(*) FROM AtomicSplit", 900);
             AssertScalar(connection, "SELECT COUNT(*) FROM AtomicSplit WHERE Code LIKE 'expanded-%'", 0);
@@ -114,7 +117,7 @@ public class StatementAtomicityTests : TempDatabaseTest
         string allocated = new('B', 24000);
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery("CREATE TABLE AtomicLval (Id LONG PRIMARY KEY, Code LONG, M MEMO)");
@@ -124,7 +127,7 @@ public class StatementAtomicityTests : TempDatabaseTest
             }
             byte[] before = File.ReadAllBytes(path);
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 Assert.Throws<ConstraintViolationException>(() =>
@@ -135,7 +138,10 @@ public class StatementAtomicityTests : TempDatabaseTest
                 Assert.Equal("second", row.Rows.Single(r => Convert.ToInt32(r[0]) == 2)[1]);
             }
 
-            Assert.Equal(before, File.ReadAllBytes(path));
+            // ACE's own session on this file, the same failed UPDATE and a close, moves its commit slot by two (measured:
+            // 727 to 729) — a batch for the rollback, which puts the global map right for the run it reserved, and one at
+            // close, which gives the run back.
+            Core.Tests.TestDatabases.AssertUnchangedButOneCommitSlotRisenBy(before, File.ReadAllBytes(path), 2);
             using var connection = AceTestDatabase.Open(path);
             AssertScalar(connection, "SELECT COUNT(*) FROM AtomicLval", 2);
             AssertScalar(connection, "SELECT COUNT(*) FROM AtomicLval WHERE Code = 99", 0);
@@ -157,7 +163,7 @@ public class StatementAtomicityTests : TempDatabaseTest
         try
         {
             string full = new('a', 250);
-            using (var db = JetDatabase.Open(origin, readOnly: false))
+            using (var db = JetDatabase.Open(origin, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery("CREATE TABLE W (Id LONG PRIMARY KEY, "
@@ -174,7 +180,7 @@ public class StatementAtomicityTests : TempDatabaseTest
             Assert.NotNull(aceRefusal);
             Assert.Contains("Record is too large", aceRefusal);
 
-            using (var db = JetDatabase.Open(libred, readOnly: false))
+            using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
             {
                 var error = Assert.Throws<InvalidOperationException>(() => new QueryEngine(db).ExecuteNonQuery(statement));
                 Assert.Contains("Record is too large", error.Message);

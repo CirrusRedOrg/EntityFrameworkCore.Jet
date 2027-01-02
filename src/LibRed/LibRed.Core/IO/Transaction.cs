@@ -5,6 +5,26 @@ namespace LibRed.IO;
 /// <summary>Opaque handle to a savepoint within a <see cref="Transaction"/> (the frame's stack position).</summary>
 public readonly record struct Savepoint(int Index);
 
+/// <summary>What a frame of a <see cref="Transaction"/> records of its channel as it opens: where a rollback to it
+/// returns to.</summary>
+/// <param name="PageCount">The logical page count — the high-water to restore (pages the frame allocated are
+/// dropped).</param>
+/// <param name="ReleaseCount">How many pages the transaction had staged for release at close.</param>
+/// <param name="DependencyCount">How many read dependencies the transaction had recorded — undone writes depend on
+/// nothing.</param>
+/// <param name="TableLockCount">How many table and referenced-key locks the transaction held — those its earlier
+/// statements took (<c>ConnectionLocks.InUseByThisConnection</c>); a rollback to the frame lets none of the later ones
+/// go.</param>
+/// <param name="StatementCountCount">How many deleted rows' counting the transaction had left to the statement's end
+/// (<c>PageChannel.CountAtStatementEnd</c>): a rollback to the frame drops the later ones, and its release writes
+/// them.</param>
+/// <param name="Allocation">The allocator's state, to roll it back to.</param>
+/// <param name="ChangedCount">How many page changes the transaction had noted for its COMMIT to write
+/// (<c>TransactionState.Changed</c>): a rollback to the frame forgets the later ones.</param>
+internal readonly record struct FrameMark(int PageCount, int ReleaseCount = 0, int DependencyCount = 0,
+    int TableLockCount = 0, int StatementCountCount = 0, PageAllocator.AllocationState? Allocation = null,
+    int ChangedCount = 0);
+
 /// <summary>
 /// A page-level, in-process transaction implemented with <b>deferred writes</b>: the owning
 /// <see cref="PageChannel"/> buffers every transactional page write into a private overlay and publishes it to
@@ -20,25 +40,16 @@ public readonly record struct Savepoint(int Index);
 /// </summary>
 public sealed class Transaction
 {
-    private sealed class Frame
+    private sealed class Frame(FrameMark mark)
     {
         // page -> overlay bytes before this frame's first write to it; null = the page was not in the overlay.
         public readonly Dictionary<int, byte[]?> Before = [];
-        public int StartPageCount;
-        // How many pages the transaction had staged for release at close when this frame opened.
-        public int StartReleaseCount;
-        // How many read dependencies the transaction had recorded when this frame opened.
-        public int StartDependencyCount;
-        public PageAllocator.AllocationState? Allocation;
+        public readonly FrameMark Mark = mark;
     }
 
     private readonly List<Frame> _frames;
 
-    internal Transaction(int originalPageCount, PageAllocator.AllocationState? allocation = null) =>
-        _frames = [new Frame { StartPageCount = originalPageCount, Allocation = allocation }];
-
-    /// <summary>Logical page count when the transaction began — the high-water to restore on a full rollback.</summary>
-    internal int OriginalPageCount => _frames[0].StartPageCount;
+    internal Transaction(FrameMark start) => _frames = [new Frame(start)];
 
     /// <summary>Nesting depth: 1 with no open savepoint, higher inside savepoints.</summary>
     internal int Depth => _frames.Count;
@@ -52,55 +63,37 @@ public sealed class Transaction
     /// returned true.</summary>
     internal void RecordBeforeImage(int page, byte[]? priorOverlay) => _frames[^1].Before[page] = priorOverlay;
 
-    /// <summary>Opens a savepoint over the given current logical page count; returns a handle for
-    /// <see cref="TakeForRollbackTo"/> / <see cref="Release"/>.</summary>
-    internal Savepoint Save(int currentPageCount, int currentReleaseCount = 0, int currentDependencyCount = 0,
-        PageAllocator.AllocationState? allocation = null)
+    /// <summary>Whether a rollback to an open frame would put an image of <paramref name="page"/> back into the
+    /// overlay — some frame recorded one as the page's before-image — rather than only drop the page from it.</summary>
+    internal bool RestoresImageOf(int page) => _frames.Any(f => f.Before.TryGetValue(page, out byte[]? image) && image is not null);
+
+    /// <summary>Opens a savepoint over <paramref name="mark"/>, its channel as it stands; returns a handle for
+    /// <see cref="MarkAt"/>, <see cref="TakeForRollbackTo"/> and <see cref="Release"/>.</summary>
+    internal Savepoint Save(FrameMark mark)
     {
-        _frames.Add(new Frame
-        {
-            StartPageCount = currentPageCount,
-            StartReleaseCount = currentReleaseCount,
-            StartDependencyCount = currentDependencyCount,
-            Allocation = allocation,
-        });
+        _frames.Add(new Frame(mark));
         return new Savepoint(_frames.Count - 1);
     }
 
-    internal PageAllocator.AllocationState? AllocationAt(Savepoint sp)
+    /// <summary>What <paramref name="sp"/>'s frame recorded as it opened — <see cref="Savepoint"/> 0 the transaction's
+    /// own, as it began.</summary>
+    internal FrameMark MarkAt(Savepoint sp)
     {
         ValidateFrame(sp.Index);
-        return _frames[sp.Index].Allocation;
+        return _frames[sp.Index].Mark;
     }
 
-    /// <summary>How many pages were staged for release when <paramref name="sp"/> was created — the count to
-    /// truncate back to when rolling back to it.</summary>
-    internal int ReleaseCountAt(Savepoint sp)
-    {
-        ValidateFrame(sp.Index);
-        return _frames[sp.Index].StartReleaseCount;
-    }
-
-    /// <summary>How many read dependencies had been recorded when <paramref name="sp"/> was created — the count
-    /// to truncate back to when rolling back to it, since undone writes depend on nothing.</summary>
-    internal int DependencyCountAt(Savepoint sp)
-    {
-        ValidateFrame(sp.Index);
-        return _frames[sp.Index].StartDependencyCount;
-    }
-
-    /// <summary>Collects the overlay before-images to restore (newest first, so the oldest image wins for a page
-    /// touched in several frames) and the logical page count for rolling back to <paramref name="sp"/>. Discards
-    /// the frames above the savepoint and empties the savepoint's own frame, leaving it active for reuse. The
-    /// caller applies the restore to the overlay.</summary>
-    internal (List<KeyValuePair<int, byte[]?>> Before, int PageCount) TakeForRollbackTo(Savepoint sp)
+    /// <summary>Collects the overlay before-images to restore for rolling back to <paramref name="sp"/> (newest
+    /// first, so the oldest image wins for a page touched in several frames); the logical page count to restore is
+    /// the savepoint's <see cref="FrameMark.PageCount"/>. Discards the frames above the savepoint and empties the
+    /// savepoint's own frame, leaving it active for reuse. The caller applies the restore to the overlay.</summary>
+    internal List<KeyValuePair<int, byte[]?>> TakeForRollbackTo(Savepoint sp)
     {
         ValidateFrame(sp.Index);
         var before = CollectNewestFirst(sp.Index);
-        int pageCount = _frames[sp.Index].StartPageCount;
         _frames.RemoveRange(sp.Index + 1, _frames.Count - sp.Index - 1);
         _frames[sp.Index].Before.Clear();
-        return (before, pageCount);
+        return before;
     }
 
     /// <summary>Releases (merges) the innermost savepoint into its parent: the child's changes become part of the
@@ -119,12 +112,6 @@ public sealed class Transaction
             parent.Before.TryAdd(page, image);
         _frames.RemoveAt(_frames.Count - 1);
     }
-
-    /// <summary>Collects every overlay before-image (newest first) for a full rollback, and the transaction's
-    /// original logical page count. The transaction is spent after this. (The channel may instead simply clear
-    /// the whole overlay, which is equivalent and cheaper.)</summary>
-    internal (List<KeyValuePair<int, byte[]?>> Before, int PageCount) TakeForRollback() =>
-        (CollectNewestFirst(0), OriginalPageCount);
 
     private List<KeyValuePair<int, byte[]?>> CollectNewestFirst(int fromFrame)
     {

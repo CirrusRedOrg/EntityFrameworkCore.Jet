@@ -96,7 +96,7 @@ public class AceDecimalPrecisionProbeTest(ITestOutputHelper output)
         try
         {
             LibRedConnection.CreateDatabase($"Data Source={path}");
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
             engine.ExecuteNonQuery("CREATE TABLE `D` (`Id` LONG, `V` DECIMAL(18,4))");
             engine.ExecuteNonQuery("INSERT INTO `D` (`Id`, `V`) VALUES (1, @v)",
@@ -123,7 +123,7 @@ public class AceDecimalPrecisionProbeTest(ITestOutputHelper output)
         try
         {
             LibRedConnection.CreateDatabase($"Data Source={path}");
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(db);
                 engine.ExecuteNonQuery("CREATE TABLE `D` (`Id` LONG, `V` DECIMAL(18,4))");
@@ -174,7 +174,7 @@ public class AceDecimalPrecisionProbeTest(ITestOutputHelper output)
         try
         {
             LibRedConnection.CreateDatabase($"Data Source={path}");
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
             engine.ExecuteNonQuery("CREATE TABLE `D` (`Id` LONG, `V` DECIMAL(18,4))");
             try
@@ -254,7 +254,7 @@ public class AceDecimalPrecisionProbeTest(ITestOutputHelper output)
         try
         {
             LibRedConnection.CreateDatabase($"Data Source={file}");
-            using var db = JetDatabase.Open(file, readOnly: false);
+            using var db = JetDatabase.Open(file, JetOpenMode.Default);
             var engine = new QueryEngine(db);
             foreach (string sql in Script(path)) engine.ExecuteNonQuery(sql);
             return $"accepts, stores {engine.ExecuteQuery("SELECT `V` FROM `W` WHERE `Id` = 1").Rows.First()[0]}";
@@ -482,7 +482,7 @@ public class AceDecimalPrecisionProbeTest(ITestOutputHelper output)
         {
             using OleDbConnection connection = AceTestDatabase.Open(ace);
             LibRedConnection.CreateDatabase($"Data Source={libred}");
-            using var db = JetDatabase.Open(libred, readOnly: false);
+            using var db = JetDatabase.Open(libred, JetOpenMode.Default);
             var engine = new QueryEngine(db);
             foreach (string sql in (string[])
             [
@@ -662,7 +662,7 @@ public class AceDecimalPrecisionProbeTest(ITestOutputHelper output)
             using OleDbConnection connection = AceTestDatabase.Open(ace);
             foreach (string sql in MakeTableSetup) Execute(connection, sql);
             LibRedConnection.CreateDatabase($"Data Source={libred}");
-            using var db = JetDatabase.Open(libred, readOnly: false);
+            using var db = JetDatabase.Open(libred, JetOpenMode.Default);
             var engine = new QueryEngine(db);
             foreach (string sql in MakeTableSetup) engine.ExecuteNonQuery(sql);
             foreach (string expression in MakeTableExpressions)
@@ -708,14 +708,14 @@ public class AceDecimalPrecisionProbeTest(ITestOutputHelper output)
             LibRedConnection.CreateDatabase($"Data Source={libred}");
             using (OleDbConnection connection = AceTestDatabase.Open(ace))
                 foreach (string sql in MakeTableSetup.Concat(queries)) Execute(connection, sql);
-            using (var db = JetDatabase.Open(libred, readOnly: false))
+            using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(db);
                 foreach (string sql in MakeTableSetup.Concat(queries)) engine.ExecuteNonQuery(sql);
             }
             static string[] Unions(string path, int i)
             {
-                using var db = JetDatabase.Open(path, readOnly: true);
+                using var db = JetDatabase.Open(path, JetOpenMode.Read);
                 return [.. db.Catalog.FindTable($"M{i + 1}")!.Columns
                     .Select(c => $"{c.Name}:{c.Type} {Convert.ToHexString(c.RawDescriptor.AsSpan(0x0B, 4))}")];
             }
@@ -751,7 +751,7 @@ public class AceDecimalPrecisionProbeTest(ITestOutputHelper output)
                 for (int i = 0; i < expressions.Length; i++)
                     Execute(connection, $"SELECT {expressions[i]} AS X INTO R{i} FROM T");
             }
-            using (var db = JetDatabase.Open(libred, readOnly: false))
+            using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
             {
                 var engine = new QueryEngine(db);
                 foreach (string sql in setup) engine.ExecuteNonQuery(sql);
@@ -760,7 +760,7 @@ public class AceDecimalPrecisionProbeTest(ITestOutputHelper output)
             }
             static string Describe(string path, int i)
             {
-                using var db = JetDatabase.Open(path, readOnly: true);
+                using var db = JetDatabase.Open(path, JetOpenMode.Read);
                 var column = db.Catalog.FindTable($"R{i}")!.FindColumn("X")!;
                 object? value = new QueryEngine(db).ExecuteQuery($"SELECT X FROM R{i}").Rows.First()[0];
                 return $"{column.Type} p{column.Precision} s{column.Scale} len{column.Length} "
@@ -789,7 +789,7 @@ public class AceDecimalPrecisionProbeTest(ITestOutputHelper output)
             using OleDbConnection connection = AceTestDatabase.Open(ace);
             foreach (string sql in setup) Execute(connection, sql);
             LibRedConnection.CreateDatabase($"Data Source={libred}");
-            using var db = JetDatabase.Open(libred, readOnly: false);
+            using var db = JetDatabase.Open(libred, JetOpenMode.Default);
             var engine = new QueryEngine(db);
             foreach (string sql in setup) engine.ExecuteNonQuery(sql);
 

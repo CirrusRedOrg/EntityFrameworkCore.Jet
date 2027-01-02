@@ -34,7 +34,7 @@ public class AlterTableRenameTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 CreateParentChild(e);
@@ -65,7 +65,7 @@ public class AlterTableRenameTests
             }
 
             // …and it all survives a reopen (the catalog edit really is on disk).
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Assert.NotNull(db.Catalog.FindTable("ParentRenamed"));
                 Assert.Null(db.Catalog.FindTable("Parent"));
@@ -85,7 +85,7 @@ public class AlterTableRenameTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             CreateParentChild(e);
 
@@ -112,7 +112,7 @@ public class AlterTableRenameTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery(
                 "CREATE TABLE Node (Id LONG CONSTRAINT PK_Node PRIMARY KEY, ParentId LONG, " +
@@ -140,7 +140,7 @@ public class AlterTableRenameTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             CreateParentChild(e);
 
@@ -180,7 +180,7 @@ public class AlterTableRenameTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 CreateDocSchema(e);
@@ -205,7 +205,7 @@ public class AlterTableRenameTests
                 Assert.Equal("untitled", e.ExecuteQuery("SELECT Heading FROM Doc WHERE Id = 2").Rows.Single()[0]);
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var doc = db.Catalog.FindTable("Doc")!;
                 Assert.Contains(doc.Columns, c => c.Name == "Heading");
@@ -226,7 +226,7 @@ public class AlterTableRenameTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             CreateDocSchema(e);
 
@@ -259,7 +259,7 @@ public class AlterTableRenameTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             CreateDocSchema(e);
 
@@ -285,7 +285,7 @@ public class AlterTableRenameTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             CreateParentChild(e);
 
@@ -320,7 +320,7 @@ public class AlterTableRenameTests
         string path = Fresh();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 CreateParentChild(e);
@@ -339,7 +339,7 @@ public class AlterTableRenameTests
                 Assert.ThrowsAny<Exception>(() => e.ExecuteNonQuery("INSERT INTO Child (Id, ParentId) VALUES (2, 99)"));
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Assert.Equal(["IX_Parent_Name_Renamed", "PK_Parent_Renamed"],
                     db.Catalog.FindTable("Parent")!.Indexes.Select(i => i.Name).Order());

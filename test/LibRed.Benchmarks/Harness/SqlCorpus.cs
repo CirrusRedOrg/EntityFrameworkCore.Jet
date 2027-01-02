@@ -26,6 +26,7 @@ public static class SqlCorpus
         new("scan.three_columns",     "SELECT Id, K, Label FROM Bench"),
         new("scan.star",              "SELECT * FROM Bench"),
         new("scan.long_text",         "SELECT Id, Note FROM Bench"),
+        new("scan.chained_memo",      "SELECT MemoId, Body FROM BenchMemo"),
 
         // --- Predicates: index seek vs scan, and the selectivity that separates them. ----------------------
         new("predicate.pk_point",     "SELECT Id, K, Label FROM Bench WHERE Id = 4242"),

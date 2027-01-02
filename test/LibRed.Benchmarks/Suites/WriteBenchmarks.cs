@@ -45,6 +45,14 @@ public class WriteBenchmarks
     /// </remarks>
     private const int WriteScale = 2_000;
 
+    /// <summary>Rows <see cref="InsertBulkInTransaction"/> loads in its one transaction.</summary>
+    private const int BulkRows = 10_000;
+
+    [ParamsSource(nameof(ModeValues))]
+    public OpenMode Mode { get; set; }
+
+    public static IEnumerable<OpenMode> ModeValues => BenchmarkOptions.OpenModes;
+
     private ScratchDatabase _scratch = null!;
 
     /// <summary>Ids for inserted rows, above anything the corpus contains and never reset.</summary>
@@ -57,7 +65,7 @@ public class WriteBenchmarks
     [IterationSetup]
     public void IterationSetup()
     {
-        _scratch = BenchmarkDatabase.CheckoutWritable(WriteScale);
+        _scratch = BenchmarkDatabase.CheckoutWritable(WriteScale, Mode);
         _nextTarget = 0;
     }
 
@@ -84,6 +92,23 @@ public class WriteBenchmarks
     {
         _scratch.Database.BeginTransaction();
         for (int i = 0; i < Batch; i++)
+        {
+            int id = _nextId++;
+            _scratch.Engine.ExecuteNonQuery(
+                $"INSERT INTO Bench (Id, K, Bucket, G, Flag, Amount, Ratio, Created, Label, Note) VALUES ({id}, {id % 1000}, 1, 1, False, 1.25, 0.5, #2020-01-01#, 'label-00001', 'bench')");
+        }
+
+        _scratch.Database.Commit(flush: false);
+    }
+
+    /// <summary>A bulk load: <see cref="BulkRows"/> inserts in one transaction, five times the table it starts
+    /// from. Against <see cref="InsertSqlInTransaction"/> this is what a transaction costs as it grows — the
+    /// pages it holds, and the file it extends.</summary>
+    [Benchmark(OperationsPerInvoke = BulkRows)]
+    public void InsertBulkInTransaction()
+    {
+        _scratch.Database.BeginTransaction();
+        for (int i = 0; i < BulkRows; i++)
         {
             int id = _nextId++;
             _scratch.Engine.ExecuteNonQuery(
@@ -140,6 +165,16 @@ public class WriteBenchmarks
             _scratch.Engine.ExecuteNonQuery($"UPDATE Bench SET Note = 'updated' WHERE Id = {_nextTarget++}");
     }
 
+    /// <summary>The same updates inside one explicit transaction, as <see cref="InsertSqlInTransaction"/> is to
+    /// <see cref="InsertSqlAutocommit"/>.</summary>
+    [Benchmark(OperationsPerInvoke = Batch)]
+    public void UpdateByPrimaryKeyInTransaction()
+    {
+        _scratch.Database.BeginTransaction();
+        UpdateByPrimaryKey();
+        _scratch.Database.Commit(flush: false);
+    }
+
     /// <summary>Update of an <b>indexed</b> column. Against <see cref="UpdateByPrimaryKey"/> this isolates the
     /// cost of maintaining the B-tree — delete the old key, insert the new one.</summary>
     [Benchmark(OperationsPerInvoke = Batch)]
@@ -159,6 +194,27 @@ public class WriteBenchmarks
     {
         for (int i = 0; i < Batch; i++)
             _scratch.Engine.ExecuteNonQuery($"DELETE FROM Bench WHERE Id = {_nextTarget++}");
+    }
+
+    /// <summary>The same deletes inside one explicit transaction.</summary>
+    [Benchmark(OperationsPerInvoke = Batch)]
+    public void DeleteByPrimaryKeyInTransaction()
+    {
+        _scratch.Database.BeginTransaction();
+        DeleteByPrimaryKey();
+        _scratch.Database.Commit(flush: false);
+    }
+
+    /// <summary>A point query on the writable connection the writes above run on: what a statement that writes
+    /// nothing costs a connection that could. The read suites open read-only, which is a different
+    /// connection.</summary>
+    [Benchmark(OperationsPerInvoke = Batch)]
+    public long SelectByPrimaryKey()
+    {
+        long checksum = 0;
+        for (int i = 0; i < Batch; i++)
+            checksum += Consume.Drain(_scratch.Engine.ExecuteQuery($"SELECT Id, K, Label FROM Bench WHERE Id = {_nextTarget++}"));
+        return checksum;
     }
 
     /// <summary>A single set-based update touching many rows, rather than many single-row statements. The

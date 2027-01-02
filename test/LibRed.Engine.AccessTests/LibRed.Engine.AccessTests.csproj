@@ -13,6 +13,8 @@
     <Platforms>AnyCPU;x86;x64</Platforms>
     <!-- Every test here talks to ACE, which is Windows-only by definition. -->
     <NoWarn>$(NoWarn);CA1416</NoWarn>
+    <!-- AceCallTrace patches import tables to record the engines' file calls. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
@@ -36,6 +38,11 @@
     <Compile Include="..\LibRed.Shared\AceTestDatabase.cs" Link="AceTestDatabase.cs" />
     <Compile Include="..\LibRed.Shared\TemporaryDatabase.cs" Link="TemporaryDatabase.cs" />
     <Compile Include="..\LibRed.Shared\TempDatabaseTest.cs" Link="TempDatabaseTest.cs" />
+    <!-- For TestDatabases.AssertPageOwnership: the multi-user lock tests check the file both engines wrote. -->
+    <Compile Include="..\LibRed.Shared\TestDatabases.cs" Link="TestDatabases.cs" />
+    <!-- The one recorder of an engine's file calls, the lock tracing tool's: LockOrderParityAccessTests compares
+         LibRed's lock, unlock and write calls with ACE's through it. -->
+    <Compile Include="..\..\tools\JetLockScenario\AceCallTrace.cs" Link="AceCallTrace.cs" />
     <Using Include="LibRed.Tests.Shared" />
   </ItemGroup>
 

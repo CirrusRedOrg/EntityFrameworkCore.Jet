@@ -41,7 +41,7 @@ public class CollationTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "coll-rt-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateTable("T", Columns(), primaryKey: ["Id"]);
 
             using var db2 = JetDatabase.Open(path);
@@ -77,7 +77,7 @@ public class CollationTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "coll-bytes-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             db.CreateTable("T", Columns(), primaryKey: ["Id"]);
             var table = db.OpenTable("T");
             var format = db.Format;

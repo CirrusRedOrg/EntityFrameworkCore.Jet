@@ -20,7 +20,7 @@ public class QualifiedStarViewAccessTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "qstar-view-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 db.CreateView("MyAlph", new ViewSpec(
                     Distinct: false,
                     Columns: [new ViewColumnSpec("Products.*", null), new ViewColumnSpec("Categories.CategoryName", null)],

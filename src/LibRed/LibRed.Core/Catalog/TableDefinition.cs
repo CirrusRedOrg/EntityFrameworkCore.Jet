@@ -1679,7 +1679,6 @@ public sealed class TableDefinition : Page
         // Write across the first page and continuation pages as needed (fresh ones, the old released) — handles a
         // definition that shrinks to one page, stays multi-page, or grows past a page (e.g. ADD COLUMN).
         WriteChain(channel, allocator, tdefPage, def, parts.Continuations, rewrite: true);
-
     }
 
     /// <summary>
@@ -1700,7 +1699,10 @@ public sealed class TableDefinition : Page
         int headerSize = format.TdefContinuationHeaderSize;
 
         foreach (int old in oldContinuations)
-            allocator.Release(old, untilCommit: true);   // reusable once the statement commits, as ACE frees them
+            // To the free map at the session's next look at the maps — as its next statement begins — as ACE frees them
+            // (measured: each DROP COLUMN of a two-page definition takes a new page, and the old one is free once the
+            // next statement has begun).
+            allocator.Release(old, atLook: true);
 
         if (def.Length + headerSize <= ps)
         {

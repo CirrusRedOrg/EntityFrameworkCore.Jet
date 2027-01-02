@@ -119,7 +119,7 @@ public class JoinQueryTests
         string path = TemporaryDatabase.CopyPath(Northwind, "emptyleft-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             QueryEngine e = LinqDataTypes(db);
             var parameters = new Dictionary<string, object?> { ["code"] = 1, ["site"] = 2 };
 
@@ -137,7 +137,7 @@ public class JoinQueryTests
         string path = TemporaryDatabase.CopyPath(Northwind, "yesnopad-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             QueryEngine e = LinqDataTypes(db);
             e.ExecuteNonQuery("CREATE TABLE Parent (ParentID int)");
             for (int i = 1; i <= 7; i++)
@@ -185,7 +185,7 @@ public class JoinQueryTests
         string path = TemporaryDatabase.CopyPath(Northwind, "yesnopad-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             foreach (string statement in (string[])
                 [
@@ -252,7 +252,7 @@ public class JoinQueryTests
         string path = TemporaryDatabase.CopyPath(Northwind, "emptyleft-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             QueryEngine e = LinqDataTypes(db);
             var rows = e.ExecuteQuery(
                 "SELECT [x].[ID], [f].[ID] FROM (SELECT * FROM [LinqDataTypes] WHERE [ID] < 0) AS [x] "

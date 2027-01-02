@@ -113,7 +113,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
                 string snapshot = TemporaryDatabase.CopyPath(path, "continuous-live-");
                 try
                 {
-                    using var database = JetDatabase.Open(snapshot, readOnly: true);
+                    using var database = JetDatabase.Open(snapshot, JetOpenMode.Read);
                     var free = PageGroupProbeTest.GlobalFree(database.OpenTable("Bulk"), 256);
                     output.WriteLine($"{label} live free: {string.Join(",", free.Where(p => p >= 140 && p < 240).Order())}");
                 }
@@ -136,7 +136,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
                 report.AppendLine($"LibRed placement: {PageGroupProbeTest.Runs(libred)}");
                 foreach (string path in new[] { ace, libred })
                 {
-                    using var database = JetDatabase.Open(path, readOnly: true);
+                    using var database = JetDatabase.Open(path, JetOpenMode.Read);
                     Table bulk = database.OpenTable("Bulk");
                     foreach (var index in bulk.Definition.Indexes)
                         report.AppendLine($"{(path == ace ? "ACE" : "LibRed")} {index.Name} pages: {string.Join(",", bulk.UsageMap.PagesInMap(index.UsageMap.Row, index.UsageMap.Page))}");
@@ -238,6 +238,27 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
             "CREATE INDEX ixCity ON C (City)",
             .. Enumerable.Range(1, 12).Select(i => $"INSERT INTO C (Name, City) VALUES ('Customer {i:00}', 'City {i % 5}')"),
             .. inTransaction ? ["BEGIN TRANSACTION", .. swap, "COMMIT TRANSACTION"] : swap,
+        ]);
+    }
+
+    /// <summary>INSERTs with long values in one transaction, committed or rolled back: a shared LibRed writes the run they
+    /// take ahead of COMMIT and lets page 1 go (locking.md §8.3), and ends with the file ACE ends with either way.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void INSERTs_with_long_values_in_a_transaction_leave_libred_and_ace_with_the_same_file(bool commit)
+    {
+        // 3,000 characters in 250-character literals, as many as ACE takes in one expression (more are "too complex"):
+        // forty of them need more pages than one run of 32 holds.
+        string memo = string.Join(" & ", Enumerable.Range(0, 12).Select(i => $"'{new string((char)('a' + i), 250)}'"));
+        AssertSameFile(CreateThroughDao(Ace12),
+        [
+            "CREATE TABLE T (Id COUNTER CONSTRAINT pkT PRIMARY KEY, A TEXT(20), M MEMO)",
+            "INSERT INTO T (A) VALUES ('one')",
+            "INSERT INTO T (A) VALUES ('two')",
+            "BEGIN TRANSACTION",
+            .. Enumerable.Range(3, 40).Select(i => $"INSERT INTO T (A, M) VALUES ('row {i}', {memo})"),
+            commit ? "COMMIT TRANSACTION" : "ROLLBACK TRANSACTION",
         ]);
     }
 
@@ -675,7 +696,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
     /// <summary>The named object's <c>MSysObjects.DateUpdate</c>.</summary>
     private static DateTime DateUpdate(string path, string name)
     {
-        using var database = JetDatabase.Open(path, readOnly: true);
+        using var database = JetDatabase.Open(path, JetOpenMode.Read);
         Table objects = database.OpenTable("MSysObjects");
         int nameAt = objects.Definition.RequireColumn("Name").Index, updateAt = objects.Definition.RequireColumn("DateUpdate").Index;
         return (DateTime)objects.Rows().Single(v => v[nameAt] as string == name)[updateAt]!;
@@ -877,7 +898,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
 
         static string State(string path)
         {
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             Catalog.TableDefinition wide = db.Catalog.FindTable("Wide")!;
             (int row, int page) = db.Channel.ReadPage(wide.DefinitionPage).ReadRecordPointer(db.Format.TdefFreePagesOffset);
             (IO.PageBuffer holder, _, DataPage.RowSlot slot) = Storage.UsageMap.ReadRecord(db.Channel, row, page, "free");
@@ -944,7 +965,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
 
         static string[] Leaves(string path)
         {
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             Catalog.TableDefinition wide = db.Catalog.FindTable("Wide")!;
             IndexDef grp = wide.Indexes.Single(i => i.Name == "ixWideGrp");
             var result = new List<string>();
@@ -1017,7 +1038,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
         // The page's slot entries, then each run of non-zero bytes between its slot directory and its lowest record.
         static string NonZero(string path, int number)
         {
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             JetFormatBase format = db.Format;
             byte[] page = db.Channel.ReadPage(number).Span.ToArray();
             int rows = BinaryPrimitives.ReadUInt16LittleEndian(page.AsSpan(0x0C));
@@ -1037,14 +1058,14 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
 
         static string FreeBelowEnd(string path)
         {
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             int pages = db.Channel.PageCount;
             return string.Join(",", PageGroupProbeTest.GlobalFree(db.OpenTable("MSysObjects"), pages).Where(p => p < pages).Order());
         }
 
         static string Maps(string path)
         {
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             JetFormatBase format = db.Format;
             Catalog.TableDefinition wide = db.Catalog.FindTable("Wide")!;
             IO.PageBuffer tdef = db.Channel.ReadPage(wide.DefinitionPage);
@@ -1111,6 +1132,99 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
         finally
         {
             foreach (string path in new[] { origin, ace, noise, libred }) TemporaryDatabase.Delete(path);
+        }
+    }
+
+    /// <summary>Probe: does ACE's write of page 2 change any byte? Mode A runs each of the first <paramref name="count"/>
+    /// statements on a copy of ACE's previous result, through ACE and through LibRed, each in a session that is closed
+    /// before page 2 is read, and reports page 2's changed bytes per engine. Mode B runs the same statements in one
+    /// ACE session, reading page 2 live (shared read) straight after each statement and again after 1.5 s.</summary>
+    [Fact(Explicit = true)]
+    public void Probe_page_two_bytes_per_statement()
+    {
+        const int count = 70, PageSize = 4096;
+        string[] statements = Statements()[..count];
+        string? origin = CreateThroughDao();
+        Assert.SkipWhen(origin is null, "DAO is not registered in this bitness.");
+
+        static byte[] Page2(string path)
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            byte[] page = new byte[PageSize];
+            stream.Seek(2L * PageSize, SeekOrigin.Begin);
+            stream.ReadExactly(page);
+            return page;
+        }
+        static string Diff(byte[] before, byte[] after)
+        {
+            var list = new List<string>();
+            int n = 0;
+            for (int i = 0; i < PageSize; i++)
+                if (before[i] != after[i] && ++n <= 60) list.Add($"{i:X3}:{before[i]:X2}->{after[i]:X2}");
+            return n == 0 ? "unchanged" : $"CHANGED {n} bytes [{string.Join(' ', list)}]";
+        }
+
+        var log = new StringBuilder();
+        string current = origin;
+        string? aceB = null;
+        try
+        {
+            string decoded = TemporaryDatabase.CopyPath(origin, "p2-cat-");
+            try
+            {
+                using var database = JetDatabase.Open(decoded, JetOpenMode.Read);
+                log.AppendLine(CultureInfo.InvariantCulture, $"LibRed catalog root page (page 0 0x20, decoded): {database.DefinitionPage.CatalogRootPage}");
+            }
+            finally { TemporaryDatabase.Delete(decoded); }
+            byte[] p2 = Page2(origin);
+            log.AppendLine(CultureInfo.InvariantCulture, $"origin page 2 header: type {p2[0]:X2} {p2[1]:X2}, bytes 4..8 {BitConverter.ToString(p2, 4, 4)}");
+
+            log.AppendLine("=== Mode A: closed session per statement, copy of ACE's previous result");
+            for (int i = 0; i < count; i++)
+            {
+                string ace = TemporaryDatabase.CopyPath(current, $"p2-ace{i}-");
+                string libred = TemporaryDatabase.CopyPath(current, $"p2-lib{i}-");
+                byte[] before = Page2(current);
+                string? aceError = RunThroughAce(ace, [statements[i]])[0];
+                byte[] aceAfter = Page2(ace);
+                string? libError = RunThroughLibRed(libred, [statements[i]])[0];
+                byte[] libAfter = Page2(libred);
+                log.AppendLine(CultureInfo.InvariantCulture,
+                    $"#{i + 1,-3} ACE p2 {Diff(before, aceAfter)} | LibRed p2 {Diff(before, libAfter)} | ACE==LibRed p2: {aceAfter.AsSpan().SequenceEqual(libAfter)} | err ACE:{aceError ?? "-"} LibRed:{libError ?? "-"} | {Abbreviate(statements[i])}");
+                if (current != origin) TemporaryDatabase.Delete(current);
+                current = ace;
+                TemporaryDatabase.Delete(libred);
+            }
+            if (current != origin) TemporaryDatabase.Delete(current);
+
+            log.AppendLine("=== Mode B: one ACE session, live reads");
+            aceB = TemporaryDatabase.CopyPath(origin, "p2-live-");
+            using (OleDbConnection connection = AceTestDatabase.Open(aceB))
+            {
+                byte[] last = Page2(aceB);
+                for (int i = 0; i < count; i++)
+                {
+                    try
+                    {
+                        using OleDbCommand command = connection.CreateCommand();
+                        command.CommandText = statements[i];
+                        command.ExecuteNonQuery();
+                    }
+                    catch (OleDbException e) { log.AppendLine(CultureInfo.InvariantCulture, $"#{i + 1} ACE error {e.Message}"); }
+                    byte[] immediate = Page2(aceB);
+                    Thread.Sleep(1500);
+                    byte[] settled = Page2(aceB);
+                    log.AppendLine(CultureInfo.InvariantCulture,
+                        $"#{i + 1,-3} immediate {Diff(last, immediate)} | settled(1.5s) vs immediate {Diff(immediate, settled)}");
+                    last = settled;
+                }
+            }
+        }
+        finally
+        {
+            output.WriteLine(log.ToString());
+            if (aceB is not null) TemporaryDatabase.Delete(aceB);
+            TemporaryDatabase.Delete(origin);
         }
     }
 
@@ -1339,7 +1453,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
 
         static int CatalogPages(string path)
         {
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             return new UsageMap(db.Channel, db.Catalog.FindTable("MSysObjects")!).DataPages().Count();
         }
         int fillers = 0;
@@ -1952,6 +2066,15 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
         return [.. s];
     }
 
+    /// <summary>Writes the corpus, numbered from 1, one statement per line, so a trace's s0001.. markers can be matched to text.</summary>
+    [Fact(Explicit = true)]
+    public void Print_the_statements()
+    {
+        string[] statements = Statements();
+        for (int i = 0; i < statements.Length; i++)
+            output.WriteLine(FormattableString.Invariant($"S{i + 1:D4}\t{statements[i].Replace('\n', ' ').Replace('\r', ' ')}"));
+    }
+
     /// <summary><paramref name="bytes"/> bytes as hex, a repeating pattern seeded by <paramref name="seed"/>.</summary>
     private static string Hex(int bytes, int seed) =>
         Convert.ToHexString([.. Enumerable.Range(0, bytes).Select(i => (byte)((i * 7 + seed) % 251))]);
@@ -2001,7 +2124,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
                     {
                         if (engine == "ACE") Assert.Null(RunThroughAce(copy, [sql])[0]);
                         else Assert.Null(RunThroughLibRed(copy, [sql])[0]);
-                        using var database = JetDatabase.Open(copy, readOnly: true);
+                        using var database = JetDatabase.Open(copy, JetOpenMode.Read);
                         Table table = database.OpenTable("Bulk");
                         var owners = new List<(string Name, IEnumerable<int> Pages)> { ("data", table.UsageMap.DataPages()) };
                         owners.AddRange(table.Definition.RealIndexes.Select(i =>
@@ -2069,7 +2192,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
                     try
                     {
                         Assert.Null((engine == "ACE" ? RunThroughAce(copy, [sql]) : RunThroughLibRed(copy, [sql]))[0]);
-                        using var database = JetDatabase.Open(copy, readOnly: true);
+                        using var database = JetDatabase.Open(copy, JetOpenMode.Read);
                         Table table = database.OpenTable("Indexed");
                         var owners = new List<(string Name, IEnumerable<int> Pages)> { ("data", table.UsageMap.DataPages()) };
                         owners.AddRange(table.Definition.RealIndexes.Select(i => ("ix", table.UsageMap.PagesInMap(i.UsageMap.Row, i.UsageMap.Page))));
@@ -2128,7 +2251,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
             foreach (string sql in ddl) Assert.Null(RunThroughLibRed(libred, [sql])[0]);
             foreach ((string engine, string path) in new[] { ("ACE", ace), ("LibRed", libred) })
             {
-                using var database = JetDatabase.Open(path, readOnly: true);
+                using var database = JetDatabase.Open(path, JetOpenMode.Read);
                 TableDefinition t = database.OpenTable("IndexTable").Definition;
                 output.WriteLine($"{engine}: real {t.IndexCount}, logical {t.LogicalIndexCount}; " +
                     $"data blocks [{string.Join("; ", t.Indexes.Select(i => $"#{i.RealIndexOrdinal} {i.Name} root {i.RootPage}"))}]; " +
@@ -2192,7 +2315,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
 
         void Report(string when)
         {
-            using var database = JetDatabase.Open(origin!, readOnly: true);
+            using var database = JetDatabase.Open(origin!, JetOpenMode.Read);
             Table table = database.OpenTable("T");
             (int row, int page) = database.Channel.ReadPageShared(table.Definition.DefinitionPage)
                 .ReadRecordPointer(database.Format.TdefOwnedPagesOffset);
@@ -2234,7 +2357,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
                         RunThroughAce(start, [$"CREATE TABLE Filler (Id LONG, {Wide})",
                             .. Enumerable.Range(0, filler).Select(i => $"INSERT INTO Filler VALUES ({i}, {WideValues})")]);
                     int startPages;
-                    using (var database = JetDatabase.Open(start, readOnly: true)) startPages = database.Channel.PageCount;
+                    using (var database = JetDatabase.Open(start, JetOpenMode.Read)) startPages = database.Channel.PageCount;
 
                     // Every page Bulk owns, per owner, and the file's length, after the statement cut to the given rows.
                     string Placement(string engine, int rows, out Dictionary<string, int[]> owners)
@@ -2243,7 +2366,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
                         try
                         {
                             Assert.Null((engine == "ACE" ? RunThroughAce(copy, [Cut(rows)]) : RunThroughLibRed(copy, [Cut(rows)]))[0]);
-                            using var database = JetDatabase.Open(copy, readOnly: true);
+                            using var database = JetDatabase.Open(copy, JetOpenMode.Read);
                             Table table = database.OpenTable("Bulk");
                             owners = new() { ["data"] = [.. table.UsageMap.DataPages()] };
                             foreach (IndexDef index in table.Definition.RealIndexes)
@@ -2296,7 +2419,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
                 if (chained)
                     foreach (string statement in statements[..117]) RunThroughAce(origin, [statement]);
                 else RunThroughAce(origin, statements[..117]);
-                using var database = JetDatabase.Open(origin, readOnly: true);
+                using var database = JetDatabase.Open(origin, JetOpenMode.Read);
                 Table bulk = database.OpenTable("Bulk");
                 int end = database.Channel.PageCount;
                 HashSet<int> free = PageGroupProbeTest.GlobalFree(bulk, int.MaxValue);
@@ -2323,13 +2446,13 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
             string[] statements = Statements();
             RunThroughAce(origin, statements[..117]);
             int[] holes;
-            using (var database = JetDatabase.Open(origin, readOnly: true))
+            using (var database = JetDatabase.Open(origin, JetOpenMode.Read))
             {
                 int end = database.Channel.PageCount;
                 holes = [.. PageGroupProbeTest.GlobalFree(database.OpenTable("Bulk"), end).Order()];
             }
             filled = TemporaryDatabase.CopyPath(origin, "holes-filled-");
-            using (var database = JetDatabase.Open(filled, readOnly: false))
+            using (var database = JetDatabase.Open(filled, JetOpenMode.Default))
             {
                 (int row, int holderPage) = database.DefinitionPage.FreePagesMap;
                 byte[] bytes = database.Channel.ReadPage(holderPage).Span.ToArray();
@@ -2353,7 +2476,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
                     try
                     {
                         Assert.Null((engine == "ACE" ? RunThroughAce(copy, [bulk]) : RunThroughLibRed(copy, [bulk]))[0]);
-                        using var database = JetDatabase.Open(copy, readOnly: true);
+                        using var database = JetDatabase.Open(copy, JetOpenMode.Read);
                         Table table = database.OpenTable("Bulk");
                         output.WriteLine($"{name} {engine} 1,000 rows: {database.Channel.PageCount} pages; " + string.Join("; ",
                             table.Definition.RealIndexes.Select(i => $"{i.Name} [{string.Join(",", table.UsageMap.PagesInMap(i.UsageMap.Row, i.UsageMap.Page))}]")));
@@ -2380,12 +2503,12 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
                             OleDbConnection.ReleaseObjectPool();
                             HashSet<int> NotFree(string path)
                             {
-                                using var database = JetDatabase.Open(path, readOnly: true);
+                                using var database = JetDatabase.Open(path, JetOpenMode.Read);
                                 HashSet<int> free = PageGroupProbeTest.GlobalFree(database.OpenTable("Bulk"), int.MaxValue);
                                 return [.. Enumerable.Range(40, 160).Where(p => !free.Contains(p))];
                             }
                             int[] held = [.. NotFree(open).Except(NotFree(copy)).Order()];
-                            using var closed = JetDatabase.Open(copy, readOnly: true);
+                            using var closed = JetDatabase.Open(copy, JetOpenMode.Read);
                             line.Add($"{engine} held [{string.Join(",", held)}] data [{string.Join(",", closed.OpenTable("Bulk").UsageMap.DataPages())}]");
                         }
                         finally
@@ -2446,7 +2569,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
                         using var target = File.Create(open);
                         source.CopyTo(target);
                     })[0]);
-                    using var database = JetDatabase.Open(open, readOnly: true);
+                    using var database = JetDatabase.Open(open, JetOpenMode.Read);
                     Table table = database.OpenTable("Bulk");
                     var owned = new Dictionary<string, int[]> { ["data"] = [.. table.UsageMap.DataPages().Where(p => p >= 112)] };
                     foreach (IndexDef index in table.Definition.RealIndexes)
@@ -2532,7 +2655,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
             access.Run("BulkCache");
             access.CurrentDb().Execute(Insert("BulkLabel(Id)"), 128);
             access.CloseCurrentDatabase();
-            using (var database = JetDatabase.Open(libred, readOnly: false))
+            using (var database = JetDatabase.Open(libred, JetOpenMode.Default))
                 new QueryEngine(database).ExecuteNonQuery(Insert("'Bulk label number ' & Id & ' ' & String(30, 'L')"));
 
             foreach ((string name, string file) in samples.Select(s => ($"ACE before row {s}", prefix + s.ToString(CultureInfo.InvariantCulture) + ".accdb"))
@@ -2542,7 +2665,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
                 // The table's own maps are still cached mid-statement; the pages themselves say what they hold. (Not
                 // for the end state, which the maps give, and whose file Access may still hold.)
                 if (file != origin && file != libred) output.WriteLine($"{name}: pages {PageGroupProbeTest.Runs(file)}");
-                using var snapshot = JetDatabase.Open(file, readOnly: true);
+                using var snapshot = JetDatabase.Open(file, JetOpenMode.Read);
                 Table bulk = snapshot.OpenTable("Bulk");
                 IndexDef label = bulk.Definition.Indexes.Single(i => i.Name == "ixBulkLabel");
                 HashSet<int> free = PageGroupProbeTest.GlobalFree(bulk, int.MaxValue);
@@ -2567,57 +2690,103 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
     internal static string?[] RunThroughAce(string path, string[] statements, Action? beforeClose = null, bool dao = false)
     {
         var errors = new string?[statements.Length];
+        string full = Path.GetFullPath(path);
+        int sequence = 0;
+        Mark(full, "ace", ref sequence, "begin", "open");
         if (dao)
         {
             // Through DAO, as Access runs SQL: OLE DB sees a complex column only as Jet 4 did, and leaves its values
             // behind when it deletes the row that owns them.
             object database = Invoke(AceTestDatabase.CreateDaoEngine()!, "OpenDatabase", path)!;
+            Mark(full, "ace", ref sequence, "end", "open");
             try
             {
                 for (int i = 0; i < statements.Length; i++)
                 {
+                    Mark(full, "ace", ref sequence, "begin", StatementLabel(i));
                     try { Invoke(database, "Execute", statements[i], 128); }   // dbFailOnError
                     catch (TargetInvocationException e) { errors[i] = e.InnerException?.Message ?? e.Message; }
+                    Mark(full, "ace", ref sequence, "end", StatementLabel(i));
                 }
                 beforeClose?.Invoke();
             }
             finally
             {
+                Mark(full, "ace", ref sequence, "begin", "close");
                 Invoke(database, "Close");
                 AceTestDatabase.ReleaseAbandonedComObjects();
+                Mark(full, "ace", ref sequence, "end", "close");
             }
             return errors;
         }
-        using OleDbConnection connection = AceTestDatabase.Open(path);
-        for (int i = 0; i < statements.Length; i++)
+        OleDbConnection connection = AceTestDatabase.Open(path);
+        Mark(full, "ace", ref sequence, "end", "open");
+        try
         {
-            try
+            for (int i = 0; i < statements.Length; i++)
             {
-                using OleDbCommand command = connection.CreateCommand();
-                command.CommandText = statements[i];
-                command.ExecuteNonQuery();
+                Mark(full, "ace", ref sequence, "begin", StatementLabel(i));
+                try
+                {
+                    using OleDbCommand command = connection.CreateCommand();
+                    command.CommandText = statements[i];
+                    command.ExecuteNonQuery();
+                }
+                catch (OleDbException e) { errors[i] = e.Message; }
+                Mark(full, "ace", ref sequence, "end", StatementLabel(i));
             }
-            catch (OleDbException e) { errors[i] = e.Message; }
+            beforeClose?.Invoke();
         }
-        beforeClose?.Invoke();
+        finally
+        {
+            Mark(full, "ace", ref sequence, "begin", "close");
+            connection.Dispose();
+            Mark(full, "ace", ref sequence, "end", "close");
+        }
         return errors;
     }
 
     private static string?[] RunThroughLibRed(string path, string[] statements, Action? beforeClose = null)
     {
         var errors = new string?[statements.Length];
-        using var database = JetDatabase.Open(path, readOnly: false);
-        var engine = new QueryEngine(database);
-        for (int i = 0; i < statements.Length; i++)
+        string full = Path.GetFullPath(path);
+        int sequence = 0;
+        Mark(full, "libred", ref sequence, "begin", "open");
+        JetDatabase database = JetDatabase.Open(path, JetOpenMode.Default);
+        Mark(full, "libred", ref sequence, "end", "open");
+        try
         {
-            try { engine.ExecuteNonQuery(statements[i]); }
+            var engine = new QueryEngine(database);
+            for (int i = 0; i < statements.Length; i++)
+            {
+                Mark(full, "libred", ref sequence, "begin", StatementLabel(i));
+                try { engine.ExecuteNonQuery(statements[i]); }
 #pragma warning disable CA1031 // a probe records every refusal, whatever its type, and carries on
-            catch (Exception e) { errors[i] = $"{e.GetType().Name}: {e.Message}"; }
+                catch (Exception e) { errors[i] = $"{e.GetType().Name}: {e.Message}"; }
 #pragma warning restore CA1031
+                Mark(full, "libred", ref sequence, "end", StatementLabel(i));
+            }
+            beforeClose?.Invoke();
         }
-        beforeClose?.Invoke();
+        finally
+        {
+            Mark(full, "libred", ref sequence, "begin", "close");
+            database.Dispose();
+            Mark(full, "libred", ref sequence, "end", "close");
+        }
         return errors;
     }
+
+    /// <summary>The short label a statement's trace markers carry: its 1-based index, as <c>s0123</c>.</summary>
+    private static string StatementLabel(int index) => $"s{index + 1:D4}";
+
+    /// <summary>
+    /// Marks a step in a ProcMon capture by probing a file that does not exist, in the format
+    /// <c>tools/JetLockScenario</c> writes and <c>tools/JetLockTrace</c> reads:
+    /// <c>&lt;database&gt;.mark.&lt;name&gt;.&lt;seq&gt;.&lt;begin|end&gt;.&lt;command&gt;</c>. Nothing is created.
+    /// </summary>
+    private static void Mark(string database, string name, ref int sequence, string phase, string command) =>
+        _ = File.Exists($"{database}.mark.{name}.{++sequence:D4}.{phase}.{command}");
 
     /// <summary>Compares the two results of the same statements applied to <paramref name="originPath"/>: page
     /// counts, then every differing page — page 0 on its own, the rest grouped by page type and owner — with its
@@ -2632,7 +2801,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
         HashSet<int>[] masks = [.. Enumerable.Range(0, Math.Max(ace.Length, libred.Length) / pageSize).Select(_ => new HashSet<int>())];
         // A version history the statements dropped left its pages behind, dates and all.
         int[] histories;
-        using (var database = JetDatabase.Open(originPath, readOnly: true))
+        using (var database = JetDatabase.Open(originPath, JetOpenMode.Read))
             histories = [.. database.Catalog.ComplexColumns.Where(c => c.IsVersionHistory).Select(c => c.FlatTable.DefinitionPage)];
         Mask(acePath, ace, masks, histories);
         Mask(libredPath, libred, masks, histories);
@@ -2736,7 +2905,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
         var owners = new Dictionary<int, string>();
         foreach (string path in paths)
         {
-            using var database = JetDatabase.Open(path, readOnly: true);
+            using var database = JetDatabase.Open(path, JetOpenMode.Read);
             foreach (TableDefinition table in database.Catalog.Tables) owners.TryAdd(table.DefinitionPage, table.Name);
         }
         return owners;
@@ -2750,7 +2919,7 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
     /// stored query's LvExtra wherever it holds no parameter's facets.</summary>
     private static void Mask(string path, byte[] file, HashSet<int>[] masks, int[] histories)
     {
-        using var database = JetDatabase.Open(path, readOnly: true);
+        using var database = JetDatabase.Open(path, JetOpenMode.Read);
         JetFormatBase format = database.Format;
         int pageSize = format.PageSize;
 
@@ -2868,11 +3037,11 @@ public class WholeFileParityProbeTest(ITestOutputHelper output)
     private static void CopyQueryPlans(string acePath, string libredPath)
     {
         Dictionary<string, byte[]> plans = new(StringComparer.OrdinalIgnoreCase);
-        using (var ace = JetDatabase.Open(acePath, readOnly: true))
+        using (var ace = JetDatabase.Open(acePath, JetOpenMode.Read))
             foreach ((string name, byte[]? plan, _, _) in QueryRows(ace))
                 if (plan is not null) plans[name] = plan;
 
-        using var libred = JetDatabase.Open(libredPath, readOnly: false);
+        using var libred = JetDatabase.Open(libredPath, JetOpenMode.Default);
         foreach ((string name, byte[]? plan, RowId id, object?[] values) in QueryRows(libred))
         {
             if (!plans.TryGetValue(name, out byte[]? acePlan) || plan is not null && plan.AsSpan().SequenceEqual(acePlan)) continue;

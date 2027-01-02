@@ -36,7 +36,7 @@ public class AceRenameTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "acerename-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Doc",
                     [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
@@ -76,7 +76,7 @@ public class AceRenameTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "acerenamefk-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("P",
                     [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true)],

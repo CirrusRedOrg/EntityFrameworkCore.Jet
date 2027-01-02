@@ -158,7 +158,7 @@ public class ConnectionModeAccessTests(ITestOutputHelper output) : TempDatabaseT
     {
         string path = TemporaryDatabase.CreatePath("connection-mode-");
         JetDatabase.Create(path);
-        using var database = JetDatabase.Open(path, readOnly: false);
+        using var database = JetDatabase.Open(path, JetOpenMode.Default);
         new QueryEngine(database).ExecuteNonQuery("CREATE TABLE T (Id COUNTER PRIMARY KEY, V LONG)");
         return path;
     }

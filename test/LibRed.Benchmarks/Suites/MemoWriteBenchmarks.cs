@@ -32,6 +32,11 @@ public class MemoWriteBenchmarks
     [Params(100, 8_000)]
     public int OwnedPages { get; set; }
 
+    [ParamsSource(nameof(ModeValues))]
+    public OpenMode Mode { get; set; }
+
+    public static IEnumerable<OpenMode> ModeValues => BenchmarkOptions.OpenModes;
+
     [GlobalSetup]
     public void Setup()
     {
@@ -40,7 +45,7 @@ public class MemoWriteBenchmarks
         _template = Path.Combine(directory, $"memo-{Guid.NewGuid():N}.accdb");
         JetDatabase.Create(_template);
 
-        using var db = JetDatabase.Open(_template, readOnly: false);
+        using var db = JetDatabase.Open(_template, JetOpenMode.Default);
         new QueryEngine(db).ExecuteNonQuery("CREATE TABLE Doc (Id LONG NOT NULL PRIMARY KEY, M MEMO)");
         db.BeginTransaction();
         Storage.Table table = db.OpenTable("Doc");
@@ -53,7 +58,7 @@ public class MemoWriteBenchmarks
     public void Cleanup() => File.Delete(_template);
 
     [IterationSetup]
-    public void IterationSetup() => _scratch = new ScratchDatabase(_template);
+    public void IterationSetup() => _scratch = new ScratchDatabase(_template, Mode);
 
     [IterationCleanup]
     public void IterationCleanup() => _scratch.Dispose();

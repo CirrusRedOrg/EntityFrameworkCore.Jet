@@ -33,7 +33,7 @@ public class ColumnCollationInheritanceTests
         string path = V1Database("collation-ddl-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             Assert.Equal(Collation.General, db.Collation);   // the file really is v1
 
             db.CreateTable("T",
@@ -62,7 +62,7 @@ public class ColumnCollationInheritanceTests
         string path = V1Database("collation-inplace-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             db.CreateTable("T",
             [
                 new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),

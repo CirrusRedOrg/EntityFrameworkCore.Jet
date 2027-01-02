@@ -54,7 +54,7 @@ public class GlobalMapPointerTests
                 TestDatabases.SetMapBit(stale, Format, free.Row, page: p, set: p == 400);
             TestDatabases.WritePage(path, free.Page, stale);
 
-            using (var channel = PageChannel.Open(path, readOnly: false))
+            using (var channel = PageChannel.Open(path, JetOpenMode.Default))
             {
                 var allocator = channel.Allocator;
                 Assert.Equal(310, allocator.Allocate());
@@ -85,7 +85,7 @@ public class GlobalMapPointerTests
             TestDatabases.SetMapBit(holder, Format, released.Row, page: 329, set: true);
             TestDatabases.WritePage(path, released.Page, holder);
 
-            using (var channel = PageChannel.Open(path, readOnly: false))
+            using (var channel = PageChannel.Open(path, JetOpenMode.Default))
             {
                 var allocator = channel.Allocator;
                 Assert.Equal(NorthwindPages, allocator.Allocate());       // past the two released pages
@@ -117,7 +117,7 @@ public class GlobalMapPointerTests
                 TestDatabases.SetMapBit(holder, Format, released.Row, page: p, set: true);
             TestDatabases.WritePage(path, released.Page, holder);
 
-            using (var channel = PageChannel.Open(path, readOnly: false))
+            using (var channel = PageChannel.Open(path, JetOpenMode.Default))
             {
                 Assert.Equal(NorthwindPages + 2, channel.Allocator.Allocate());
                 Assert.Equal(NorthwindPages + 3, channel.PageCount);
@@ -140,7 +140,7 @@ public class GlobalMapPointerTests
             Assert.Equal("LVAL", System.Text.Encoding.ASCII.GetString(longValue, Format.DataOwnerOffset, 4));
             TestDatabases.WriteMapPointer(path, Format.FreePagesMapPointerOffset, 0, 94);
 
-            using (var channel = PageChannel.Open(path, readOnly: false))
+            using (var channel = PageChannel.Open(path, JetOpenMode.Default))
             {
                 Assert.Throws<InvalidDataException>(() => channel.Allocator.Allocate());
                 Assert.Equal(NorthwindPages, channel.PageCount);
@@ -188,11 +188,11 @@ public class GlobalMapPointerTests
             TestDatabases.WriteMapPointer(path, Format.FreePagesMapPointerOffset, freeRow, freePage);
             TestDatabases.WriteMapPointer(path, Format.ReleasedPagesMapPointerOffset, releasedRow, releasedPage);
 
-            var error = Assert.Throws<InvalidDataException>(() => JetDatabase.Open(path, readOnly: false));
+            var error = Assert.Throws<InvalidDataException>(() => JetDatabase.Open(path, JetOpenMode.Default));
             Assert.Contains("global", error.Message, StringComparison.OrdinalIgnoreCase);
 
             // A read-only open never allocates, and reads the file as ACE does.
-            using var readOnly = JetDatabase.Open(path, readOnly: true);
+            using var readOnly = JetDatabase.Open(path, JetOpenMode.Read);
             Assert.NotNull(readOnly.Catalog.FindTable("Customers"));
             _ = name;
         }

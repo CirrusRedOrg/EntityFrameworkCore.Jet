@@ -236,7 +236,7 @@ public class ReferencesAndIdentityAccessTests : TempDatabaseTest
         });
         (string libred, string? libredError) = Run(sql, table, insertColumn, (path, statement) =>
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             new QueryEngine(db).ExecuteNonQuery(statement);
         });
 

@@ -342,7 +342,7 @@ public class CalculatedEvaluatorTests
         try
         {
             JetDatabase.Create(path);
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             Assert.Throws<CalculatedExpressionException>(() => db.CreateTable("T", [
                 ColumnSpec.Calculated("C1", JetDataType.Int32, "[C2]+1"),
                 ColumnSpec.Calculated("C2", JetDataType.Int32, "[C1]+1"),

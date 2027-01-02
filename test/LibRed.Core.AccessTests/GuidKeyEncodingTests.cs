@@ -130,7 +130,7 @@ public class GuidKeyEncodingTests
         try
         {
             var target = Guids[4]; // 12345678-...
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("GKey",
                     [new("K", JetDataType.Guid, 16, IsFixedLength: true), new("V", JetDataType.Int32, 4, IsFixedLength: true)],

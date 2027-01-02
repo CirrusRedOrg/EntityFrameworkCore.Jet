@@ -25,7 +25,7 @@ public class TransactionalDdlRollbackAccessTests
                 "ALTER TABLE DdlTxn ALTER COLUMN V TEXT(80)",
             ];
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery("BEGIN TRANSACTION");
@@ -75,7 +75,7 @@ public class TransactionalDdlRollbackAccessTests
                 "DROP TABLE KeptTable",
             ];
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery("BEGIN TRANSACTION");
@@ -138,7 +138,7 @@ public class TransactionalDdlRollbackAccessTests
         try
         {
             CreateBaseline(path);
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 var e = new QueryEngine(db);
                 e.ExecuteNonQuery("BEGIN TRANSACTION");
@@ -175,7 +175,7 @@ public class TransactionalDdlRollbackAccessTests
 
     private static void CreateBaseline(string path, bool withObjects = false)
     {
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         var e = new QueryEngine(db);
         e.ExecuteNonQuery("CREATE TABLE DdlTxn (Id LONG PRIMARY KEY, Code LONG, N LONG, V TEXT(20))");
         e.ExecuteNonQuery("INSERT INTO DdlTxn (Id, Code, N, V) VALUES (1, 10, 42, 'original')");

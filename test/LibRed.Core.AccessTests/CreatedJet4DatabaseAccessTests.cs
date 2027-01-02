@@ -18,7 +18,7 @@ public class CreatedJet4DatabaseAccessTests(ITestOutputHelper output)
         try
         {
             JetDatabase.Create(path, version: 0x01);
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("People", [
                     new ColumnSpec("Id", JetDataType.Int32, 4, true),

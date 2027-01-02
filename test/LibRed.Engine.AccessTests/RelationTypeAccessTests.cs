@@ -31,7 +31,7 @@ public class RelationTypeAccessTests
             Relate(database, "unenforced_one", "U", OneToOne | DontEnforce);
             Invoke(database, "Close");
 
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             Assert.True(db.Catalog.Relationships.Single(r => r.Name == "enforced_one").IsOneToOne);
             Assert.True(db.Catalog.Relationships.Single(r => r.Name == "unenforced_one").IsOneToOne);
 

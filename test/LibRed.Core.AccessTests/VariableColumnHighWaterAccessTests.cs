@@ -58,7 +58,7 @@ public class VariableColumnHighWaterAccessTests(ITestOutputHelper output)
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "varhw-");
         try
         {
-            using (var database = JetDatabase.Open(path, readOnly: false))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Create(database);
                 Insert(database, ("K", 1), ("A", "a1"), ("B", "b1"), ("C", "c1"), ("N", 11));
@@ -126,7 +126,7 @@ public class VariableColumnHighWaterAccessTests(ITestOutputHelper output)
     // engine, so the SQL above is ACE's half only.
     private static void LibRedRun(string path)
     {
-        using var database = JetDatabase.Open(path, readOnly: false);
+        using var database = JetDatabase.Open(path, JetOpenMode.Default);
         Create(database);
         DropAndAdd(database);
     }
@@ -141,7 +141,7 @@ public class VariableColumnHighWaterAccessTests(ITestOutputHelper output)
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "varhw-tail-");
         try
         {
-            using (var database = JetDatabase.Open(path, readOnly: false))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 database.CreateTable("W", [Long("K"), Text("A"), Text("B"), Long("N")]);
                 var table = database.OpenTable("W");
@@ -188,7 +188,7 @@ public class VariableColumnHighWaterAccessTests(ITestOutputHelper output)
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "maxid-");
         try
         {
-            using (var database = JetDatabase.Open(path, readOnly: false))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 database.CreateTable("H", [Long("K"), Long("A"), Long("B")]);
                 Insert(database, "H", ("K", 1), ("A", 10), ("B", 100));
@@ -227,7 +227,7 @@ public class VariableColumnHighWaterAccessTests(ITestOutputHelper output)
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "relay-");
         try
         {
-            using (var database = JetDatabase.Open(path, readOnly: false))
+            using (var database = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 database.CreateTable("R", [Long("K"), Text("A"), Text("Z"), Long("N")]);
                 Insert(database, "R", ("K", 1), ("A", "a1"), ("Z", "z1"), ("N", 11));
@@ -277,7 +277,7 @@ public class VariableColumnHighWaterAccessTests(ITestOutputHelper output)
 
         string libred = DescribeRelay(path =>
         {
-            using var database = JetDatabase.Open(path, readOnly: false);
+            using var database = JetDatabase.Open(path, JetOpenMode.Default);
             database.CreateTable("R", [Long("K"), Text("A"), Text("Z"), Long("N")]);
             Assert.True(database.DropColumn("R", "Z"));
             database.AlterColumnTypeInPlace("R", "N", new ColumnSpec("N", JetDataType.Text, 20, IsFixedLength: false));
@@ -329,7 +329,7 @@ public class VariableColumnHighWaterAccessTests(ITestOutputHelper output)
 
         string libred = DescribeFixed(path =>
         {
-            using var database = JetDatabase.Open(path, readOnly: false);
+            using var database = JetDatabase.Open(path, JetOpenMode.Default);
             database.CreateTable("F", [Long("K"), Long("P"), Long("Q"), Text("T")]);
             Assert.True(database.DropColumn("F", "Q"));
             Assert.True(database.AddColumn("F", Long("R")));
@@ -364,7 +364,7 @@ public class VariableColumnHighWaterAccessTests(ITestOutputHelper output)
 
         string libred = DescribeVarTableIndex(path =>
         {
-            using var database = JetDatabase.Open(path, readOnly: false);
+            using var database = JetDatabase.Open(path, JetOpenMode.Default);
             database.CreateTable("X", [Long("K"), Text("A"), Text("B")]);
             Assert.True(database.AddColumn("X", Long("C")));
         });

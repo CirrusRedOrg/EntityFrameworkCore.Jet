@@ -20,7 +20,7 @@ public class DropConstraintAccessTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "dropc-ace-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Parent", [new("Id", JetDataType.Int32, 4, IsFixedLength: true)], primaryKey: ["Id"]);
                 db.CreateTable("Child",

@@ -13,7 +13,7 @@ public class PageChannelTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "libred-grow-");
         try
         {
-            using var channel = PageChannel.Open(path, readOnly: false);
+            using var channel = PageChannel.Open(path, JetOpenMode.Default);
             int before = channel.PageCount;
 
             var page = new byte[channel.PageSize];
@@ -37,7 +37,7 @@ public class PageChannelTests
         {
             byte[] before = File.ReadAllBytes(path); // baseline captured before opening (channel takes an exclusive lock)
             int pagesBefore;
-            using (var channel = PageChannel.Open(path, readOnly: false))
+            using (var channel = PageChannel.Open(path, JetOpenMode.Default))
             {
                 pagesBefore = channel.PageCount;
 
@@ -71,7 +71,7 @@ public class PageChannelTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "libred-commit-");
         try
         {
-            using var channel = PageChannel.Open(path, readOnly: false);
+            using var channel = PageChannel.Open(path, JetOpenMode.Default);
             var page = channel.ReadPage(1).Span.ToArray();
             page[10] ^= 0xFF;
 
@@ -91,7 +91,7 @@ public class PageChannelTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "libred-sp-");
         try
         {
-            using var channel = PageChannel.Open(path, readOnly: false);
+            using var channel = PageChannel.Open(path, JetOpenMode.Default);
             byte original2 = channel.ReadPage(2).Span[10];
 
             channel.BeginTransaction();
@@ -132,7 +132,7 @@ public class PageChannelTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "libred-sp2-");
         try
         {
-            using var channel = PageChannel.Open(path, readOnly: false);
+            using var channel = PageChannel.Open(path, JetOpenMode.Default);
             channel.BeginTransaction();
 
             var page = channel.ReadPage(1).Span.ToArray();
@@ -157,7 +157,7 @@ public class PageChannelTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "libred-sp3-");
         try
         {
-            using var channel = PageChannel.Open(path, readOnly: false);
+            using var channel = PageChannel.Open(path, JetOpenMode.Default);
             byte original = channel.ReadPage(1).Span[10];
 
             channel.BeginTransaction();
@@ -188,7 +188,7 @@ public class PageChannelTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "libred-dep-");
         try
         {
-            using var channel = PageChannel.Open(path, readOnly: false);
+            using var channel = PageChannel.Open(path, JetOpenMode.Default);
             int checkedA = 0, checkedB = 0, checkedUnkeyed = 0;
 
             channel.BeginTransaction();
@@ -207,6 +207,42 @@ public class PageChannelTests
             Assert.Equal(1, checkedA);
             Assert.Equal(1, checkedB);
             Assert.Equal(2, checkedUnkeyed);
+        }
+        finally { TemporaryDatabase.Delete(path); }
+    }
+
+    // The rows a statement deletes are counted as it ends, and each savepoint frame owns the counting of the rows deleted
+    // inside it: a rollback to an inner savepoint drops only its own rows' counting, and the release of one writes only its
+    // own — the rows deleted before either are still counted when the statement commits.
+    [Fact]
+    public void A_savepoint_inside_a_statement_owns_the_counting_of_the_rows_deleted_inside_it()
+    {
+        string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "libred-spcount-");
+        try
+        {
+            using JetDatabase db = JetDatabase.Open(path, JetOpenMode.Default);
+            int before = db.OpenTable("Shippers").RowCount;
+            Assert.True(before >= 3);
+            db.WriteExclusive(() =>
+            {
+                db.BeginTransaction();
+                Storage.Table shippers = db.OpenTable("Shippers");
+                Storage.RowId[] ids = [.. shippers.Rows().WithIds().Take(3).Select(r => r.Id)];
+                shippers.Delete(ids[0]);
+                Savepoint undone = db.CreateSavepoint();
+                shippers.Delete(ids[1]);
+                db.RollbackToSavepoint(undone);
+                db.ReleaseSavepoint(undone);
+                Savepoint kept = db.CreateSavepoint();
+                shippers.Delete(ids[2]);
+                db.ReleaseSavepoint(kept);
+                db.Commit();
+                return 0;
+            });
+
+            Storage.Table table = db.OpenTable("Shippers");
+            Assert.Equal(before - 2, table.Rows().Count());
+            Assert.Equal(before - 2, table.RowCount);
         }
         finally { TemporaryDatabase.Delete(path); }
     }

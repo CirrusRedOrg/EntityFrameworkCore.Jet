@@ -31,12 +31,23 @@ public class StorageBenchmarks
     [ParamsSource(nameof(ScaleValues))]
     public int Scale { get; set; }
 
+    [ParamsSource(nameof(ModeValues))]
+    public OpenMode Mode { get; set; }
+
     public static IEnumerable<int> ScaleValues => BenchmarkOptions.ScaleFactors;
+
+    public static IEnumerable<OpenMode> ModeValues => BenchmarkOptions.OpenModes;
+
+    /// <summary>Rows a loop benchmark fetches or seeks, one call each.</summary>
+    private const int LoopRows = 1000;
+
+    private RowId[] _rowIds = null!;
+    private object?[][] _idKeys = null!;
 
     [GlobalSetup]
     public void Setup()
     {
-        _database = BenchmarkDatabase.OpenSynthetic(Scale);
+        _database = BenchmarkDatabase.OpenSynthetic(Scale, Mode);
         _bench = _database.OpenTable("Bench");
         _primaryKey = _bench.Definition.Indexes.First(i => i.IsPrimaryKey);
         _onK = _bench.Definition.Indexes.First(i => i.Name == "IX_Bench_K");
@@ -45,6 +56,11 @@ public class StorageBenchmarks
         _kKey = Key("K", 500);
         _kLow = Key("K", 100);
         _kHigh = Key("K", 110);
+
+        // Spread over the table, so a loop walks many pages rather than one.
+        int step = Math.Max(1, Scale / LoopRows);
+        _rowIds = [.. _bench.Rows().WithIds().Where((_, i) => i % step == 0).Take(LoopRows).Select(row => row.Id)];
+        _idKeys = [.. Enumerable.Range(0, LoopRows).Select(i => Key("Id", i * step % Scale))];
 
         Consume.Drain(_bench.Rows());
     }
@@ -78,4 +94,36 @@ public class StorageBenchmarks
     /// rows of <see cref="DuplicateKeySeek"/>, so the two together separate descent from traversal.</summary>
     [Benchmark]
     public long RangeSeek() => Consume.Drain(_bench.SeekRangeRows(_onK, _kLow, _kHigh));
+
+    /// <summary><see cref="LoopRows"/> rows fetched by row id, one <see cref="Table.GetRow"/> call each, with no
+    /// statement around them — what a caller walking row ids through the storage API pays per row, and for a
+    /// shared open that is each read's own table lock.</summary>
+    [Benchmark(OperationsPerInvoke = LoopRows)]
+    public long GetRowLoop()
+    {
+        long checksum = 0;
+        foreach (RowId id in _rowIds)
+            checksum += _bench.GetRow(id)!.Length;
+        return checksum;
+    }
+
+    /// <summary>The same fetches inside one statement scope, as a query's executor makes them. Against
+    /// <see cref="GetRowLoop"/> this is what the scope saves each read.</summary>
+    [Benchmark(OperationsPerInvoke = LoopRows)]
+    public long GetRowLoopInStatement() => _database.ReadConsistent(GetRowLoop);
+
+    /// <summary><see cref="LoopRows"/> primary-key seeks at different keys, with no statement around them: the
+    /// inner side of an index-nested-loop join without the join.</summary>
+    [Benchmark(OperationsPerInvoke = LoopRows)]
+    public long SeekLoop()
+    {
+        long checksum = 0;
+        foreach (object?[] key in _idKeys)
+            checksum += Consume.Drain(_bench.SeekRows(_primaryKey, key));
+        return checksum;
+    }
+
+    /// <summary>The same seeks inside one statement scope.</summary>
+    [Benchmark(OperationsPerInvoke = LoopRows)]
+    public long SeekLoopInStatement() => _database.ReadConsistent(SeekLoop);
 }

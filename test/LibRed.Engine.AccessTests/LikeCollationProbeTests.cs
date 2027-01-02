@@ -141,7 +141,7 @@ public class LikeCollationProbeTests(ITestOutputHelper output)
         try
         {
             JetDatabase.Create(path, collation: collation);
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
             engine.ExecuteNonQuery("CREATE TABLE One (Id LONG)");
             engine.ExecuteNonQuery("INSERT INTO One (Id) VALUES (1)");

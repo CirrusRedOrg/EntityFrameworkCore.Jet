@@ -282,17 +282,20 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         }
     }
 
-    /// <summary>Rejects a row written against any of the table's CHECK constraints. Called once the row is written, so
-    /// a subquery over the table sees it, one row at a time in the order the statement writes them — and for a deleted
-    /// row once it is gone, against a row whose every column is Null — as ACE does (all verified). A CHECK is violated
-    /// only when its expression is explicitly FALSE; NULL/unknown passes. A row a cascade wrote is refused in ACE's
-    /// words for a cascade, and an expression that cannot be evaluated — a division by zero, an overflow, a type
-    /// mismatch — with ACE's error for that rather than the evaluator's own. <paramref name="written"/> is the row being
-    /// written, null for a deleted one.</summary>
-    private void EnforceCheckConstraints(TableDefinition definition, object?[] values, bool cascaded, WrittenRow? written) =>
+    /// <summary>Rejects a row written against the table's CHECK constraints of <paramref name="kind"/>, or all of them
+    /// (null). One holding a subquery is called once the row is written, so a subquery over the table sees it, one row
+    /// at a time in the order the statement writes them; one without is called before the row is written, ahead of
+    /// every index, as ACE refuses a row by its CHECK before a duplicate key or a missing parent (measured) — and for a
+    /// deleted row all are called once it is gone, against a row whose every column is Null — as ACE does (all
+    /// verified). A CHECK is violated only when its expression is explicitly FALSE; NULL/unknown passes. A row a
+    /// cascade wrote is refused in ACE's words for a cascade, and an expression that cannot be evaluated — a division
+    /// by zero, an overflow, a type mismatch — with ACE's error for that rather than the evaluator's own.
+    /// <paramref name="written"/> is the row being written, null for a deleted one.</summary>
+    private void EnforceCheckConstraints(TableDefinition definition, object?[] values, bool cascaded, WrittenRow? written,
+        ExpressionEvaluator.Stored? kind = null, Action<Expression>? reading = null) =>
         Enforce(definition, values, cascaded,
-            [.. definition.CheckConstraints.Select(c => new StoredRule(c.Name, c.Name, definition.Name, null, c.Expression, null))],
-            written);
+            [.. definition.CheckConstraints.Where(c => kind is null || ParsedStored(c.Expression, null).Kind == kind)
+                .Select(c => new StoredRule(c.Name, c.Name, definition.Name, null, c.Expression, null))], written, reading);
 
     /// <summary>Rejects a row written against a column's or the table's <c>ValidationRule</c>: on INSERT every column's,
     /// on UPDATE only those of the columns it writes, and the table's on both, in that order (all verified vs ACE). Called
@@ -344,8 +347,11 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
     /// wrote is refused in ACE's words for a cascade, and an expression that cannot be evaluated — a division by zero, an
     /// overflow, a type mismatch, a calculated column it reads whose result is an error — with ACE's error for that
     /// rather than the evaluator's own (all verified). A calculated column a rule names holds its result for
-    /// <paramref name="written"/>; a deleted row's (<paramref name="written"/> null) stays Null with the rest.</summary>
-    private void Enforce(TableDefinition definition, object?[] values, bool cascaded, List<StoredRule> rules, WrittenRow? written)
+    /// <paramref name="written"/>; a deleted row's (<paramref name="written"/> null) stays Null with the rest.
+    /// <paramref name="reading"/> is handed each rule as it is about to be evaluated, to put into
+    /// <paramref name="values"/> what the rule reads and the caller has not read yet: a failure of it is the rule's.</summary>
+    private void Enforce(TableDefinition definition, object?[] values, bool cascaded, List<StoredRule> rules, WrittenRow? written,
+        Action<Expression>? reading = null)
     {
         if (rules.Count == 0) return;
         // A runner of its own, not the statement's: that one keeps a subquery's answer once it has worked it out, as
@@ -370,6 +376,14 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
             object? holds;
             try
             {
+                if (reading is not null)
+                {
+                    reading(parsed);
+                    // What it read goes to the row the rule sees, where that is a copy holding calculated results.
+                    if (!ReferenceEquals(seen, values))
+                        for (int i = 0; i < values.Length; i++)
+                            if (!computed.Contains(i)) seen[i] = values[i];
+                }
                 // Only the calculated columns this rule names, as each rule comes to be evaluated: ACE lets a row through
                 // whose result is an error when no rule reads it (measured), and refuses it when one does.
                 if (results is not null && definition.Columns.Any(c => c.IsCalculated && !computed.Contains(c.Index)))
@@ -479,12 +493,15 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
     /// ACE's **MATCH FULL** rule (verified vs ACE, and unlike SQL Server's MATCH SIMPLE): a composite FK is
     /// skipped only when **every** column is null; a **partial** null (some null, some not) needs a parent null in
     /// the same columns. Only enforced relationships (grbit without "don't enforce") are checked.
-    /// <paramref name="update"/> says the row is an UPDATE's rather than an INSERT's, for the message.
+    /// The row is checked against the relationships called <paramref name="relationship"/>, the one whose index the
+    /// row's key is about to go into; the refusal is returned, null when the row stands. <paramref name="set"/> is the
+    /// columns an UPDATE sets, null for an INSERT's row.
     /// </summary>
-    private void EnforceReferentialIntegrity(string childTable, Table table, object?[] values, bool update = false)
+    private string? EnforceReferentialIntegrity(string childTable, object?[] values, string relationship, HashSet<int>? set = null)
     {
         foreach (ForeignKey fk in ForeignKeysOf(childTable))
         {
+            if (!_database.Catalog.Names.Equals(fk.Name, relationship)) continue;
             RelationshipEnds ends = EndsOf(fk);
             // All FK columns null → the FK is not applied to this row.
             object?[] target = [.. ends.ChildColumns.Select(c => values[c])];
@@ -493,30 +510,24 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
             // A **self-referencing** FK: a row that points at its own key (the root of a
             // required self-ref, e.g. Inverse1Id = Id) satisfies the FK even though it isn't on disk yet — the
             // parent scan runs before the insert. Access allows this (EF's ComplexNavigations seed relies on it).
+            // An updated row whose key is not set is on disk under it, and is looked up like any other parent.
             if (_database.Catalog.Names.Equals(fk.ReferencedTable, childTable)
+                && (set is null || ends.ParentColumns.Any(set.Contains))
                 && KeyEquals(values, ends.ParentColumns, target))
                 continue;
 
             if (!ParentRowExists(ends, target))
-            {
-                // ACE refuses the row at the relationship's index, the keys it gave the indexes ahead of it counted.
-                if (!update && table.Definition.Indexes.FirstOrDefault(i => table.Definition.Names.Equals(i.Name, fk.Name))
-                    is { } refusing)
-                    table.CountKeysBeforeRefusal(refusing, values);
-                throw new InvalidOperationException(
-                    $"{(update ? "UPDATE of" : "INSERT into")} '{childTable}' violates foreign key '{fk.Name}': "
-                    + $"no matching row in '{fk.ReferencedTable}'.");
-            }
+                return $"{(set is not null ? "UPDATE of" : "INSERT into")} '{childTable}' violates foreign key '{fk.Name}': "
+                    + $"no matching row in '{fk.ReferencedTable}'.";
 
-            // Inside a transaction, finding the parent now is not enough: reading it writes no page, so the
-            // commit's page-conflict check cannot see the dependency, and a concurrent transaction is free to
-            // delete that parent and commit — each having checked the other's precondition, leaving a child row
-            // referencing nothing. The condition is re-checked when this transaction commits, once per
+            // Inside a transaction, finding the parent now writes no page, so the commit's page-conflict check cannot
+            // see that this row depends on it. The condition is re-checked when this transaction commits, once per
             // relationship and key however many rows relied on it.
             DependOnRelationship(fk, target,
                 $"Transaction conflict on foreign key '{fk.Name}': the row in '{fk.ReferencedTable}' that "
                 + $"'{childTable}' was checked against no longer exists.");
         }
+        return null;
     }
 
     /// <summary>
@@ -564,8 +575,8 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
     /// <summary>The relationship's two ends as the catalog holds them now.</summary>
     private RelationshipEnds Ends(ForeignKey fk)
     {
-        Table child = _database.OpenTable(fk.Table);
-        Table parent = _database.OpenTable(fk.ReferencedTable);
+        Table child = _database.OpenReferenced(fk.Table);
+        Table parent = _database.OpenReferenced(fk.ReferencedTable);
         return new RelationshipEnds(
             child, [.. fk.Columns.Select(c => child.Definition.RequireColumn(c.Column).Index)],
             parent, [.. fk.Columns.Select(c => parent.Definition.RequireColumn(c.ReferencedColumn).Index)]);
@@ -693,59 +704,59 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
             + "referential integrity rules would be violated.");
 
     /// <summary>Child rows whose FK columns equal <paramref name="key"/>, a Null equal to a Null (verified vs ACE).</summary>
-    private List<(RowId Id, object?[] Values)> FindChildRows(RelationshipEnds ends, object?[] key) =>
+    private List<(RowId Id, object?[] Values)> FindChildRows(RelationshipEnds ends, object?[] key)
+    {
+        ends.Child.BeginChildSearch();
         // Seeked where the child has an index on its key (ACE gives an enforced relationship one), else found by
         // a scan of the key; a match is read whole either way, because the cascade rewrites or deletes it.
-        [.. RowsHoldingKey(ends.Child, ends.ChildColumns, key)];
+        return [.. RowsHoldingKey(ends.Child, ends.ChildColumns, key)];
+    }
 
     /// <summary>
     /// Deletes the given root rows and everything ON DELETE CASCADE reaches from them, applying SET NULL and
     /// NO ACTION as it goes, in the sequence ACE does (measured): the roots in the order found, and for each row its
-    /// relationships in order — a CASCADE deleting the children then and there, depth first, a SET NULL nulling
+    /// relationships in order — a CASCADE reaching the children then and there, depth first, a SET NULL nulling
     /// them, a NO ACTION refusing while a child not yet deleted holds the row. So a row never holds itself, a child a
     /// rule earlier in the statement detached is not cascaded to, and a root a cascade deleted earlier makes the scan
     /// fail with "Record is deleted." when it reaches it — a DELETE with no WHERE included, unless it empties the
     /// table in one go instead (see <see cref="Delete"/>). The walk is an explicit worklist, so a deep chain cannot
-    /// overflow the call stack, and each row is visited once, so a cycle ends. Every referential check runs before
-    /// the first row goes, so one refused deletes nothing; SET NULL's writes go back with the statement, as ACE's do.
+    /// overflow the call stack, and each row is visited once, so a cycle ends. Each row is deleted as the walk reaches
+    /// it, before its relationships are looked at — a parent row, its children, the next parent row, its children, as
+    /// ACE deletes them (measured) — so a refusal takes the statement back with the rows of the roots before it
+    /// counted, and the index entries of the row it was refused at removed, as ACE's does (measured); SET NULL's
+    /// writes go back with the statement, as ACE's do.
     /// </summary>
     private void CascadeDelete(Table rootTable, IEnumerable<(RowId Id, object?[] Values)> roots)
     {
         var deleted = new HashSet<(string Table, RowId Id)>();
-        var order = new List<(Table Table, RowId Id, bool Cascaded)>();
-        var stack = new Stack<((Table Table, RowId Id) Row, bool Cascaded, IEnumerator<(Table, RowId, object?[])> Children)>();
+        var stack = new Stack<IEnumerator<(Table, RowId, object?[])>>();
 
         foreach (var (id, values) in roots)
         {
-            if (deleted.Contains((rootTable.Name, id))) throw new InvalidOperationException("Record is deleted.");
+            if (deleted.Contains((rootTable.Name, id))) throw new InvalidOperationException(JetUserRegistration.RecordDeletedMessage);
             Begin(rootTable, id, values, cascaded: false);
             while (stack.Count > 0)
             {
-                var (row, cascaded, children) = stack.Peek();
+                IEnumerator<(Table, RowId, object?[])> children = stack.Peek();
                 if (children.MoveNext())
                 {
                     var (table, cid, cvals) = children.Current;
                     Begin(table, cid, cvals, cascaded: true);
                 }
                 else
-                {
                     stack.Pop();
-                    order.Add((row.Table, row.Id, cascaded)); // its cascade children are all in the order already
-                }
             }
         }
 
-        foreach (var (table, id, cascaded) in order)
-        {
-            table.Delete(id);
-            EnforceCheckConstraints(table.Definition, new object?[table.Definition.Columns.Count], cascaded, written: null);
-        }
+        _database.AcceptCounters();
 
         void Begin(Table table, RowId id, object?[] values, bool cascaded)
         {
+            if (!cascaded) _database.AcceptCounters();   // the rows before it stand, as an INSERT's do (InsertNewRow)
             deleted.Add((table.Name, id));
-            stack.Push(((table, id), cascaded,
-                ApplyDeleteRules(table.Name, values, deleted, cascaded).GetEnumerator()));
+            table.Delete(id);
+            EnforceCheckConstraints(table.Definition, new object?[table.Definition.Columns.Count], cascaded, written: null);
+            stack.Push(ApplyDeleteRules(table.Name, values, deleted, cascaded).GetEnumerator());
         }
     }
 
@@ -895,7 +906,10 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
     /// exactly as a directly updated one, and a cascade that changes a key others reference carries on down.
     /// <paramref name="cascaded"/> says a cascade is writing it, which ACE words a refused CHECK or Required column
     /// differently for. <paramref name="assigned"/> are the columns an UPDATE's SET names, in its order; null for a
-    /// cascade, which writes the key columns it changes.
+    /// cascade, which writes the key columns it changes. ACE holds a column the SET names, given the value it has, to
+    /// everything a changed one is held to — the row is written, held to its declared width, a foreign key is
+    /// checked, a referenced key's ON UPDATE rule applies (verified: <c>SET Id = Id</c> of a parent with a related row
+    /// and no cascade is refused; <c>SET V = V</c> is refused where a DEFAULT stored V past its BIGBINARY width).
     /// </summary>
     private void UpdateRow(Table table, RowId id, object?[] original, object?[] values,
         Dictionary<(int Tdef, RowId Id), WaitingRow>? stillToWrite, bool cascaded, List<int>? assigned = null)
@@ -904,14 +918,10 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         // included), and every rule below sees that — as an inserted row's do, from RowInserter.
         LibRed.Storage.RowInserter.NullFlagsAsFalse(table.Definition, values);
 
-        var changed = new HashSet<int>();
+        var changed = new HashSet<int>(assigned ?? []);
         for (int i = 0; i < values.Length; i++)
             if (!Equals(original[i], values[i])) changed.Add(i);
-        // A column the SET names is written, and held to its declared width, even given the value it already had:
-        // ACE refuses UPDATE T SET V = V where a DEFAULT stored V past its BIGBINARY width (verified).
-        var written = new HashSet<int>(changed);
-        if (assigned is not null) written.UnionWith(assigned);
-        if (written.Count == 0)
+        if (changed.Count == 0)
         {
             stillToWrite?.Remove((table.Definition.DefinitionPage, id));
             return; // unchanged after all
@@ -924,9 +934,9 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
             // UPDATE holds the columns it writes to the Required/NOT NULL rule INSERT holds a row to, before any
             // referential action, row rewrite, or index mutation occurs. A Null a column held before it was made NOT NULL
             // stands until the column is written (verified vs ACE: SET ID = ID passes over it, SET A = A is refused).
-            IReadOnlyList<ColumnDef> writtenColumns = [.. table.Definition.Columns.Where(c => written.Contains(c.Index))];
+            IReadOnlyList<ColumnDef> writtenColumns = [.. table.Definition.Columns.Where(c => changed.Contains(c.Index))];
             EnforceRequired(table.Name, writtenColumns, row, cascaded);
-            EnforceValidationRules(table.Definition, row, writtenColumns, cascaded, new WrittenRow(table, id, written));
+            EnforceValidationRules(table.Definition, row, writtenColumns, cascaded, new WrittenRow(table, id, changed));
 
             // A changed primary-key or WITH DISALLOW NULL column must not become Null, the insert rule.
             foreach (IndexDef index in table.Definition.Indexes
@@ -939,33 +949,41 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
                         + $"'{table.Name}' is Null, and index '{index.Name}' does not allow it.");
                 }
 
-            // Child side: a changed FK column must still reference an existing parent (like an insert).
-            if (ForeignKeysOf(table.Name).Any(f => EndsOf(f).ChildColumns.Any(changed.Contains)))
-                EnforceReferentialIntegrity(table.Name, table, row, update: true);
-
-            // A changed UNIQUE/PRIMARY key must not collide with another row (null keys are distinct — a
-            // unique index permits multiple nulls, so they're skipped, matching the insert rule).
-            foreach (IndexDef index in table.Definition.RealIndexes
-                .Where(i => i.IsUnique && IndexTree.HoldsAny(i, changed)))
-                if (!IndexTree.HasNullKey(index, row) && table.HasDuplicateKey(index, row, id))
-                    throw new ConstraintViolationException(
-                        $"Cannot update '{table.Name}': a row with the same " +
-                        $"{(index.IsPrimaryKey ? "primary key" : "unique key")} already exists (index '{index.Name}').",
-                        index.Name,
-                        index.IsPrimaryKey);
+            // A CHECK with no subquery, ahead of every index (EnforceCheckConstraints).
+            EnforceCheckConstraints(table.Definition, row, cascaded, new WrittenRow(table, id, changed),
+                ExpressionEvaluator.Stored.RowOnly, ReadForCheck);
         }
 
-        table.Update(id, values, changed, assigned, Validate);
+        // A long value a CHECK names that the statement neither set nor read (CompleteRows) is read as that CHECK is
+        // evaluated, as ACE reads it: refused by another user's lock, the error is the CHECK's, naming it (measured,
+        // locking.md §6.5).
+        void ReadForCheck(Expression rule)
+        {
+            ColumnDef[] without = [.. table.Definition.Columns.Where(c => c.Type is JetDataType.Memo or JetDataType.Ole
+                && !c.IsCalculated && values[c.Index] is null && !changed.Contains(c.Index))];
+            if (without.Length == 0) return;
+            HashSet<string>? names = Planning.ColumnPruning.ReferencedNames(rule, _database.Catalog.Names);
+            int[] unread = [.. without.Where(c => names?.Contains(c.Name) != false).Select(c => c.Index)];
+            if (unread.Length == 0 || table.GetRow(id, table.DecodeOnly(unread)) is not { } read) return;
+            foreach (int column in unread) values[column] = read[column];
+        }
+
+        // A unique key set must not collide with another row's, which the table asks its index as the row's entry
+        // moves (Table.Update). Child side: a foreign key with a column set must still reference an existing parent
+        // (like an insert), which is looked up as the row is written.
+        table.Update(id, values, changed, assigned, Validate, ForeignKeysOf(table.Name).Length == 0 ? null
+            : (row, relationship) => EnforceReferentialIntegrity(table.Name, row, relationship.Name, changed));
         stillToWrite?.Remove((table.Definition.DefinitionPage, id));
 
-        // The updated row must still satisfy every CHECK constraint.
-        EnforceCheckConstraints(table.Definition, values, cascaded, new WrittenRow(table, id, written));
+        // The updated row must still satisfy every CHECK constraint that holds a subquery.
+        EnforceCheckConstraints(table.Definition, values, cascaded, new WrittenRow(table, id, changed),
+            ExpressionEvaluator.Stored.ReadsTables, ReadForCheck);
 
         // Parent side, once the row holds its new key: a changed referenced-key column triggers each relationship's
         // ON UPDATE action (CASCADE rewrites the children, NO ACTION rejects if any exist). After the write, so a
         // cascaded child's own foreign-key check finds the new key — and a row referencing itself is found as its
         // own child and rewritten like any other.
-        CascadeParentKeyUpdate(table, id, original, values, written, stillToWrite);
+        CascadeParentKeyUpdate(table, id, original, values, changed, stillToWrite);
     }
 
     private int ExecuteCreateIndex(CreateIndexStatement statement)
@@ -1137,7 +1155,7 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         // unique index, so DROP CONSTRAINT and DROP INDEX are interchangeable), or a table-level CHECK. Try each
         // in turn (all verified vs ACE); the index path itself rejects an FK-backing index, matching ACE.
         if (_database.DropConstraint(table, name)) return 0;
-        if (_database.DropIndex(table, name)) return 0;
+        if (_database.DropIndex(table, name, asConstraint: true)) return 0;
         if (_database.DropCheckConstraint(table, name)) return 0;
         throw new InvalidOperationException(
             $"ALTER TABLE '{table}' DROP CONSTRAINT '{name}': no foreign key, primary key, unique, or check " +
@@ -1302,8 +1320,9 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         bool Holds() => CurrentRelationship(identity) is not { } current || _database.ExistingRowsHaveParents(current);
 
         // ACE then holds both tables exclusively until the transaction ends, so nothing can delete a parent the
-        // check found (verified: another connection's DELETE is refused). LibRed takes no table locks, so the
-        // same check is made again when the transaction commits, for as long as the relationship survives.
+        // check found (verified: another connection's DELETE is refused). The check writes no page, so the commit's
+        // page-conflict check cannot see it: it is made again when the transaction commits, for as long as the
+        // relationship survives.
         _database.DependOn(
             Holds,
             $"Transaction conflict on foreign key '{added.Name}': a row in '{added.ReferencedTable}' that the "
@@ -1627,9 +1646,13 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
             {
                 EnforceRequired(tableName, table.Definition.Columns, row, cascaded: false);
                 EnforceValidationRules(table.Definition, row, table.Definition.Columns, cascaded: false, new WrittenRow(table, null, null));
+                EnforceCheckConstraints(table.Definition, row, cascaded: false, new WrittenRow(table, null, null),
+                    ExpressionEvaluator.Stored.RowOnly);
             },
-            reference: row => EnforceReferentialIntegrity(tableName, table, row));
-        EnforceCheckConstraints(table.Definition, values, cascaded: false, new WrittenRow(table, null, null));
+            reference: ForeignKeysOf(tableName).Length == 0 ? null
+                : (row, relationship) => EnforceReferentialIntegrity(tableName, row, relationship.Name));
+        EnforceCheckConstraints(table.Definition, values, cascaded: false, new WrittenRow(table, null, null),
+            ExpressionEvaluator.Stored.ReadsTables);
         _database.AcceptCounters();   // the row stands: a later failure of the statement keeps its counting, as ACE's does
         return defaults.AutoNumber is { } autoNumber ? values[autoNumber.Index] : null;
     }
@@ -1642,19 +1665,21 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         // The target is the one table ACE names differently when it is missing (verified), in another file too.
         if (into.Catalog.FindTable(statement.Table) is not { } definition)
             throw new InvalidOperationException($"Could not find output table '{statement.Table}'.");
-        // Before the column list and the values: ACE refuses a read-only database on finding the table (verified).
-        into.RefuseIfReadOnly(ReadOnlyWrite.Row);
+        // The target is opened when its rows are written, after the source (AppendRows): a read-only database refuses
+        // the INSERT there, before a row's column or value is looked at, and after a source that cannot be found.
 
         // Target columns: the explicit list; DEFAULT VALUES provides none (every column takes its default);
-        // otherwise a bare VALUES (…) targets all columns in order.
-        IReadOnlyList<string> targets = statement.Columns.Count > 0
+        // otherwise a bare VALUES (…) targets all columns in order — the columns of the table as it is opened for the
+        // rows (AppendRows), so none here.
+        IReadOnlyList<string>? targets = statement.Columns.Count > 0
             ? statement.Columns
             : statement.DefaultValues
                 ? []
-                : definition.Columns.Select(c => c.Name).ToList();
-        // Each target column, looked up once for the values and the write alike; null for a name the table lacks,
-        // which the write refuses (AppendRows). A bare VALUES names no column, so takes them by position.
-        ColumnDef?[] targetColumns = statement.Columns.Count > 0 || statement.DefaultValues
+                : null;
+        // Each target column as the catalog has it now, for the type a VALUES expression is stored as (Currency); null
+        // for a name the table lacks. The write looks them up again on the table as it opens it (AppendRows). A bare
+        // VALUES names no column, so takes them by position.
+        ColumnDef?[] targetColumns = targets is not null
             ? [.. targets.Select(definition.FindColumn)]
             : [.. definition.Columns];
 
@@ -1710,7 +1735,7 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
                 .ToArray());
 
         (int affected, object? lastIdentity, bool generates) = (0, null, false);
-        WriteIn(into, executor => (affected, lastIdentity, generates) = executor.AppendRows(statement.Table, targets, targetColumns, rows));
+        WriteIn(into, executor => (affected, lastIdentity, generates) = executor.AppendRows(statement.Table, targets, rows));
 
         // Publish @@ROWCOUNT (rows this insert affected) and @@IDENTITY (the last AutoNumber generated) so a
         // following SELECT in the same batch can read the store-generated key back — the shape EF Core emits.
@@ -1726,13 +1751,18 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
     }
 
     /// <summary>Appends an INSERT's rows to a table of this database, each given its values in the order of
-    /// <paramref name="targets"/>, whose columns <paramref name="targetColumns"/> holds (null for a name the table
-    /// lacks): how many it wrote, the last AutoNumber it generated, and whether the table has one.</summary>
+    /// <paramref name="targets"/>: how many it wrote, the last AutoNumber it generated, and whether the table has
+    /// one. With no <paramref name="targets"/>, every column of the table as it is opened here, in order: a column
+    /// another user added since this connection last read the table counts, as it does for ACE (measured: three
+    /// values for a table another connection had just given a fourth column are refused with 3346).</summary>
     private (int Affected, object? LastIdentity, bool Generates) AppendRows(
-        string tableName, IReadOnlyList<string> targets, ColumnDef?[] targetColumns, IEnumerable<object?[]> rows)
+        string tableName, IReadOnlyList<string>? targets, IEnumerable<object?[]> rows)
     {
-        Table table = _database.OpenTable(tableName);
+        Table table = _database.BeginInsert(tableName);
         var columns = table.Definition.Columns;
+        targets ??= [.. columns.Select(c => c.Name)];
+        // Each target column, looked up once for all the rows; null for a name the table lacks, which a row refuses.
+        ColumnDef?[] targetColumns = [.. targets.Select(table.Definition.FindColumn)];
         RowDefaults defaults = DefaultsOf(table.Definition);
 
         int affected = 0;
@@ -1743,8 +1773,7 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         void InsertRow(ReadOnlySpan<object?> supplied)
         {
             if (supplied.Length != targets.Count)
-                throw new InvalidOperationException(
-                    $"INSERT has {supplied.Length} values but {targets.Count} target columns.");
+                throw new InvalidOperationException("Number of query values and destination fields are not the same.");
 
             var values = new object?[columns.Count];
             var provided = new List<int>();
@@ -2365,20 +2394,39 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
     /// or recomputes it, without ever reading it — so a row whose result cannot be read, a cached error or one ACE
     /// will not evaluate, can still be updated or deleted, as in ACE.</para>
     /// </summary>
-    private void CompleteRows(List<(RowId Id, object?[] Values)[]> joinRows, List<SourceTable> tables, IEnumerable<int> targets)
+    /// <param name="joinRows">The joined rows.</param>
+    /// <param name="tables">The statement's tables.</param>
+    /// <param name="targets">The tables written, each with the columns an UPDATE's SET names of it, or null for a
+    /// DELETE.</param>
+    private void CompleteRows(List<(RowId Id, object?[] Values)[]> joinRows, List<SourceTable> tables,
+        IReadOnlyDictionary<int, HashSet<int>?> targets)
     {
-        int[] pruned = [.. targets.Distinct().Where(t =>
+        int[] pruned = [.. targets.Keys.Where(t =>
             tables[t].Table is { } table && Planning.ColumnPruning.Mask(table.Definition, _readNames) is not null)];
         if (pruned.Length == 0) return;
-        Dictionary<int, bool[]> written = pruned.ToDictionary(ti => ti, ti => tables[ti].Table!.DecodeOnly(
-            tables[ti].Table!.Definition.Columns.Where(c => !c.IsCalculated || _readNames!.Contains(c.Name)).Select(c => c.Index)));
+        // What the table reads of a row to write it, and what this statement's own rules look at besides
+        // (Table.ReadToWrite): the columns the statement names. Neither an UPDATE nor a DELETE reads a long value for
+        // a column that may not be Null or for a CHECK, as ACE's read none; an UPDATE reads one a CHECK names as that
+        // CHECK is evaluated (UpdateRow), and a DELETE holds its CHECKs to no row's values (measured, locking.md §6.5).
+        Dictionary<int, bool[]> written = pruned.ToDictionary(ti => ti, ti =>
+        {
+            Table table = tables[ti].Table!;
+            HashSet<int>? set = targets[ti];
+            // The columns a cascade of this statement may set of a row it is still to write count as set too
+            // (SetChildKey): the table then reads what moving their index entries takes.
+            if (set is not null)
+                foreach (ForeignKey fk in ForeignKeysOf(table.Name).Where(f => f.CascadeUpdate))
+                    set.UnionWith(EndsOf(fk).ChildColumns);
+            return table.ReadToWrite(set, rules: table.Definition.Columns
+                .Where(c => _readNames!.Contains(c.Name)).Select(c => c.Index));
+        });
 
         var done = new HashSet<object?[]>(ReferenceEqualityComparer.Instance);
         foreach (var combo in joinRows)
             foreach (int ti in pruned)
             {
                 if (IsNullExtended(combo[ti]) || !done.Add(combo[ti].Values)) continue;
-                object?[] full = tables[ti].Table!.GetRow(combo[ti].Id, written[ti])
+                object?[] full = tables[ti].Table!.ReadRowToWrite(combo[ti].Id, targets[ti], written[ti])
                     ?? throw new InvalidOperationException($"Row {combo[ti].Id} of '{tables[ti].Table!.Name}' vanished while it was being read.");
                 Array.Copy(full, combo[ti].Values, full.Length);
             }
@@ -2463,6 +2511,7 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
 
     private int Update(UpdateStatement statement)
     {
+        _scalarRunner.OpenSubquerySources(statement);
         var (tables, kinds, ons, groupBases) = ResolveSource(statement.From);
         var columns = tables.SelectMany(t => t.Columns).ToList();
 
@@ -2495,15 +2544,19 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
 
         // Once the SET targets are resolved and before the joined rows are read: ACE refuses a read-only database
         // after a missing table or column and before the values it would write (verified).
-        _database.RefuseIfReadOnly(ReadOnlyWrite.Row);
+        // In the order the FROM names them, as ACE opens the tables it writes (measured).
+        foreach (int ti in targets.Select(t => t.TableIndex).Distinct().Order()) TargetTable(tables, ti).BeginUpdate(joins: tables.Count > 1);
         List<(RowId Id, object?[] Values)[]> joinRows = JoinRows(
             tables, kinds, ons, groupBases, statement.From, statement.Where, asWritten: statement.From is NamedTable, columns);
-        CompleteRows(joinRows, tables, targets.Select(t => t.TableIndex));
+        CompleteRows(joinRows, tables, targets.GroupBy(t => t.TableIndex)
+            .ToDictionary(g => g.Key, HashSet<int>? (g) => [.. g.Select(t => t.Column.Index)]));
 
         // Apply SETs to the shared value arrays; snapshot each touched row's original bytes on first touch.
         var dirty = new Dictionary<(string, RowId), (Table Table, RowId Id, object?[] Original, object?[] Values, List<int> Assigned)>();
         // A null-extended side's value array is the joined row's own, so it keys the new row it becomes.
         var newRows = new Dictionary<object?[], (Table Table, List<int> Provided)>(ReferenceEqualityComparer.Instance);
+        // The joined rows each row to write came from, and which table of them it is.
+        var joinedTo = new Dictionary<(string, RowId), (int TableIndex, List<(RowId Id, object?[] Values)[]> Combos)>();
         var eval = new ExpressionEvaluator(new EvalScope(columns, [], null), _scalarRunner, _parameters, _session);
 
         // Works SETs out over a joined row and puts each result in its target's row. Every SET reads the row as it was
@@ -2519,7 +2572,9 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
 
         foreach (var combo in joinRows)
         {
-            foreach ((int ti, ColumnDef col, _) in targets)
+            // The joined row's tables last named in the FROM first: the order its rows are then locked and written
+            // in, as ACE locks and writes them (measured, two tables and three).
+            foreach ((int ti, ColumnDef col, _) in targets.OrderByDescending(t => t.TableIndex))
             {
                 object?[] shared = combo[ti].Values;
                 if (IsNullExtended(combo[ti]))
@@ -2534,6 +2589,8 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
                     if (!dirty.TryGetValue(key, out var row))
                         dirty[key] = row = (TargetTable(tables, ti), combo[ti].Id, (object?[])shared.Clone(), shared, []);
                     if (!row.Assigned.Contains(col.Index)) row.Assigned.Add(col.Index);
+                    if (!joinedTo.TryGetValue(key, out var joined)) joinedTo[key] = joined = (ti, []);
+                    if (joined.Combos.Count == 0 || !ReferenceEquals(joined.Combos[^1], combo)) joined.Combos.Add(combo);
                 }
             }
             Assign(targets, Flatten(combo, combo.Length), ti => combo[ti].Values);
@@ -2555,8 +2612,78 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         foreach (var (table, id, original, values, assigned) in dirty.Values)
             stillToWrite[(table.Definition.DefinitionPage, id)] = new WaitingRow(original, values, assigned, assign);
 
-        foreach (var (table, id, original, values, assigned) in dirty.Values)
-            UpdateRow(table, id, original, values, stillToWrite, cascaded: false, assigned);
+        // Row by row, as ACE goes (measured, locking.md §7.2): each row's page is locked before the row is written,
+        // and read from the file under the lock, and the row is written before the next row's page is locked. A row
+        // whose page so read is not the one this connection read it of is taken as read, as ACE takes it (measured,
+        // locking.md §6): its WHERE and its SET are evaluated again on it; one that no longer matches is passed over,
+        // its page let go and nothing counted; one that is gone is refused. Each row with the columns the SET names
+        // in it, whether or not the row's values come out changed.
+        int passedOver = 0;
+        // A joined row's rows are one row of the statement: each table's row page is locked, the tables last named in
+        // the FROM first, and then each is written, in that order, as ACE locks and writes them (measured, two tables
+        // and three).
+        int[] written = [.. targets.Select(t => t.TableIndex).Distinct().OrderDescending()];
+        var begun = new HashSet<(string, RowId)>();
+        var locked = new List<((string, RowId) Key, bool ReadAnew, object?[]? AsRead)>();
+        foreach (var joined in joinRows)
+        {
+            locked.Clear();
+            foreach (int ti in written)
+            {
+                var key = (tables[ti].CacheKey, joined[ti].Id);
+                if (!dirty.TryGetValue(key, out var waiting) || !begun.Add(key)) continue;
+                bool readAnew = waiting.Table.LockRow(waiting.Id, out object?[]? asRead, joined: locked.Count > 0);
+                locked.Add((key, readAnew, asRead));
+            }
+            foreach (var (key, readAnew, asRead) in locked) Write(key, readAnew, asRead);
+        }
+
+        void Write((string, RowId) key, bool readAnew, object?[]? asRead)
+        {
+            var (table, id, original, values, assigned) = dirty[key];
+            int tdef = table.Definition.DefinitionPage;
+            if (!readAnew)
+            {
+                UpdateRow(table, id, original, values, stillToWrite, cascaded: false, assigned);
+                return;
+            }
+            if (asRead is null)
+            {
+                table.PassOver(id);
+                throw new InvalidOperationException(ChangedByAnotherUser);
+            }
+            (int ti, var combos) = joinedTo[key];
+            // The key a cascade of an earlier row gave the row while it waited goes with it: the row's SETs read it,
+            // or — the row passed over — it is written as the cascade would have written it.
+            object?[] cascadedTo = stillToWrite[(tdef, id)].Current;
+            int[] folded = [.. Enumerable.Range(0, original.Length).Where(c => !Equals(cascadedTo[c], original[c]))];
+            object?[] row = (object?[])asRead.Clone();
+            foreach (int c in folded) row[c] = cascadedTo[c];
+            var own = targets.Where(t => t.TableIndex == ti).ToList();
+            object?[]? revised = null;
+            foreach (var combo in combos)
+            {
+                var again = ((RowId Id, object?[] Values)[])combo.Clone();
+                again[ti] = (id, asRead);
+                eval.Rebind(Flatten(again, again.Length));
+                if (statement.Where is not null && !eval.IsTrue(statement.Where))
+                {
+                    passedOver++;
+                    continue;
+                }
+                again[ti] = (id, row);
+                Assign(own, Flatten(again, again.Length), _ => revised ??= (object?[])row.Clone());
+            }
+            if (revised is not null)
+            {
+                stillToWrite[(tdef, id)] = new WaitingRow(asRead, revised, assigned, assign);
+                UpdateRow(table, id, asRead, revised, stillToWrite, cascaded: false, assigned);
+                return;
+            }
+            stillToWrite.Remove((tdef, id));
+            if (folded.Length == 0) table.PassOver(id);
+            else UpdateRow(table, id, asRead, row, stillToWrite, cascaded: true);
+        }
 
         var newRowDefaults = new Dictionary<int, RowDefaults>();
         foreach (var (values, (table, provided)) in newRows)
@@ -2566,10 +2693,15 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
             InsertNewRow(table.Name, table, defaults, values, provided);
         }
 
-        int affected = joinRows.Count;
+        int affected = joinRows.Count - passedOver;
         if (_session is not null) _session.RowCount = affected;
         return affected;
     }
+
+    // ACE's 3197, for a row an UPDATE read that another user has deleted by the time it locks the row's page.
+    private const string ChangedByAnotherUser =
+        "The Microsoft Access database engine stopped the process because you and another user are attempting to "
+        + "change the same data at the same time.";
 
     /// <summary>Whether a joined row's entry for a table is the null row an outer join supplies where the table has
     /// no match. Row id 0/0 is never a data row: page 0 is the database header.</summary>
@@ -2597,15 +2729,12 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
 
     private int Delete(DeleteStatement statement)
     {
+        _scalarRunner.OpenSubquerySources(statement);
         var (tables, kinds, ons, groupBases) = ResolveSource(statement.From);
         var columns = tables.SelectMany(t => t.Columns).ToList();
 
         int ti = DeleteTarget(tables, statement.TargetTable);
         Table target = TargetTable(tables, ti);
-        // Once the target is resolved and before the joined rows are read, as ACE refuses a read-only database after
-        // a missing table (verified).
-        _database.RefuseIfReadOnly(ReadOnlyWrite.RowDelete);
-
         // With no WHERE over one table, ACE empties the table in one go rather than row by row — unless an enforced
         // relationship from another table names it as the parent, when it deletes row by row as below; its own
         // relationships alone leave it emptied in one go (both measured, whole-file diff: WholeFileParityProbeTest).
@@ -2614,9 +2743,11 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
         // and a check that fails only once some rows are gone). A table holding a complex column takes this path
         // too, and its values' flat rows stay where they are, owned by no row (verified through DAO and ACE's OLE DB
         // alike). No row is read but to be counted.
+        // ACE takes the table whole to empty it, and where it is not to be had — another user has it open — deletes
+        // row by row after all (measured, locking.md §7.3).
         bool wholeTable = statement.Where is null && statement.From is NamedTable
             && ChildRelationshipsOf(target.Name).All(r => _database.Catalog.Names.Equals(r.Table, target.Name));
-        if (wholeTable && target.Definition.CheckConstraints.Count == 0)
+        if (wholeTable && target.Definition.CheckConstraints.Count == 0 && target.BeginEmptying())
         {
             int rows = target.Rows(target.DecodeOnly([])).Count();
             target.Truncate();
@@ -2624,22 +2755,41 @@ internal sealed class StatementExecutor(JetDatabase database, IReadOnlyDictionar
             return rows;
         }
 
+        // Once the target is resolved and before the joined rows are read, as ACE refuses a read-only database after
+        // a missing table (verified).
+        target.BeginDelete();
         List<(RowId Id, object?[] Values)[]> joinRows = JoinRows(
             tables, kinds, ons, groupBases, statement.From, statement.Where, asWritten: false, columns);
-        CompleteRows(joinRows, tables, [ti]);
+        CompleteRows(joinRows, tables, new Dictionary<int, HashSet<int>?> { [ti] = null });
 
         var deleted = new Dictionary<RowId, object?[]>();
         int withoutRow = 0;
         foreach (var combo in joinRows)
         {
             if (IsNullExtended(combo[ti]))
+            {
                 withoutRow++;
-            else
-                deleted.TryAdd(combo[ti].Id, combo[ti].Values); // one delete per distinct target row
+                continue;
+            }
+            deleted.TryAdd(combo[ti].Id, combo[ti].Values); // one delete per distinct target row
+        }
+
+        // Row by row, as ACE goes (measured, locking.md §7.3): each row's page is locked before the row is deleted, and
+        // read from the file under the lock, and the row is deleted before the next row's page is locked. A row whose
+        // page so read is not the one this connection read it of is taken as read, as ACE takes it (measured,
+        // locking.md §6): one another user changed is deleted as it now is, whether or not it still matches the WHERE
+        // — a DELETE does not ask again, where an UPDATE does — and one another user deleted is counted, nothing
+        // written for it.
+        IEnumerable<(RowId Id, object?[] Values)> Locked()
+        {
+            foreach ((RowId id, object?[] values) in deleted)
+                if (!target.LockRow(id, out object?[]? asRead)) yield return (id, values);
+                else if (asRead is not null) yield return (id, asRead);
+                else target.PassOver(id);
         }
 
         // Delete the distinct target rows and everything ON DELETE CASCADE reaches, children before parents.
-        CascadeDelete(target, deleted.Select(kv => (kv.Key, kv.Value)));
+        CascadeDelete(target, Locked());
 
         int affected = deleted.Count + withoutRow;
         if (_session is not null) _session.RowCount = affected;

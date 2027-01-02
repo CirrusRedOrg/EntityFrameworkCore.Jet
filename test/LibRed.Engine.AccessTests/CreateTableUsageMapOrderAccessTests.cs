@@ -78,7 +78,7 @@ public class CreateTableUsageMapOrderAccessTests(ITestOutputHelper output)
                 command.ExecuteNonQuery();
             }
 
-            using (var db = JetDatabase.Open(libred, readOnly: false))
+            using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery(sql);
 
             string expected = MapLayout(ace), actual = MapLayout(libred);
@@ -97,7 +97,7 @@ public class CreateTableUsageMapOrderAccessTests(ITestOutputHelper output)
     /// data block is.</summary>
     private static string MapLayout(string path)
     {
-        using var channel = PageChannel.Open(path, readOnly: true);
+        using var channel = PageChannel.Open(path, JetOpenMode.Read);
         TableDefinition table = new JetCatalog(channel).FindTable("T")!;
         var definition = new TableDefinition();
         definition.Read(channel, table.DefinitionPage);

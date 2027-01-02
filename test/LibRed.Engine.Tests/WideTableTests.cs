@@ -26,10 +26,10 @@ public class WideTableTests
             for (int i = 0; i < n; i++) ddl.Append($", Col{i} longchar NULL");
             ddl.Append(", CONSTRAINT PK_Wide PRIMARY KEY (Id))");
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                 new QueryEngine(db).ExecuteNonQuery(ddl.ToString());
 
-            using (var db = JetDatabase.Open(path, readOnly: false)) // fresh open: read the (multi-page) definition back
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default)) // fresh open: read the (multi-page) definition back
             {
                 var e = new QueryEngine(db);
                 var t = db.Catalog.Tables.First(x => x.Name == "Wide");
@@ -59,7 +59,7 @@ public class WideTableTests
             for (int i = 0; i < 255; i++) ddl.Append($", Col{i} integer NULL"); // Id + 255 = 256 columns
             ddl.Append(")");
 
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var ex = Assert.Throws<InvalidOperationException>(() => new QueryEngine(db).ExecuteNonQuery(ddl.ToString()));
             Assert.Contains("255", ex.Message);
         }

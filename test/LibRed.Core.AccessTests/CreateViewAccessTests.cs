@@ -24,7 +24,7 @@ public class CreateViewAccessTests
         string path = CopyToTemp();
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateView("LondonCustomers", new ViewSpec(
                     Distinct: false, [new ViewColumnSpec("CustomerID", null), new ViewColumnSpec("CompanyName", null)],

@@ -17,7 +17,7 @@ public class CatalogDateUpdateTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "dateupd-ix-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             db.CreateTable("T", [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
                                  new ColumnSpec("X", JetDataType.Int32, 4, IsFixedLength: true)], primaryKey: ["Id"]);
             (DateTime created, DateTime updated) before = Dates(db, "T");
@@ -38,7 +38,7 @@ public class CatalogDateUpdateTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "dateupd-fk-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             db.CreateTable("P", [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true)], primaryKey: ["Id"]);
             (DateTime created, DateTime updated) before = Dates(db, "P");
 

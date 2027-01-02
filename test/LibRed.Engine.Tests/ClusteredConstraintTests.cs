@@ -78,7 +78,7 @@ public class ClusteredConstraintTests
             string path = TemporaryDatabase.CopyPath(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "clustered-");
             try
             {
-                using (var db = JetDatabase.Open(path, readOnly: false))
+                using (var db = JetDatabase.Open(path, JetOpenMode.Default))
                     new QueryEngine(db).ExecuteNonQuery($"CREATE TABLE T (Id LONG, V TEXT(10), {clause})");
                 using (var db = JetDatabase.Open(path))
                     return db.Catalog.FindTable("T")!.Indexes.OrderBy(i => i.Name).ToArray();

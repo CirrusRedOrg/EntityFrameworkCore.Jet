@@ -140,7 +140,13 @@ ordinary DML it trims the slot down to the pointer, and LibRed does the same —
 growing or shrinking text, a repeated re-relocation, a page fragmented by deletes and re-inserts, or an OLE
 column going from NULL to a value (measured, on ACE x64 and the ACE 2010 runtime on x86).
 
-**A relocated row that grows past its new page moves again**, and the second move is the first one repeated
+**A relocated row goes back to its own slot as soon as it fits there (verified).** An `UPDATE` of the row, and an
+`ALTER COLUMN` that lays the rows again, put it back on its source page whenever the new record fits that page, though
+it would fit where it lies too: the source slot holds the row again, its `0x4000` clear, and the page it leaves keeps a
+zero-length tombstone (`0xC000`) as below. So ACE never leaves a pointer naming a row of its own page. LibRed does the
+same, and reads, updates and deletes a row whose pointer does name its own page.
+
+**A relocated row that fits neither page moves again**, and the second move is the first one repeated
 rather than a chain: the pointer in the source slot is re-aimed at the row's third home, and the page it is
 leaving keeps a **zero-length deleted+overflow tombstone** where the hidden row was, its bytes returned to the
 page. There is never a pointer that points at a pointer.
@@ -183,7 +189,8 @@ LibRed follows relocations through one shared resolver used by scans, index seek
 mutation helpers. It validates that the source begins with a 4-byte pointer, plus the in-file page
 number, target row, page owner, and source/target flag shapes before exposing target bytes;
 malformed pointers — a missing target page among them — fail with `InvalidDataException`. LibRed does
-not set the commit slot: it keeps no user slot of its own (§2.2).
+not set its commit slot to `01 00` on such a read: it writes its slot only around its own page writes
+([page-00 §2.2](page-00-database.md)).
 
 ## 5. Row record format
 

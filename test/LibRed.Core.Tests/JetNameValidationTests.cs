@@ -41,7 +41,7 @@ public class JetNameValidationTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "nv-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var ex = Assert.Throws<ArgumentException>(() => db.CreateTable("T",
                 [new ColumnSpec(new string('c', 100), JetDataType.Int32, 4, IsFixedLength: true)],
                 primaryKey: null));
@@ -56,7 +56,7 @@ public class JetNameValidationTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "nv-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             Assert.Throws<ArgumentException>(() => db.CreateTable("My.Table",
                 [new ColumnSpec("K", JetDataType.Int32, 4, IsFixedLength: true)], primaryKey: ["K"]));
         }
@@ -71,7 +71,7 @@ public class JetNameValidationTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "nv-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var K = new ColumnSpec("K", JetDataType.Int32, 4, IsFixedLength: true);
             string L100 = new('x', 100);
             Assert.Throws<ArgumentException>(() => db.CreateTable("T1", [K], primaryKey: ["K"], primaryKeyName: L100));

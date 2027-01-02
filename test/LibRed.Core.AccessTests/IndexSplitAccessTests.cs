@@ -26,7 +26,7 @@ public class IndexSplitAccessTests(ITestOutputHelper output)
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "libred-splitaccess-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Big",
                     [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
@@ -103,7 +103,7 @@ public class IndexSplitAccessTests(ITestOutputHelper output)
             // 0x09 (page-09), so the natural guess is that an index page is too; it is not, in either engine.
             int Number(string line) => int.Parse(line.Split(' ')[1]);
             int gone = before.Select(Number).Except(after.Select(Number)).Single();
-            using (var channel = LibRed.IO.PageChannel.Open(path, readOnly: true))
+            using (var channel = LibRed.IO.PageChannel.Open(path, JetOpenMode.Read))
                 Assert.Equal((byte)0x04, channel.ReadPage(gone).ReadByte(0));
 
             // No leaf reachable from the root holds nothing, and the chain that remains is consistent: the
@@ -140,7 +140,7 @@ public class IndexSplitAccessTests(ITestOutputHelper output)
 
         using (OleDbConnection connection = OpenOleDb(ace.Path))
             for (int i = 0; i < rows; i++) Exec(connection, $"INSERT INTO Stem (Id, K) VALUES ({i}, '{Key(i)}')");
-        using (var database = JetDatabase.Open(libred.Path, readOnly: false))
+        using (var database = JetDatabase.Open(libred.Path, JetOpenMode.Default))
         {
             Table table = database.OpenTable("Stem");
             for (int i = 0; i < rows; i++) table.Insert([i, Key(i)]);
@@ -150,7 +150,7 @@ public class IndexSplitAccessTests(ITestOutputHelper output)
         using (OleDbConnection connection = OpenOleDb(ace.Path))
             for (int i = 0; i < emptied; i++)
                 Exec(connection, move ? $"UPDATE Stem SET K = '{Key(rows + i)}' WHERE Id = {i}" : $"DELETE FROM Stem WHERE Id = {i}");
-        using (var database = JetDatabase.Open(libred.Path, readOnly: false))
+        using (var database = JetDatabase.Open(libred.Path, JetOpenMode.Default))
         {
             Table table = database.OpenTable("Stem");
             foreach ((RowId id, object?[] values) in table.Rows().WithIds().ToList().OrderBy(r => (int)r.Values[0]!))
@@ -178,7 +178,7 @@ public class IndexSplitAccessTests(ITestOutputHelper output)
 
     private static Dictionary<int, byte[]> IndexPages(string path, string table)
     {
-        using var channel = LibRed.IO.PageChannel.Open(path, readOnly: true);
+        using var channel = LibRed.IO.PageChannel.Open(path, JetOpenMode.Read);
         int owner = new LibRed.Catalog.JetCatalog(channel).FindTable(table)!.DefinitionPage;
         var pages = new Dictionary<int, byte[]>();
         for (int page = 1; page < channel.PageCount; page++)
@@ -207,7 +207,7 @@ public class IndexSplitAccessTests(ITestOutputHelper output)
 
     private static void LibRedBuild(string path)
     {
-        using var database = JetDatabase.Open(path, readOnly: false);
+        using var database = JetDatabase.Open(path, JetOpenMode.Default);
         database.CreateTable("Shape",
             [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
              new ColumnSpec("T", JetDataType.Text, 120, IsFixedLength: false)],
@@ -218,7 +218,7 @@ public class IndexSplitAccessTests(ITestOutputHelper output)
 
     private static void LibRedEmptyLowLeaf(string path)
     {
-        using var database = JetDatabase.Open(path, readOnly: false);
+        using var database = JetDatabase.Open(path, JetOpenMode.Default);
         var table = database.OpenTable("Shape");
         foreach ((RowId id, object?[] values) in table.Rows().WithIds().ToList())
         {
@@ -232,7 +232,7 @@ public class IndexSplitAccessTests(ITestOutputHelper output)
     /// misses.</summary>
     private static void AssertChainIsIntact(string path, string table, string? index = null)
     {
-        using var channel = LibRed.IO.PageChannel.Open(path, readOnly: true);
+        using var channel = LibRed.IO.PageChannel.Open(path, JetOpenMode.Read);
         TableDefinition definition = new LibRed.Catalog.JetCatalog(channel).FindTable(table)!;
         IndexDef def = definition.Indexes.First(i => index is null ? i.IsPrimaryKey : i.Name == index);
 
@@ -269,7 +269,7 @@ public class IndexSplitAccessTests(ITestOutputHelper output)
     /// pointers, walked from the root so node pages are reported as well as leaves.</summary>
     private static List<string> Describe(string path, string table)
     {
-        using var channel = LibRed.IO.PageChannel.Open(path, readOnly: true);
+        using var channel = LibRed.IO.PageChannel.Open(path, JetOpenMode.Read);
         TableDefinition definition = new LibRed.Catalog.JetCatalog(channel).FindTable(table)!;
         IndexDef def = definition.Indexes.First(i => i.IsPrimaryKey);
 
@@ -312,7 +312,7 @@ public class IndexSplitAccessTests(ITestOutputHelper output)
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "libred-splitstale-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Big",
                     [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),
@@ -321,8 +321,8 @@ public class IndexSplitAccessTests(ITestOutputHelper output)
                 db.OpenTable("Big").Insert([1, "r1"]);
             }
 
-            using (var splitter = JetDatabase.Open(path, readOnly: false))
-            using (var stale = JetDatabase.Open(path, readOnly: false))
+            using (var splitter = JetDatabase.Open(path, JetOpenMode.Default))
+            using (var stale = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 stale.OpenTable("Big");                          // its catalog loads while the root is one leaf
                 var t = splitter.OpenTable("Big");

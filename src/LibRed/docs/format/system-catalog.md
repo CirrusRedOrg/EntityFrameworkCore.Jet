@@ -402,8 +402,12 @@
   > verbatim. So a Random AutoNumber is effectively an AutoNumber column carrying the unquoted `GenUniqueID()`
   > default. **LibRed creates and inserts these**: `CREATE TABLE ( Id COUNTER DEFAULT GenUniqueID(), … )`
   > persists the `GenUniqueID()` default to the column's LvProp (byte-identical to a UI/ACE-authored one, so ACE reads it as a Random AutoNumber), and
-  > on insert LibRed assigns a random non-zero Int32 per row instead of the sequential counter, leaving the TDEF
-  > high-water (`0x14`) unadvanced (as ACE does). `ColumnDef.IsRandomAutoNumber` gates this off the default text.
+  > on insert the row takes a random non-zero Int32 in place of the counter's value. **The TDEF high-water (`0x14`)
+  > counts all the same**: ACE moves it on by the increment for each id it draws — two `INSERT`s take it from 0 to 2 —
+  > sets it to a value the statement names (77, and then −5: the last one named, whichever way it lies), and draws
+  > on from there (78; −4); it is written early in a transaction as a sequential AutoNumber's is
+  > ([locking §8.3](locking.md#83-the-early-write-inside-an-explicit-transaction)). LibRed counts the same for a drawn id, and for a named one by its sequential rule
+  > (it does not lower the counter). `ColumnDef.IsRandomAutoNumber` gates this off the default text.
   > A **plain (non-AutoNumber) `LONG DEFAULT GenUniqueID()`** column works too: `GenUniqueID()` is a real
   > evaluable function in LibRed's expression evaluator (a random non-zero Int32), so an omitted value defaults to
   > a random Long while a supplied value is kept — matching ACE, which reads and applies a LibRed-written one.

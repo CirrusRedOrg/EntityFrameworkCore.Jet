@@ -134,7 +134,7 @@ public partial class ComplexColumnCreationAccessTests(ITestOutputHelper output)
             });
 
             int registryPage, counterOffset, pageSize;
-            using (var db = JetDatabase.Open(path, readOnly: true))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Read))
             {
                 registryPage = db.Catalog.FindTable("MSysComplexColumns")!.DefinitionPage;
                 counterOffset = db.Format.TdefLastAutoNumberOffset;
@@ -162,7 +162,7 @@ public partial class ComplexColumnCreationAccessTests(ITestOutputHelper output)
                 Invoke(rs, "Close");
             });
 
-            using (var db = JetDatabase.Open(path, readOnly: true))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Read))
             {
                 ColumnDef x = db.Catalog.FindTable("P")!.FindColumn("X")!;
                 Assert.Equal(expectedId, x.ComplexId);
@@ -206,7 +206,7 @@ public partial class ComplexColumnCreationAccessTests(ITestOutputHelper output)
             libredPath = TemporaryDatabase.CopyPath(seed, "complex-parity-lib-");
 
             Dao(engine!, daoPath, dao);
-            using (var lib = JetDatabase.Open(libredPath, readOnly: false)) libred(lib);
+            using (var lib = JetDatabase.Open(libredPath, JetOpenMode.Default)) libred(lib);
 
             string[] names = [.. columns.Select(c => c.Name)];
             (byte[] daoBytes, HashSet<int> daoCatalog, string daoRows, int pageSize) = Snapshot(daoPath, owner, names);
@@ -238,7 +238,7 @@ public partial class ComplexColumnCreationAccessTests(ITestOutputHelper output)
     // LibRed adds a value to the column it created, and ACE reads it back through the column's sub-field.
     private void ReadBackThroughAce(string path, string owner, string name, int daoType)
     {
-        using (var db = JetDatabase.Open(path, readOnly: false))
+        using (var db = JetDatabase.Open(path, JetOpenMode.Default))
         {
             Storage.Table table = db.OpenTable(owner);
             if (!table.Rows().Any()) table.Insert(new object?[table.Definition.Columns.Count]);
@@ -275,7 +275,7 @@ public partial class ComplexColumnCreationAccessTests(ITestOutputHelper output)
         string path, string owner, string[] columns)
     {
         byte[] bytes = File.ReadAllBytes(path);
-        using var db = JetDatabase.Open(path, readOnly: true);
+        using var db = JetDatabase.Open(path, JetOpenMode.Read);
         JetFormatBase format = db.Format;
         int pageSize = format.PageSize;
         int msysObjects = db.Catalog.FindTable("MSysObjects")!.DefinitionPage;

@@ -22,7 +22,7 @@ public class DeleteAccessTests(ITestOutputHelper output) : TempDatabaseTest
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "del-ace-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("T",
                     [new("Id", JetDataType.Int32, 4, IsFixedLength: true), new("N", JetDataType.Int32, 4, IsFixedLength: true)],
@@ -72,7 +72,7 @@ public class DeleteAccessTests(ITestOutputHelper output) : TempDatabaseTest
             Exec(connection, "DELETE FROM Shape WHERE Id < 700");
 
         string libred = TemporaryDatabase.CopyPath(start, "del-reclaim-lib-");
-        using (var database = JetDatabase.Open(libred, readOnly: false))
+        using (var database = JetDatabase.Open(libred, JetOpenMode.Default))
         {
             var table = database.OpenTable("Shape");
             foreach ((RowId id, object?[] values) in table.Rows().WithIds().ToList())
@@ -103,7 +103,7 @@ public class DeleteAccessTests(ITestOutputHelper output) : TempDatabaseTest
         }
 
         int[] owned;
-        using (var database = JetDatabase.Open(path, readOnly: false))
+        using (var database = JetDatabase.Open(path, JetOpenMode.Default))
         {
             var table = database.OpenTable("Shape");
             owned = [.. new UsageMap(database.Channel, table.Definition).DataPages()];
@@ -147,7 +147,7 @@ public class DeleteAccessTests(ITestOutputHelper output) : TempDatabaseTest
         int[] nullRows = [3, 7, 11];
         using var native = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "del-ignore-ace-");
         if (type == "DATETIME2")
-            using (var db = JetDatabase.Open(native.Path, readOnly: false)) db.EnsureFormatAtLeast(Formats.JetVersion.Version17_2019);
+            using (var db = JetDatabase.Open(native.Path, JetOpenMode.Default)) db.EnsureFormatAtLeast(Formats.JetVersion.Version17_2019);
         using (var connection = OpenOleDb(native.Path))
         {
             Exec(connection, $"CREATE TABLE T (Id LONG, K {type}, K2 LONG)");
@@ -164,7 +164,7 @@ public class DeleteAccessTests(ITestOutputHelper output) : TempDatabaseTest
         int[] deleted = [7, 1, 3, 2, 11, 4, 5];
         using (var connection = OpenOleDb(native.Path))
             foreach (int id in deleted) Exec(connection, $"DELETE FROM T WHERE Id={id}");
-        using (var db = JetDatabase.Open(managed.Path, readOnly: false))
+        using (var db = JetDatabase.Open(managed.Path, JetOpenMode.Default))
         {
             Table table = db.OpenTable("T");
             int idColumn = table.Definition.RequireColumn("Id").Index;

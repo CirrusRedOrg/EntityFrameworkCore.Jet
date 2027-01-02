@@ -72,6 +72,66 @@ public class ReferentialActionAccessTests(ITestOutputHelper output) : TempDataba
         Assert.Equal(aceRows, libredRows);
     }
 
+    // A child row's reference is checked by the relationship's outgoing block in the child's definition: with that
+    // block's relationship byte made a plain index's, in a file ACE built and whose MSysRelationships still lists the
+    // relationship as enforced, ACE writes a child row with no parent, and so does LibRed; the parent's side, whose
+    // incoming block stands, still refuses in both.
+    [Fact]
+    public void A_child_row_is_checked_by_its_relationship_block_in_ace_and_in_libred()
+    {
+        string[] build =
+        [
+            "CREATE TABLE P (Id LONG CONSTRAINT pkP PRIMARY KEY, N LONG)",
+            "CREATE TABLE C (Id LONG CONSTRAINT pkC PRIMARY KEY, Pid LONG, CONSTRAINT fkCP FOREIGN KEY (Pid) REFERENCES P (Id))",
+            "INSERT INTO P VALUES (1, 1)",
+            "INSERT INTO P VALUES (2, 2)",
+            "INSERT INTO C VALUES (1, 1)",
+        ];
+        string[] statements =
+        [
+            "INSERT INTO C VALUES (50, 99)",
+            "UPDATE C SET Pid = 98 WHERE Id = 1",
+            "INSERT INTO C VALUES (51, 2)",
+            "DELETE FROM P WHERE Id = 2",
+        ];
+        string built = Apply(build, throughAce: true);
+        using (OleDbConnection whole = AceTestDatabase.Open(built))
+        {
+            using OleDbCommand orphan = whole.CreateCommand();
+            orphan.CommandText = statements[0];
+            Assert.Throws<OleDbException>(() => orphan.ExecuteNonQuery());   // the relationship as ACE built it
+        }
+        OleDbConnection.ReleaseObjectPool();
+        LibRed.Core.Tests.TestDatabases.MakeRelationshipBlockPlain(built, "C", "fkCP");
+
+        string ace = TemporaryDatabase.CopyPath(built, "refblock-ace-");
+        string libred = TemporaryDatabase.CopyPath(built, "refblock-lib-");
+        var aceOutcome = new List<string>();
+        using (OleDbConnection connection = AceTestDatabase.Open(ace))
+            foreach (string statement in statements)
+            {
+                using OleDbCommand command = connection.CreateCommand();
+                command.CommandText = statement;
+                try { aceOutcome.Add(command.ExecuteNonQuery().ToString(System.Globalization.CultureInfo.InvariantCulture)); }
+                catch (OleDbException) { aceOutcome.Add("refused"); }
+            }
+        var libredOutcome = new List<string>();
+        using (var db = JetDatabase.Open(libred, JetOpenMode.Default))
+        {
+            var engine = new QueryEngine(db);
+            foreach (string statement in statements)
+                try { libredOutcome.Add(engine.ExecuteNonQuery(statement).ToString(System.Globalization.CultureInfo.InvariantCulture)); }
+                catch (InvalidOperationException) { libredOutcome.Add("refused"); }
+        }
+        output.WriteLine($"ACE    [{string.Join(", ", aceOutcome)}]");
+        output.WriteLine($"LibRed [{string.Join(", ", libredOutcome)}]");
+
+        Assert.Equal(["1", "1", "1", "refused"], aceOutcome);
+        Assert.Equal(aceOutcome, libredOutcome);
+        Assert.Equal("1,98 | 50,99 | 51,2", Read(ace, "SELECT Id, Pid FROM C ORDER BY Id"));
+        Assert.Equal(Read(ace, "SELECT Id, Pid FROM C ORDER BY Id"), Read(libred, "SELECT Id, Pid FROM C ORDER BY Id"));
+    }
+
     // A Null in a relationship's key is a value like any other: a partly Null child needs a parent Null in the same column,
     // an all-Null child needs none, and deleting a parent with a Null in its key, or changing it, applies the rule to its
     // children. Each engine takes or refuses the same statements and leaves the same rows.
@@ -225,7 +285,7 @@ public class ReferentialActionAccessTests(ITestOutputHelper output) : TempDataba
         }
         else
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
             foreach (string statement in statements) Run(() => engine.ExecuteNonQuery(statement));
         }

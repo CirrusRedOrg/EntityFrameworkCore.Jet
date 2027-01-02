@@ -11,9 +11,10 @@ namespace LibRed.IO;
 /// lock per page forever and leaked millions of them.) Distinct pages almost never collide, and a lock is only
 /// taken on the rare cache-miss read and on writes, so occasional false sharing is immaterial.</para>
 ///
-/// <para>This is the reference reader/writer behaviour; the cross-process byte-range managers reproduce it
-/// against the same seam. It provides no cross-process coordination and none with Access — that is the later,
-/// file-based work (<c>docs/design/transactions.md</c>).</para>
+/// <para>It coordinates the handles of this process only. The locks other users see — other processes, Access, and
+/// the other channels of this process as Jet users — are ACE's byte-range locks on the lock file, which
+/// <see cref="PageChannel"/> takes through <see cref="JetUserRegistration"/> and not through this seam
+/// (<c>docs/format/locking.md</c>, <c>docs/design/transactions.md</c>).</para>
 /// </summary>
 public sealed class MonitorLockManager : ILockManager, IDisposable
 {

@@ -35,7 +35,7 @@ public class AutoNumberSeedTests
                 Exec("INSERT INTO Table1 (Field1, Field2) VALUES (3, 'C')");   // explicit lower value
             }
 
-            using (var db = JetDatabase.Open(path, readOnly: true))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Read))
                 Assert.Equal(3, HighWater(db, "Table1"));   // ACE took the last-inserted value, not the max (6)
 
             // The next auto insert re-derives 3+1=4 → collides with the existing row 4.
@@ -55,7 +55,7 @@ public class AutoNumberSeedTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "lrr-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("T",
                     [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true, IsAutoNumber: true),
@@ -84,7 +84,7 @@ public class AutoNumberSeedTests
         string path = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "c2i-");
         try
         {
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("T",
                     [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true, IsAutoNumber: true),
@@ -131,7 +131,7 @@ public class AutoNumberSeedTests
         string libPath = TemporaryDatabase.CopyPath(TestDatabases.NorthwindAccdb, "i2c-lib-");
         try
         {
-            using (var db = JetDatabase.Open(libPath, readOnly: false))
+            using (var db = JetDatabase.Open(libPath, JetOpenMode.Default))
             {
                 db.CreateTable("T",
                     [new ColumnSpec("Id", JetDataType.Int32, 4, IsFixedLength: true),   // plain int, not a counter

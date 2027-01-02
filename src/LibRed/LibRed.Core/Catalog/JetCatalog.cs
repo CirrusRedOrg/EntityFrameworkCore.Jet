@@ -371,8 +371,9 @@ public sealed class JetCatalog
         collation.IsIndexKeyEncodable ? JetTextComparer.ForNames(collation) : StringComparer.OrdinalIgnoreCase;
 
     /// <summary>MSysObjects' own definition, read from the TDEF page page 0's catalog root names — what every
-    /// catalog lookup reads it by.</summary>
-    private TableDefinition MSysObjects
+    /// catalog lookup reads it by. Needs no index of its own: the bootstrap reads it before its first index is
+    /// written.</summary>
+    internal TableDefinition MSysObjects
     {
         get
         {
@@ -652,6 +653,58 @@ public sealed class JetCatalog
 
     /// <summary>User (non-system) tables only.</summary>
     public IEnumerable<TableDefinition> UserTables => Tables.Where(t => !t.IsSystem);
+
+    /// <summary>Reads MSysObjects whole — its row pages and its indexes' pages — as a Jet user connects, so that the
+    /// connection holds the catalog as the file had it then: an object another user creates afterwards is not found
+    /// until the connection's poll has seen that user's slot move, as an ACE connection, which reads its catalog as it
+    /// connects, does not find it (measured, ACE 16, a connection of the process that had run nothing: a table created
+    /// after it connected gave 3078 until its poll).</summary>
+    internal void ReadAtConnect()
+    {
+        TableDefinition mo = MSysObjects;
+        foreach (object?[] _ in new Table(_channel, mo, this, databaseCollation: null).Rows(new bool[mo.Columns.Count])) { }
+        var maps = new UsageMap(_channel, mo);
+        foreach (IndexDef index in mo.RealIndexes)
+            if (index.UsageMap.Page != 0)
+                foreach (int page in maps.PagesInMap(index.UsageMap.Row, index.UsageMap.Page))
+                    _channel.ReadPageShared(page);
+    }
+
+    // How many real indexes each table had as a statement of this connection first opened it since the connection's
+    // cache was last dropped (PageCache.Drops), by definition page.
+    private readonly Dictionary<int, int> _indexesAsOpened = [];
+    private long _indexesAsOpenedDrops;
+
+    /// <summary>A statement of a Jet user opens <paramref name="table"/>, as its definition page read under the table
+    /// lock has it. A table that has gained a real index since the connection first opened it — another user's
+    /// <c>CREATE INDEX</c>, or a relationship that gave the table an index — is refused with ACE's 3159 to every
+    /// statement but one that opens it <paramref name="toInsert"/>, until the connection's poll drops its cache or the
+    /// connection changes the table's design itself (<see cref="Redesigning"/>).</summary>
+    /// <remarks>Measured, ACE 16, two connections: after the other's <c>CREATE INDEX</c>, and its
+    /// <c>ADD CONSTRAINT … FOREIGN KEY</c> on the child, every <c>SELECT</c>, <c>UPDATE</c> and <c>DELETE</c> of the
+    /// table fails with 3159 and an <c>INSERT</c> goes ahead, writing the new index, until the poll; a table the
+    /// connection had not opened, a relationship's parent (no index gained), a table that lost an index or gained a
+    /// column are not refused; the connection's own <c>CREATE TABLE</c> changes nothing, and its own
+    /// <c>CREATE INDEX</c> on the table ends the refusal.</remarks>
+    internal void Opening(TableDefinition table, bool toInsert)
+    {
+        if (_channel.UserNumber is null) return;
+        long drops = _channel.CacheDrops;
+        if (drops != _indexesAsOpenedDrops)
+        {
+            _indexesAsOpened.Clear();
+            _indexesAsOpenedDrops = drops;
+        }
+        int indexes = table.RealIndexes.Count();
+        if (_indexesAsOpened.TryAdd(table.DefinitionPage, indexes) || indexes <= _indexesAsOpened[table.DefinitionPage] || toInsert)
+            return;
+        throw new InvalidOperationException("Not a valid bookmark.");
+    }
+
+    /// <summary>This connection is about to change the design of the table whose definition is on
+    /// <paramref name="definitionPage"/>: it reads the table anew for that, and its next open is its first
+    /// (<see cref="Opening"/>).</summary>
+    internal void Redesigning(int definitionPage) => _indexesAsOpened.Remove(definitionPage);
 
     /// <summary>The table called <paramref name="name"/>, or null when that name is not a table's.</summary>
     public TableDefinition? FindTable(string name) => FindObject(name) as TableDefinition;
@@ -1534,12 +1587,24 @@ public sealed class JetCatalog
         _ => "TEXT",
     };
 
+    /// <summary>ACE's 3011, for an object the connection's catalog names whose definition is no longer in the file.</summary>
+    internal static InvalidOperationException Gone(string name) => new(
+        $"The Microsoft Access database engine could not find the object '{name}'. Make sure the object exists and "
+        + $"that you spell its name and the path name correctly. If '{name}' is not a local object, check your network "
+        + "connection or contact the server administrator.");
+
     /// <summary>Builds a <see cref="TableDefinition"/> straight from a TDEF page, without its catalog row — what every
     /// catalog lookup builds on, and what database creation and an index back-fill use to read a table they
     /// already know the page of.</summary>
     internal TableDefinition ReadTableDefinition(int definitionPage, string name, bool isSystem, out bool reused,
         TableDefinition.DdlMetadata? previous = null)
     {
+        // A Jet user's catalog can be behind the file: a table another user has dropped is still named by it until the
+        // connection's poll, and its definition page, once read again, is no table's any more. ACE's 3011 (measured:
+        // SELECT, INSERT, UPDATE and DELETE alike on a table another connection dropped, until the poll).
+        if (_channel.UserNumber is not null
+            && PageHeader.ReadType(_channel.ReadPageShared(definitionPage).Span) == PageType.ReleasedTableDefinition)
+            throw Gone(name);
         var definition = new TableDefinition { Name = name, IsSystem = isSystem, Names = Names };
         reused = definition.Read(_channel, definitionPage, previous);
         // The catalog reads these three by column name. A page that decodes as a table but lacks one of their
@@ -1602,8 +1667,18 @@ public sealed class JetCatalog
             Set(msysObjects, values, "LvProp", inserter.StorePackedLongValue(
                 msysObjects.RequireColumn("LvProp").ColumnId, properties));
 
-        inserter.Insert(values, updateIndexes: true);
+        // The (ParentId, Name) index is asked for the name under the write's locks, so a name another user has taken
+        // since this connection last read the catalog is refused here, as ACE refuses it (measured: a CREATE TABLE of a
+        // name another connection created before this one's poll fails with 3010).
+        try { inserter.Insert(values, updateIndexes: true); }
+        catch (ConstraintViolationException taken) when (!taken.IsPrimaryKey) { throw NameTaken(name, type, parentId); }
     }
+
+    /// <summary>ACE's refusal of an object's name its container already holds: a relationship's or a CHECK's, a
+    /// table's, and any other object's.</summary>
+    internal static SchemaObjectExistsException NameTaken(string name, ObjectType type, int parentId) =>
+        parentId == RelationshipContainerParentId ? SchemaEditor.RelationshipNameTaken(name)
+        : new($"{(type == ObjectType.Table ? "Table" : "Object")} '{name}' already exists.", name);
 
     /// <summary>Inserts one <c>MSysACEs</c> row into <paramref name="msysAces"/>: <paramref name="sid"/>'s
     /// <paramref name="acm"/> on the object, inheritable by what is created in it or not, maintaining whatever
@@ -1709,7 +1784,7 @@ public sealed class JetCatalog
     /// </summary>
     internal void CreateCheckObject(string name, string table, string expression, string reads)
     {
-        int id = ReserveObjectId(name, JetCatalog.RelationshipContainerParentId);
+        int id = ReserveObjectId(name, ObjectType.CheckConstraint, JetCatalog.RelationshipContainerParentId);
         InsertObjectRow(_channel, RequireTable("MSysObjects"), name, id, ObjectType.CheckConstraint,
             JetCatalog.RelationshipContainerParentId, (int)ObjectAttributes.QueryDef, owner: null, properties: null,
             [("Connect", expression), ("Database", reads), ("ForeignName", table + "\0")]);
@@ -1720,7 +1795,7 @@ public sealed class JetCatalog
     /// distinguish view / append / data-definition.</summary>
     private int AllocateObject(string name, ObjectType type, int parentId, int flags)
     {
-        int nextId = ReserveObjectId(name, parentId);
+        int nextId = ReserveObjectId(name, type, parentId);
         AddObjectRow(name, nextId, type, parentId, flags);
         AddPermissionRows(nextId, parentId, inheritable: false);
         return nextId;
@@ -1728,17 +1803,14 @@ public sealed class JetCatalog
 
     /// <summary>The next free high-bit object id for an object named <paramref name="name"/> in container
     /// <paramref name="parentId"/>, once the name is found free there.</summary>
-    private int ReserveObjectId(string name, int parentId)
+    private int ReserveObjectId(string name, ObjectType type, int parentId)
     {
         // A name must be free within the object's own container — the rule MSysObjects' unique (ParentId, Name)
         // index states, and the one ACE applies (measured): a query collides with a table, a query or a linked
         // table, all in the Tables container, and not with a form, report, macro, module, relationship, database
         // document or container; a relationship or CHECK constraint with another relationship or CHECK, and not
         // with a table.
-        if (FindObjectRow(parentId, name) is not null)
-            throw parentId == JetCatalog.RelationshipContainerParentId
-                ? SchemaEditor.RelationshipNameTaken(name)
-                : new SchemaObjectExistsException($"Object '{name}' already exists.", name);
+        if (FindObjectRow(parentId, name) is not null) throw NameTaken(name, type, parentId);
 
         // The next free negative id: one past the highest in use.
         TableDefinition msysObjects = RequireTable("MSysObjects");

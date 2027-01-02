@@ -16,7 +16,7 @@ public class TransactionFailureRecoveryTests
             Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "update-undo-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var specs = new List<Catalog.ColumnSpec>
             {
                 new("Id", Catalog.JetDataType.Int32, 4, IsFixedLength: true),
@@ -58,8 +58,8 @@ public class TransactionFailureRecoveryTests
         string path = Fresh("growth-conflict-");
         try
         {
-            using var first = PageChannel.Open(path, readOnly: false);
-            using var second = PageChannel.Open(path, readOnly: false);
+            using var first = PageChannel.Open(path, JetOpenMode.Default);
+            using var second = PageChannel.Open(path, JetOpenMode.Default);
             int originalCount = first.PageCount;
 
             first.BeginTransaction();
@@ -85,6 +85,8 @@ public class TransactionFailureRecoveryTests
             WriteMarker(second, retryPage, 0x22);
             second.CommitTransaction();
 
+            // The first reads what the second appended once it has read the commit slots, as at its poll.
+            first.Poll();
             Assert.Equal(originalCount + 2, first.PageCount);
             Assert.Equal(0x11, first.ReadPage(firstPage).Span[100]);
             Assert.Equal(0x22, first.ReadPage(retryPage).Span[100]);
@@ -99,7 +101,7 @@ public class TransactionFailureRecoveryTests
         try
         {
             byte[] before = File.ReadAllBytes(path);
-            using (var channel = PageChannel.Open(path, readOnly: false))
+            using (var channel = PageChannel.Open(path, JetOpenMode.Default))
             {
                 channel.BeginTransaction();
                 int page = channel.Allocator.Append();
@@ -120,7 +122,7 @@ public class TransactionFailureRecoveryTests
         {
             byte[] before = File.ReadAllBytes(path);
             var locks = new FailOnceOnSecondExclusiveLockManager();
-            using (var channel = PageChannel.Open(path, readOnly: false, locks: locks))
+            using (var channel = PageChannel.Open(path, JetOpenMode.Default, locks: locks))
             {
                 channel.BeginTransaction();
                 WriteMarker(channel, 5, 0x51);
@@ -144,7 +146,7 @@ public class TransactionFailureRecoveryTests
         {
             int originalLength = checked((int)new FileInfo(path).Length);
             var locks = new FailOnceOnSecondExclusiveLockManager();
-            using (var channel = PageChannel.Open(path, readOnly: false, locks: locks))
+            using (var channel = PageChannel.Open(path, JetOpenMode.Default, locks: locks))
             {
                 channel.BeginTransaction();
                 int firstPage = channel.Allocator.Append();

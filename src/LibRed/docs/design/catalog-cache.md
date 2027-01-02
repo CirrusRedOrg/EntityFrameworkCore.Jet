@@ -35,14 +35,20 @@ the current page.
   change (`JetCatalog.Invalidate` → `PageChannel.MarkSchemaChanged`). The current implementation then revalidates
   each entry against its catalog-row and TDEF page images; the accepted direction is the simpler rule of dropping
   the DDL cache wholesale on any schema change.
-- **Another process's writes** are not yet seen at all while LibRed holds the file open: the page cache is
-  discarded only when the last handle closes, and the DDL cache is only as fresh as the page cache. Detecting them
-  belongs to the multi-user locking work — page 0's commit bytes (`0xE00`) say that another user has committed,
-  which drops the affected pages and, on a schema change, the DDL cache.
+- **Another process's writes** are seen through page 0's commit slots (`0xE00`): every user ends each batch of
+  page writes by moving its own slot. A registered LibRed user (Windows) has a page cache of its own, reads
+  MSysObjects whole as it connects, and reads the slot table every 5 seconds from its open, as ACE's does; when a
+  slot other than its own has moved it drops every cached page image and marks the schema changed — coarse, since
+  a slot says that a user wrote, not what — so the DDL cache revalidates against fresh pages
+  ([locking.md §9](../format/locking.md#9-seeing-other-users-commits)). Until then it has the catalog as it read it: a table another connection
+  creates is not found, and one it drops is still named, its definition page — read from the file under each newly
+  taken table lock — no longer a table's (ACE's 3011). An exclusive handle does not look, having nobody to look
+  for; handles that are no Jet user (off Windows) share one cache and see each other's changes at once.
 
 ## Locking (future)
 
-Once LibRed takes ACE's locks, an insert locks the table's definition page before its single read and holds the
-lock until the transaction's commit has written that page. Releasing it earlier would let the next user read the
-old counters, because the deferred-write overlay keeps the new ones in memory until commit. See
-[transactions.md](transactions.md).
+LibRed writes its commit slot, watches the others', and takes ACE's page write lock on each page it writes — the
+definition page included, from its first write of it until the batch that writes it ends. It takes ACE's table
+locks — the table a statement opens is the one its definition page, read from the file under the lock, says it is —
+and an insert into a table with an AutoNumber locks the definition page *before* it reads the counters, and reads
+them from the file under the lock ([locking.md §6.2](../format/locking.md#62-page-write-locks-region-2)). See [transactions.md](transactions.md).

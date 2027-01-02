@@ -69,7 +69,7 @@ public class LvPropStorageAccessTests(ITestOutputHelper output) : TempDatabaseTe
     /// <summary>How table <paramref name="table"/>'s blob is stored, and its length.</summary>
     private static string Stored(string path, string table)
     {
-        using var database = JetDatabase.Open(path, readOnly: true);
+        using var database = JetDatabase.Open(path, JetOpenMode.Read);
         Table objects = database.OpenTable("MSysObjects");
         TableDefinition definition = objects.Definition;
         int name = definition.RequireColumn("Name").Index, lvProp = definition.RequireColumn("LvProp").Index;
@@ -96,7 +96,7 @@ public class LvPropStorageAccessTests(ITestOutputHelper output) : TempDatabaseTe
 
     private static void LibRedRun(string path, string sql)
     {
-        using var database = JetDatabase.Open(path, readOnly: false);
+        using var database = JetDatabase.Open(path, JetOpenMode.Default);
         new QueryEngine(database).ExecuteNonQuery(sql);
     }
 }

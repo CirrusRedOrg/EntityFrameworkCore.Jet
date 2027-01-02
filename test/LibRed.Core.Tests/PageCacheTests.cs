@@ -22,8 +22,8 @@ public class PageCacheTests
         string path = CopyNorthwind("coherence");
         try
         {
-            using var writer = PageChannel.Open(path, readOnly: false);
-            using var reader = PageChannel.Open(path, readOnly: false);
+            using var writer = PageChannel.Open(path, JetOpenMode.Default);
+            using var reader = PageChannel.Open(path, JetOpenMode.Default);
 
             const int page = 1; // any existing non-page-0 page; we only compare raw bytes
             byte[] original = reader.ReadPage(page).Span.ToArray(); // reader caches the current image
@@ -32,8 +32,14 @@ public class PageCacheTests
             mutated[0x40] ^= 0xFF; // flip a byte well past the page header so nothing rejects the write
             writer.WritePage(page, mutated);
 
-            // The reader had this page cached from its earlier read. With a shared pool it now sees the write;
-            // with independent caches it would still return the stale `original`.
+            // The reader had this page cached from its earlier read. Channels that are no Jet user share one pool, and
+            // it now sees the write. A Jet user has a pool of its own, as each ACE connection has (measured,
+            // locking.md §5.3): it reads the page as cached until its poll has seen the writer's slot move.
+            if (reader.UserNumber is not null)
+            {
+                Assert.Equal(original, reader.ReadPage(page).Span.ToArray());
+                TestDatabases.AwaitPoll(() => reader.ReadPage(page).Span.SequenceEqual(mutated));
+            }
             byte[] seen = reader.ReadPage(page).Span.ToArray();
             Assert.Equal(mutated, seen);
         }
@@ -60,13 +66,16 @@ public class PageCacheTests
         {
             const int page = 1;
             byte[] mutated;
-            using (var writer = PageChannel.Open(path, readOnly: false))
-            using (var reader = PageChannel.Open(variant, readOnly: false))
+            using (var writer = PageChannel.Open(path, JetOpenMode.Default))
+            using (var reader = PageChannel.Open(variant, JetOpenMode.Default))
             {
                 mutated = reader.ReadPage(page).Span.ToArray(); // the reader caches the current image
                 mutated[0x40] ^= 0xFF;
                 writer.WritePage(page, mutated);
 
+                // A Jet user on the same file reads the write once its poll has seen the writer's slot move (above).
+                if (sameFile && reader.UserNumber is not null)
+                    TestDatabases.AwaitPoll(() => reader.ReadPage(page).Span.SequenceEqual(mutated));
                 Assert.Equal(sameFile, reader.ReadPage(page).Span.SequenceEqual(mutated));
             }
 
@@ -88,7 +97,7 @@ public class PageCacheTests
         string path = CopyNorthwind("rollback");
         try
         {
-            using var ch = PageChannel.Open(path, readOnly: false);
+            using var ch = PageChannel.Open(path, JetOpenMode.Default);
             const int page = 1;
             byte[] original = ch.ReadPage(page).Span.ToArray();
 
@@ -113,7 +122,7 @@ public class PageCacheTests
         {
             const int page = 1;
             byte[] mutated;
-            using (var ch = PageChannel.Open(path, readOnly: false))
+            using (var ch = PageChannel.Open(path, JetOpenMode.Default))
             {
                 byte[] original = ch.ReadPage(page).Span.ToArray();
                 mutated = original.ToArray();
@@ -122,7 +131,7 @@ public class PageCacheTests
             }
 
             // The pool was dropped when the last channel closed; a fresh open must re-read the committed image.
-            using var reopened = PageChannel.Open(path, readOnly: true);
+            using var reopened = PageChannel.Open(path, JetOpenMode.Read);
             Assert.Equal(mutated, reopened.ReadPage(page).Span.ToArray());
         }
         finally { TemporaryDatabase.Delete(path); }

@@ -29,7 +29,7 @@ public class ColumnRetypeRelayAccessTests(ITestOutputHelper output)
             using (var connection = AceTestDatabase.Open(path))
                 Exec(connection, "INSERT INTO T (K, A, B) VALUES (1, 42, 'b1')");
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Assert.True(db.AddColumn("T", new ColumnSpec("C", JetDataType.Text, 30, IsFixedLength: false)));
                 db.AlterColumnTypeInPlace("T", "A", new ColumnSpec("A", JetDataType.Text, 20, IsFixedLength: false));
@@ -59,7 +59,7 @@ public class ColumnRetypeRelayAccessTests(ITestOutputHelper output)
             using (var connection = AceTestDatabase.Open(path))
                 Exec(connection, "INSERT INTO T (K, A, N) VALUES (1, 42, 7)");
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Assert.True(db.AddColumn("T", new ColumnSpec("M", JetDataType.Text, 30, IsFixedLength: false)));
                 db.AlterColumnTypeInPlace("T", "A", new ColumnSpec("A", JetDataType.Double, 8, IsFixedLength: true));
@@ -89,7 +89,7 @@ public class ColumnRetypeRelayAccessTests(ITestOutputHelper output)
             using (var connection = AceTestDatabase.Open(path))
                 Exec(connection, "INSERT INTO T (K, A, B) VALUES (1, 11, 'first')");
 
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 Assert.True(db.AddColumn("T", new ColumnSpec("X", JetDataType.Int32, 4, IsFixedLength: true)));
                 Insert(db, "T", ("K", 2), ("A", 22), ("B", "second"), ("X", 99));   // now a WIDER row
@@ -124,7 +124,7 @@ public class ColumnRetypeRelayAccessTests(ITestOutputHelper output)
             using (var connection = AceTestDatabase.Open(path))
                 Exec(connection, "INSERT INTO T (K, N) VALUES (1, 1234567890)");
 
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var error = Assert.Throws<InvalidOperationException>(() => db.AlterColumnTypeInPlace(
                 "T", "N", new ColumnSpec("N", JetDataType.Text, 4, IsFixedLength: false)));   // 2 characters
             output.WriteLine(error.Message);
@@ -145,7 +145,7 @@ public class ColumnRetypeRelayAccessTests(ITestOutputHelper output)
             using (var connection = AceTestDatabase.Open(path))
                 Exec(connection, "INSERT INTO T (K, V) VALUES (1, 'a value far longer than five')");
 
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var error = Assert.Throws<InvalidOperationException>(() => db.AlterColumn(
                 "T", "V", new ColumnSpec("V", JetDataType.Text, 10, IsFixedLength: false)));
             output.WriteLine(error.Message);
@@ -163,7 +163,7 @@ public class ColumnRetypeRelayAccessTests(ITestOutputHelper output)
         try
         {
             using var db = JetDatabase.Open(CreateWithAce(path,
-                ["CREATE TABLE T (K LONG, D DECIMAL(12,3))"]), readOnly: false);
+                ["CREATE TABLE T (K LONG, D DECIMAL(12,3))"]), JetOpenMode.Default);
 
             db.AlterColumnTypeInPlace("T", "D", new ColumnSpec("D", JetDataType.Text, 50, IsFixedLength: false));
             db.Catalog.Invalidate();
@@ -222,7 +222,7 @@ public class ColumnRetypeRelayAccessTests(ITestOutputHelper output)
 
         using var native = TemporaryDatabase.CopyOf(TestDatabases.NorthwindAccdb, "retype-order-ace-");
         if (extended)
-            using (var db = JetDatabase.Open(native.Path, readOnly: false)) db.EnsureFormatAtLeast(Formats.JetVersion.Version17_2019);
+            using (var db = JetDatabase.Open(native.Path, JetOpenMode.Default)) db.EnsureFormatAtLeast(Formats.JetVersion.Version17_2019);
         using (var connection = AceTestDatabase.Open(native.Path))
         {
             Exec(connection, $"CREATE TABLE E (Id LONG, K {source}, K3 LONG)");
@@ -234,7 +234,7 @@ public class ColumnRetypeRelayAccessTests(ITestOutputHelper output)
         using var managed = TemporaryDatabase.CopyOf(native.Path, "retype-order-lr-");
 
         using (var connection = AceTestDatabase.Open(native.Path)) Exec(connection, $"ALTER TABLE E ALTER COLUMN K {destination}");
-        using (var db = JetDatabase.Open(managed.Path, readOnly: false))
+        using (var db = JetDatabase.Open(managed.Path, JetOpenMode.Default))
         {
             ColumnDef shape = db.OpenTable("Shape").Definition.RequireColumn("K");
             db.AlterColumn("E", "K", new ColumnSpec("K", shape.Type, shape.Length, shape.IsFixedLength, Precision: shape.Precision, Scale: shape.Scale));

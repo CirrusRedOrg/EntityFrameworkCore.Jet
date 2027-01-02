@@ -28,10 +28,18 @@ public static class Corpus
 {
     /// <summary>Bump when the schema or the generated data changes — it is part of the cache file name, so a
     /// stale corpus from an older shape is never silently reused.</summary>
-    private const int SchemaVersion = 2;
+    private const int SchemaVersion = 3;
 
     /// <summary>Rows in <c>BenchSmall</c>, at every scale factor: the small side of a hash join.</summary>
     public const int SmallRows = 100;
+
+    /// <summary>Rows in <c>BenchMemo</c>, at every scale factor, each holding one long value of
+    /// <see cref="MemoLength"/> characters — longer than a page, so it is stored as a chain of long-value pages
+    /// and reading it follows the chain.</summary>
+    public const int MemoRows = 40;
+
+    /// <summary>Characters in each <c>BenchMemo.Body</c>.</summary>
+    public const int MemoLength = 12_000;
 
     /// <summary>Distinct values of <c>Bench.K</c> — the indexed, low-cardinality grouping/seek column.</summary>
     public const int DistinctK = 1000;
@@ -93,7 +101,7 @@ public static class Corpus
         var sw = Stopwatch.StartNew();
         JetDatabase.Create(path);
 
-        using var db = JetDatabase.Open(path, readOnly: false);
+        using var db = JetDatabase.Open(path, JetOpenMode.Default);
         var engine = new QueryEngine(db);
 
         // Tables first, indexes last — see the remarks above.
@@ -108,10 +116,12 @@ public static class Corpus
             "CREATE TABLE BenchChild (ChildId LONG NOT NULL, ParentId LONG NOT NULL, Qty LONG, Price CURRENCY, Descr TEXT(40))");
         engine.ExecuteNonQuery(
             "CREATE TABLE BenchSmall (SmallId LONG NOT NULL, K LONG NOT NULL, Descr TEXT(30))");
+        engine.ExecuteNonQuery("CREATE TABLE BenchMemo (MemoId LONG NOT NULL, Body MEMO)");
 
         FillBench(db, scale);
         FillChild(db, scale);
         FillSmall(db);
+        FillMemo(db);
 
         db.CreateIndex("Bench", "PK_Bench", [("Id", false)], isUnique: true, isPrimary: true);
         db.CreateIndex("Bench", "IX_Bench_K", [("K", false)]);
@@ -179,6 +189,25 @@ public static class Corpus
             row.Set("SmallId", i);
             row.Set("K", i);
             row.Set("Descr", $"small-{i:D3}");
+            row.Insert();
+        }
+    }
+
+    private static void FillMemo(JetDatabase db)
+    {
+        Table table = db.OpenTable("BenchMemo");
+        var row = new RowWriter(table);
+        var rnd = new Random(7);
+
+        for (int i = 0; i < MemoRows; i++)
+        {
+            // Unpredictable letters, so the value is as long on disk as it is here whatever the text codec makes
+            // of a run of one character.
+            row.Set("MemoId", i);
+            row.Set("Body", string.Create(MemoLength, rnd, static (span, r) =>
+            {
+                for (int c = 0; c < span.Length; c++) span[c] = (char)('a' + r.Next(26));
+            }));
             row.Insert();
         }
     }

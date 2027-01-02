@@ -162,7 +162,7 @@ internal static class AceValidityLadder
     {
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: true);
+            using var db = JetDatabase.Open(path, JetOpenMode.Read);
             foreach (TableDefinition table in db.Catalog.UserTables)
                 foreach (object?[] row in db.OpenTable(table.Name).Rows())
                     _ = row.Length;

@@ -19,7 +19,7 @@ public class MathFunctionTypeTests
         string path = Fresh();
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var e = new QueryEngine(db);
             e.ExecuteNonQuery("CREATE TABLE M (D DOUBLE, C CURRENCY)");
             e.ExecuteNonQuery("INSERT INTO M (D, C) VALUES (3.7, 3.7)");

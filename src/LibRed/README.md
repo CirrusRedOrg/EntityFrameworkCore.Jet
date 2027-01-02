@@ -117,8 +117,9 @@ Treat the number as of its date — an EF Core version bump moves it.
   `int32`, which ACE does not treat as an error either); unique-index statistics; allocation through the
   global free-pages map; `MSysObjects` / `MSysACEs` catalog rows. `UPDATE`/`DELETE` write in place, relocate
   rows that no longer fit, maintain every index, and reclaim LVAL pages. Freed pages go back to that map
-  when the database closes, as ACE holds them — only an `UPDATE`'s replaced long value is reusable at once,
-  by the statements after it.
+  when the database closes, as ACE holds them — or, with another user connected, into the released-pages map
+  for the last user's close — and only a chained long value an `UPDATE` replaces or a `DELETE` removes is
+  reusable at once, by the statements after it, from a statement on its own with nobody else connected.
   `DROP TABLE` frees every page the table owns: data and long-value pages (each Memo/OLE column's hang off a
   per-column usage map, and are most of a memo-heavy table), every page of every index, the TDEF and its
   continuation pages, and a reference-form map's bitmap pages. It retires each map's records from their
@@ -149,8 +150,8 @@ Treat the number as of its date — an EF Core version bump moves it.
   that ACE 16 added both at once is wrong.
   The **format auto-upgrade** comes with them: DDL that introduces either type raises the open file's version
   byte rather than refusing, which is what Access itself does (`docs/format/page-00-database.md`, where both
-  routes are measured). The raise joins the statement's transaction, so a failed `CREATE`/`ALTER` takes it
-  back down. ACE opens a file LibRed upgraded this way and reads the value that forced it. The upgrade is
+  routes are measured). A raise stays once made, as ACE's does: a `CREATE`/`ALTER` that fails after it,
+  or is rolled back, leaves the file raised. ACE opens a file LibRed upgraded this way and reads the value that forced it. The upgrade is
   one-way and unavoidable — an older Access cannot open the result, but neither could it read the column —
   so `CreateDatabase(…, version:)` remains the way to *start* at a format rather than arrive at one.
 - **Database creation** — LibRed synthesises a new `.mdb`/`.accdb` page by page, with no DAO, no ADOX and no
@@ -393,16 +394,75 @@ Format-level detail on each on-disk gap lives in `docs/format/`.
   headings, since the rest come from the data.
 - **Function surface** — the evaluator's whitelist isn't proven identical to ACE's JES, and `Format`'s named
   date/currency formats are locale-dependent by design (not byte-identical cross-locale).
-- **Single-writer concurrency** — LibRed is a **single-writer engine that merely tolerates extra open
-  handles**, not a concurrent multi-user one. `PageChannel.Open` opens the file `FileShare.ReadWrite`
-  (a Jet/ACE file is a shared-file database — Access/ODBC/OLE DB all open it with multiple handles, and
-  EF's own test infra keeps a store connection open alongside per-context connections), but there is **no
-  multi-user concurrency control**: no lock file — Access coordinates multi-user access via a side-car
-  `.laccdb`/`.ldb` with page/record locks, and LibRed writes and honours none of it. Safe: any number of
-  readers with no writer; one writer plus readers when access is **serialized** (the single-threaded app /
-  EF case). Unsafe: **two or more concurrent writers → file corruption** (unarbitrated page writes and
-  racing usage-map allocation). True multi-user support is its own project: a lock file, page/record
-  locking, and a shared or WAL-based write path. What the deferred-write overlay already rules out — a
+- **Partial multi-user concurrency** — LibRed tolerates extra open handles and, on Windows, takes part in
+  Access's page locking, but it is **not yet a safe concurrent writer for every statement**. `PageChannel.Open`
+  opens the file `FileShare.ReadWrite` (a Jet/ACE file is a shared-file database — Access/ODBC/OLE DB all open
+  it with multiple handles, and EF's own test infra keeps a store connection open alongside per-context
+  connections). On Windows a shared open **registers as a user** in the side-car `.laccdb`/`.ldb` exactly as
+  ACE does (user bytes and record; each connection a user of its own, two in one process included, as each ACE
+  connection is; every close tries to delete the file, which any other user's handle on it refuses), so Access sees
+  LibRed in the file — it refuses an exclusive
+  open, naming LibRed's machine. **Two LibRed connections in one process therefore behave toward each other as two
+  Access connections do**: a page or table one holds in a transaction refuses the other's statement, after the
+  retries, with 3218 or 3211 — not its `COMMIT` — and a connection's own design change of a table it has in use
+  (its own open reader, or its transaction having written it) is refused at once with 3211, on every platform. A writer writes its
+  own page-0 commit slot around every batch of page writes as ACE does. **Each registered connection has a page
+  cache of its own and reads the commit slots every 5 seconds from its open, as an Access connection does**: when
+  another user's slot has moved it drops its cache, and until then it runs on what it has read — so it reads
+  another connection's commit, one of its own process included, up to 5 s late, exactly as Access does, and meets
+  what Access meets meanwhile (a table created meanwhile is not found, one dropped fails with 3011, one given an
+  index fails with 3159). It also takes **ACE's page write lock** on every existing page it writes and honours
+  Access's: a page the other holds is retried for about 2 s and then refused with ACE's *"Could not update;
+  currently locked."*, and a page is read from the file as its lock is taken and the statement goes on from the
+  row as read — so LibRed and Access **updating rows at the same time** each wait for the other and neither
+  loses the other's change (measured against ACE 16).
+  And it takes **ACE's table locks**: a statement holds its shared byte on every table it reads or writes (for
+  itself, or for the transaction it runs in), and `ALTER TABLE`, `CREATE`/`DROP INDEX`, `CREATE`/`DROP TABLE`
+  lock the table exclusively — so a design change waits for, and after about 2 s is refused with ACE's 3211
+  *"…could not lock table 'T' because it is already in use…"* by, Access having the table in a transaction,
+  and the reverse; and a statement that waited for a table another user was redesigning opens it as its
+  definition page, read under the lock, has it (measured against ACE 16). Its counters and allocation are **ACE's locked
+  read-modify-writes**: an `INSERT` locks the table's definition page before anything else and draws its
+  AutoNumber under the lock, and every change to the global page maps locks page 1 before reading them — so
+  LibRed and Access **inserting into one table at the same time**, long values included, draw distinct
+  AutoNumbers, lose no row and never take the same page (measured against ACE 16, as is either inserting while
+  the other creates and drops tables). A statement on its own leaves its pages **waiting to be written**, their locks held,
+  and they are written about 500 ms after it returns — or sooner by the connection's next statement, `COMMIT`,
+  `ROLLBACK` or close — as Access's are; a `COMMIT` and a design change are written inside the call. Inside an
+  explicit transaction it writes the pages a statement reserved and the AutoNumbers it drew, and lets page 1 and
+  the table's definition page go, about 500 ms after the statement, as Access does; its `COMMIT` locks the definition page again and adds its row and index counts
+  to the page as the file has it then, as Access's does. So Access can allocate meanwhile, and its `INSERT` into
+  a table the open transaction has inserted into draws the next AutoNumber and is refused with 3218 at the pages
+  the transaction holds, as it is between two Access users. It reads a **chained long value** under its shared
+  byte on the chain's first page, held for the statement and let go about 500 ms after it, as Access does — so
+  its read waits while Access replaces that value (and, the page not let go within ACE's retries, the read is
+  refused with ACE's 3624 *"Could not read the record; currently locked by another user."*: a statement reading
+  it fails, and so does the read of a result's row holding it, where Access fails that column alone), and
+  Access's `UPDATE` of a value LibRed is reading is
+  refused with 3202 (measured against ACE 16). Its own `UPDATE` and `DELETE` of a chained value lock the old
+  chain's first page as Access's do: an `UPDATE` of a value Access is reading is refused with 3202, and a
+  `DELETE` waits about 2 s, deletes the row and leaves the chain allocated — the same file Access's leaves.
+  **Freed pages are never reused under another user**: with anyone else connected — ACE's probe of the other
+  users' bytes — a statement gives no page back to the free map, and the close parks what it freed in the
+  released-pages map for the last user's close to free, as Access does (`page-05-usage-maps.md` §9.1). A
+  query's **table locks are held by its result** until the reader is closed, as an open Access reader holds
+  them, so Access cannot redesign or drop a table LibRed is still reading, and a table read through the Core API
+  is locked while it is read (`docs/format/locking.md` §4, §5). After any user's `CREATE INDEX`, Access — and
+  LibRed — refuses reads, updates and deletes of a table it had opened with 3159 for up to 5 s: Access's own
+  behaviour between two Access users. On Windows a writable shared open that is
+  denied its lock file (a read-only `.laccdb`, permissions, a directory of its name) opens the database read-only,
+  and one whose lock file another process holds open without sharing it for writing opens it exclusively, as Access
+  does (measured); a read-only open refused either way fails with ACE's 3050, an open with all 255 user numbers
+  taken with 3239, and any other failure of the lock file refuses the open: on Windows no shared open is writable
+  without being a registered user. Off Windows it registers nothing, watches no
+  slot and takes no lock: two processes there are unsafe, and the connections of one process are checked against
+  each other only at `COMMIT`, the second to commit a page both wrote being refused with a write conflict. Safe: any number of readers with no writer; one
+  writer plus readers when access is **serialized**; concurrent row `UPDATE`s, concurrent `INSERT`s, and a
+  design change against readers or writers of the same table, LibRed and Access included (the concurrent cases
+  measured). Unmeasured against Access: an `UPDATE` that moves a row and an index page split that
+  reserve a run of pages beside another user's writes (each follows the same page-1 rule). Unlike Access still:
+  a row's long values are read with the row, not at the column's fetch (`docs/format/locking.md`, `docs/verification-backlog.md`). Unsafe: anything off Windows with a
+  second process. What the deferred-write overlay already rules out — a
   reader seeing another handle's uncommitted pages, a rollback discarding another channel's committed work,
   and a stale writer corrupting silently rather than failing its commit — is described in
   `docs/design/transactions.md`.

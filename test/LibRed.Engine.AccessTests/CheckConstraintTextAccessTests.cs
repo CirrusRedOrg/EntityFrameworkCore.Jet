@@ -235,7 +235,7 @@ public class CheckConstraintTextAccessTests(ITestOutputHelper output)
             });
             string libredOutcome = Outcome(libred, () =>
             {
-                using var db = JetDatabase.Open(libred, readOnly: false);
+                using var db = JetDatabase.Open(libred, JetOpenMode.Default);
                 new QueryEngine(db).ExecuteNonQuery(sql);
             });
             output.WriteLine($"ACE    {aceOutcome}\nLibRed {libredOutcome}");

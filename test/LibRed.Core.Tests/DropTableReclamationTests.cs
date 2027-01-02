@@ -26,7 +26,7 @@ public class DropTableReclamationTests
 
             int filled, freeBefore, tdefPage;
             byte[] releasedTdef;
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Victim", [
                     new ColumnSpec("Id", JetDataType.Int32, 4, true),
@@ -62,7 +62,7 @@ public class DropTableReclamationTests
                 $"dropping the table returned only {freedPages} pages to the global free map");
 
             // The functional consequence: refilling reuses the space instead of extending the file.
-            using (var db = JetDatabase.Open(path, readOnly: false))
+            using (var db = JetDatabase.Open(path, JetOpenMode.Default))
             {
                 db.CreateTable("Keeper", [
                     new ColumnSpec("Id", JetDataType.Int32, 4, true),

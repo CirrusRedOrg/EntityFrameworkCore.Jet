@@ -11,7 +11,7 @@ public class MathFunctionTests
         string path = TemporaryDatabase.CopyPath(Path.Combine(AppContext.BaseDirectory, "Data", "Northwind.accdb"), "math-");
         try
         {
-            using var db = JetDatabase.Open(path, readOnly: false);
+            using var db = JetDatabase.Open(path, JetOpenMode.Default);
             var engine = new QueryEngine(db);
             // Shippers has 3 rows; take the first — the expression is constant.
             object? v = engine.ExecuteQuery($"SELECT {expr} AS X FROM Shippers").Rows.First()[0];

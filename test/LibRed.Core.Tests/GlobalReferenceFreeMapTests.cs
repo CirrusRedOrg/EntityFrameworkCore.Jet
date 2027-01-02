@@ -56,7 +56,7 @@ public class GlobalReferenceFreeMapTests
         File.WriteAllBytes(path, file);
         try
         {
-            using var channel = PageChannel.Open(path, readOnly: false);
+            using var channel = PageChannel.Open(path, JetOpenMode.Default);
             var alloc = channel.Allocator;
 
             Assert.Equal(5, alloc.Allocate());                     // slot 0's physical free page
